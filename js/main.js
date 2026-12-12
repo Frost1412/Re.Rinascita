@@ -316,6 +316,12 @@ function init() {
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
                     <div class="insp-row"><span>${t('insp.boats')}</span><strong>${village.hasBoats ? t('status.ready') : t('status.locked')}</strong></div>
+                    ${(() => {
+                        const missing = village.getMissingBuildingsForNextTier?.() || [];
+                        return missing.length > 0
+                            ? `<div class="insp-row"><span>${t('insp.nextNeeds')}</span><strong>${missing.map((m) => t(`building.${m}`)).join(', ')}</strong></div>`
+                            : '';
+                    })()}
                     <div class="insp-row"><span>${t('insp.buildings')}</span><strong>${village.buildings.length}</strong></div>
                 </div>
             `);

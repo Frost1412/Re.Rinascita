@@ -180,6 +180,12 @@ export const DICTIONARY = Object.freeze({
         'building.temple': 'Temple',
         'building.barracks': 'Barracks',
         'building.market': 'Market',
+        'building.workshop': 'Workshop',
+        'building.harbor': 'Harbor',
+        'building.wall': 'Wall',
+        'building.academy': 'Academy',
+        'building.wonder': 'Wonder',
+        'insp.nextNeeds': 'Needs',
 
         // Entity States
         'state.idle': 'Idle',
@@ -482,6 +488,12 @@ export const DICTIONARY = Object.freeze({
         'building.temple': 'Đền Thờ',
         'building.barracks': 'Doanh Trại',
         'building.market': 'Khu Chợ',
+        'building.workshop': 'Xưởng Chế Tác',
+        'building.harbor': 'Bến Cảng',
+        'building.wall': 'Tường Thành',
+        'building.academy': 'Học Viện',
+        'building.wonder': 'Kỳ Quan',
+        'insp.nextNeeds': 'Cần xây',
 
         // Entity States
         'state.idle': 'Nhàn rỗi',
@@ -784,6 +796,12 @@ export const DICTIONARY = Object.freeze({
         'building.temple': 'Tempio',
         'building.barracks': 'Caserma',
         'building.market': 'Mercato',
+        'building.workshop': 'Officina',
+        'building.harbor': 'Porto',
+        'building.wall': 'Mura',
+        'building.academy': 'Accademia',
+        'building.wonder': 'Meraviglia',
+        'insp.nextNeeds': 'Serve',
 
         // Entity States
         'state.idle': 'In attesa',

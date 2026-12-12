@@ -452,12 +452,28 @@ export class AISystem {
                 }
             }
 
+            // Passive output from specialized era buildings (Academy, Workshop, Wonder)
+            const curYear = Math.floor(this.world.tickCount / 120) + 1;
+            const academies = v.countBuildings(BuildingType.ACADEMY);
+            const workshops = v.countBuildings(BuildingType.WORKSHOP);
+            const wonders = v.countBuildings(BuildingType.WONDER);
+            if (academies > 0 || wonders > 0) {
+                v.addTech((academies * 0.35 + wonders * 1.1) * dt, this.world);
+            }
+            if (workshops > 0 && Math.random() < dt * 0.25) {
+                v.resources.iron += 1;
+                if (Math.random() < 0.35) v.resources.gold += 1;
+            }
+            if (wonders > 0 && Math.random() < dt * 0.12) {
+                v.resources.crystal += 1;
+                v.stability = Math.min(100, v.stability + 1);
+            }
+
             // Seasonal Festival bonus when the village's Town Hall is in its race's favored season!
             const hallTile = this.world.getTile(v.centerX, v.centerY);
             const curSeason = this.world.getEffectiveSeason(hallTile);
             const favoredSeason = RACES[v.race]?.favoredSeason;
             const inFestival = favoredSeason && curSeason === favoredSeason;
-            const curYear = Math.floor(this.world.tickCount / 120) + 1;
             if (inFestival && v.festivalYear !== curYear) {
                 v.festivalYear = curYear;
                 v.addTech(6, this.world);
@@ -562,14 +578,28 @@ export class AISystem {
                     continue;
                 }
 
+                // Lore-based diplomatic doctrines between races
+                const pair = [a.race, b.race].sort().join(':');
+                let loreWarMod = 1.0;
+                let lorePeaceBonus = 0;
+                if (pair === 'dwarf:human') {
+                    loreWarMod = 0.45; // Trade partners
+                    lorePeaceBonus = 0.1;
+                } else if (pair === 'elf:orc') {
+                    loreWarMod = 1.65; // Ancient forest rivalry
+                } else if (pair === 'elf:human' && (a.countBuildings(BuildingType.ACADEMY) > 0 || b.countBuildings(BuildingType.MARKET) > 0)) {
+                    loreWarMod = 0.55; // Scholars & trade pact
+                    lorePeaceBonus = 0.08;
+                }
+
                 const agg = (RACES[a.race].aggression + RACES[b.race].aggression) * 0.5;
                 if (a.isAtWarWith(b.id)) {
-                    if (Math.random() < 0.14) {
+                    if (Math.random() < 0.14 + lorePeaceBonus) {
                         a.setRelation(b.id, 'peace');
                         b.setRelation(a.id, 'peace');
                         this.world.logEvent('☮', 'event.peace', `${a.name} ↔ ${b.name}`);
                     }
-                } else if (Math.random() < agg * 0.22 * aggMult) {
+                } else if (Math.random() < agg * 0.22 * aggMult * loreWarMod) {
                     a.setRelation(b.id, 'war');
                     b.setRelation(a.id, 'war');
                     this.world.logEvent('⚔', 'event.war', `${a.name} vs ${b.name}`);

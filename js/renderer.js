@@ -1507,6 +1507,239 @@ export class Renderer {
                 }
                 break;
             }
+
+            case BuildingType.WORKSHOP: {
+                if (race === RaceId.ELF) {
+                    // Bioluminescent Glass Conservatory / Artisan Atelier
+                    ctx.fillStyle = '#1b4332';
+                    ctx.fillRect(px + 1, py + 5, 14, 9);
+                    ctx.fillStyle = '#90e0ef';
+                    ctx.fillRect(px + 2, py + 6, 12, 7);
+                    ctx.fillStyle = '#2d6a4f';
+                    ctx.fillRect(px + 1, py + 3, 14, 3);
+                    ctx.fillRect(px + 4, py + 1, 8, 2);
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(px + 6, py + 8, 4, 3);
+                } else if (race === RaceId.DWARF) {
+                    // Heavy Copper Foundry / Exo-Forge with Steam Stacks
+                    ctx.fillStyle = '#1f2328';
+                    ctx.fillRect(px, py + 4, 16, 11);
+                    ctx.fillStyle = '#5c636a';
+                    ctx.fillRect(px + 1, py + 5, 14, 9);
+                    ctx.fillStyle = '#cd7f32'; // copper gear/trim
+                    ctx.fillRect(px + 2, py + 6, 4, 4);
+                    ctx.fillStyle = flicker ? '#ffd166' : '#ff6d00';
+                    ctx.fillRect(px + 9, py + 9, 4, 4);
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px + 1, py - 2, 3, 7);
+                    ctx.fillRect(px + 12, py - 1, 3, 6);
+                    ctx.fillStyle = `rgba(225, 232, 240, ${(0.6 - puff * 0.05).toFixed(2)})`;
+                    ctx.fillRect(px + 1, py - 4 - Math.floor(puff), 3, 2);
+                } else if (race === RaceId.ORC) {
+                    // Smokey War-Cart Foundry with Iron Anvil
+                    ctx.fillStyle = '#2d241f';
+                    ctx.fillRect(px + 1, py + 4, 14, 11);
+                    ctx.fillStyle = '#5c3a21';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px + 4, py + 9, 5, 4);
+                    ctx.fillStyle = flicker ? '#ff9f1c' : '#e63946';
+                    ctx.fillRect(px + 10, py + 9, 3, 3);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 12, py + 2, 2, 3);
+                } else {
+                    // Human Red-Brick Clockwork Workshop
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px + 1, py + 4, 14, 11);
+                    ctx.fillStyle = '#9b4f3d';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#495057';
+                    ctx.fillRect(px + 1, py + 2, 14, 3);
+                    ctx.fillStyle = '#ffd166'; // brass gear sign
+                    ctx.fillRect(px + 6, py + 6, 4, 4);
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px + 11, py - 2, 3, 6);
+                    ctx.fillStyle = `rgba(225, 232, 240, ${(0.55 - puff * 0.05).toFixed(2)})`;
+                    ctx.fillRect(px + 11, py - 4 - Math.floor(puff), 2, 2);
+                }
+                break;
+            }
+
+            case BuildingType.HARBOR: {
+                // Timber dock piers extending toward water
+                ctx.fillStyle = '#5c3d28';
+                ctx.fillRect(px + 1, py + 9, 14, 5);
+                ctx.fillStyle = '#8d5524';
+                ctx.fillRect(px + 2, py + 10, 12, 3);
+                if (race === RaceId.ELF) {
+                    ctx.fillStyle = '#f4f1de';
+                    ctx.fillRect(px + 3, py + 3, 4, 8);
+                    ctx.fillStyle = '#2ec4b6';
+                    ctx.fillRect(px + 7, py + 5, 6, 4);
+                } else if (race === RaceId.DWARF) {
+                    ctx.fillStyle = '#495057';
+                    ctx.fillRect(px + 2, py + 4, 12, 6);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 5, py + 5, 6, 3);
+                } else if (race === RaceId.ORC) {
+                    ctx.fillStyle = '#6b4226';
+                    ctx.fillRect(px + 3, py + 4, 10, 6);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(px + 6, py + 1, 5, 4);
+                } else {
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 4, py + 2, 5, 6);
+                    ctx.fillStyle = '#3a86ff';
+                    ctx.fillRect(px + 9, py + 3, 4, 2);
+                }
+                break;
+            }
+
+            case BuildingType.WALL: {
+                if (race === RaceId.ELF) {
+                    // Living Thorned Emerald Hedge Barrier
+                    ctx.fillStyle = '#144532';
+                    ctx.fillRect(px, py + 5, 16, 9);
+                    ctx.fillStyle = '#2d9b72';
+                    ctx.fillRect(px + 1, py + 6, 14, 7);
+                    ctx.fillStyle = '#74d6a8';
+                    ctx.fillRect(px + 2, py + 5, 5, 2);
+                    ctx.fillRect(px + 9, py + 5, 5, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Interlocking Heavy Granite Wall
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px, py + 4, 16, 10);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 1, py + 5, 14, 8);
+                    ctx.fillStyle = '#cd7f32';
+                    ctx.fillRect(px + 1, py + 8, 14, 1);
+                } else if (race === RaceId.ORC) {
+                    // Jagged Crimson Palisade Spikes
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px, py + 6, 16, 8);
+                    ctx.fillStyle = '#6b4226';
+                    ctx.fillRect(px + 1, py + 4, 3, 10);
+                    ctx.fillRect(px + 6, py + 3, 4, 11);
+                    ctx.fillRect(px + 12, py + 4, 3, 10);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 2, py + 2, 1, 2);
+                    ctx.fillRect(px + 7, py + 1, 2, 2);
+                    ctx.fillRect(px + 13, py + 2, 1, 2);
+                } else {
+                    // Human Crenellated Stone Rampart
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px, py + 5, 16, 9);
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(px + 1, py + 6, 14, 7);
+                    ctx.fillStyle = '#dee2e6';
+                    ctx.fillRect(px + 1, py + 3, 3, 3);
+                    ctx.fillRect(px + 6, py + 3, 4, 3);
+                    ctx.fillRect(px + 12, py + 3, 3, 3);
+                }
+                break;
+            }
+
+            case BuildingType.ACADEMY: {
+                if (race === RaceId.ELF) {
+                    // White-Marble Starlight Observatory Dome
+                    ctx.fillStyle = '#144532';
+                    ctx.fillRect(px + 2, py + 4, 12, 11);
+                    ctx.fillStyle = '#f4f1de';
+                    ctx.fillRect(px + 3, py + 5, 10, 9);
+                    ctx.fillStyle = '#48bfe3';
+                    ctx.fillRect(px + 3, py + 1, 10, 5);
+                    ctx.fillRect(px + 5, py - 1, 6, 2);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 7, py - 3, 2, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Brass Gear Engineering Hall
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px + 1, py + 4, 14, 11);
+                    ctx.fillStyle = '#8d99ae';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 5, py + 2, 6, 6);
+                    ctx.fillStyle = '#cd7f32';
+                    ctx.fillRect(px + 6, py + 3, 4, 4);
+                } else if (race === RaceId.ORC) {
+                    // Shaman Bone-Lore Hut with Glowing Crystal
+                    ctx.fillStyle = '#2d241f';
+                    ctx.fillRect(px + 2, py + 5, 12, 10);
+                    ctx.fillStyle = '#7f5539';
+                    ctx.fillRect(px + 3, py + 6, 10, 8);
+                    ctx.fillStyle = '#c77dff';
+                    ctx.fillRect(px + 6, py + 1, 4, 5);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 2, py + 2, 2, 3);
+                    ctx.fillRect(px + 12, py + 2, 2, 3);
+                } else {
+                    // Human Clocktower Academy
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 3, py + 1, 10, 14);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 4, py + 2, 8, 12);
+                    ctx.fillStyle = '#3a86ff';
+                    ctx.fillRect(px + 2, py - 1, 12, 3);
+                    ctx.fillStyle = '#ffd166'; // round clock face
+                    ctx.fillRect(px + 6, py + 4, 4, 4);
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 8, py + 5, 1, 2);
+                }
+                break;
+            }
+
+            case BuildingType.WONDER: {
+                const pulseCol = Math.sin(elapsedTime * 5) > 0 ? '#caf0f8' : '#72efdd';
+                // Ambient radiant ground halo for every race's Wonder!
+                ctx.fillStyle = race === RaceId.ORC ? 'rgba(230, 57, 70, 0.24)' : 'rgba(114, 239, 221, 0.24)';
+                ctx.fillRect(px - 3, py - 2, 22, 18);
+                if (race === RaceId.ELF) {
+                    // Great Starlight World-Tree Monument
+                    ctx.fillStyle = '#5c4033';
+                    ctx.fillRect(px + 5, py + 3, 6, 12);
+                    ctx.fillStyle = '#2d9b72';
+                    ctx.fillRect(px - 2, py - 7, 20, 11);
+                    ctx.fillRect(px + 1, py - 12, 14, 6);
+                    ctx.fillStyle = pulseCol;
+                    ctx.fillRect(px + 2, py - 9, 3, 3);
+                    ctx.fillRect(px + 11, py - 8, 3, 3);
+                    ctx.fillRect(px + 6, py - 15, 4, 4);
+                } else if (race === RaceId.DWARF) {
+                    // Volcanic Plasma Reactor Bastion
+                    ctx.fillStyle = '#1f2328';
+                    ctx.fillRect(px - 1, py - 3, 18, 18);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 1, py - 1, 14, 14);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 2, py - 6, 12, 3);
+                    ctx.fillStyle = pulseCol;
+                    ctx.fillRect(px + 5, py + 2, 6, 8);
+                    ctx.fillRect(px + 6, py - 10, 4, 5);
+                } else if (race === RaceId.ORC) {
+                    // Blood-Crystal Obelisk Spire
+                    ctx.fillStyle = '#2d0608';
+                    ctx.fillRect(px + 3, py - 9, 10, 24);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(px + 5, py - 7, 6, 20);
+                    ctx.fillStyle = Math.sin(elapsedTime * 6) > 0 ? '#ff595e' : '#ffd166';
+                    ctx.fillRect(px + 6, py - 14, 4, 7);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px, py + 5, 3, 6);
+                    ctx.fillRect(px + 13, py + 5, 3, 6);
+                } else {
+                    // Human Aether Sun-Spire Citadel
+                    ctx.fillStyle = '#1b263b';
+                    ctx.fillRect(px + 2, py - 5, 12, 20);
+                    ctx.fillStyle = '#e0e1dd';
+                    ctx.fillRect(px + 3, py - 4, 10, 18);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 1, py - 6, 14, 3);
+                    ctx.fillStyle = pulseCol;
+                    ctx.fillRect(px + 6, py - 15, 4, 9);
+                    ctx.fillRect(px + 4, py - 13, 8, 3);
+                }
+                break;
+            }
         }
     }
 
