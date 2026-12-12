@@ -41,9 +41,11 @@ export class Village {
             crystal: 0,
         };
 
-        /** Progressive Civilization Era (1=Stone, 2=Bronze, 3=Iron, 4=Renaissance) */
+        /** Progressive Civilization Era (1=Stone, 2=Bronze, 3=Iron, 4=Renaissance, 5=Modern, 6=Futuristic) */
         this.techLevel = 1;
         this.techPoints = 0;
+        /** Unlocked once the village learns Tier 2 and crafts boats using wood */
+        this.hasBoats = false;
 
         this.population = 0;
         this.maxPop = 4;
@@ -128,20 +130,47 @@ export class Village {
         return this.techLevel >= MAX_TECH_TIER ? 0 : TECH_THRESHOLDS[this.techLevel] ?? 400;
     }
 
-    /** Contributes knowledge/research points and advances along this race's unique 6-stage tree. */
+    /**
+     * Realistic resource + knowledge gated advancement along this race's 6-stage tree.
+     * Also unlocks shipbuilding (hasBoats) when reaching Tier 2+ with enough wood.
+     */
     addTech(amount, world) {
+        // Unlock shipbuilding once village has knowledge (Tier 2+) and lumber
+        if (!this.hasBoats && this.techLevel >= 2 && this.resources.wood >= 12) {
+            this.hasBoats = true;
+            this.resources.wood -= 8;
+            world?.logEvent('village', 'event.boats', this.name);
+        }
+
         if (this.techLevel >= MAX_TECH_TIER) return false;
         this.techPoints += amount;
         const needed = this.nextTechCost;
-        if (needed > 0 && this.techPoints >= needed) {
-            this.techPoints -= needed;
-            this.techLevel++;
-            this.recalcMaxPop();
-            const node = this.techNode;
-            world?.logEvent('tech', 'event.tech', `${this.name} → ${node.names.en}`);
-            return true;
+        if (needed <= 0 || this.techPoints < needed) return false;
+
+        // Check real-world material requirements for each next era
+        const r = this.resources;
+        const nextTier = this.techLevel + 1;
+        const canAdvance =
+            nextTier === 2 ? (r.wood >= 10 && r.stone >= 6) :
+            nextTier === 3 ? (r.stone >= 12 && (r.iron >= 2 || r.wood >= 30)) :
+            nextTier === 4 ? (r.gold >= 2 || r.stone >= 40) :
+            nextTier === 5 ? (r.iron >= 4 && r.gold >= 2) :
+            nextTier === 6 ? (r.crystal >= 2) :
+            true;
+
+        if (!canAdvance) return false;
+
+        this.techPoints -= needed;
+        this.techLevel++;
+        if (this.techLevel >= 2 && !this.hasBoats && r.wood >= 12) {
+            this.hasBoats = true;
+            r.wood -= 8;
+            world?.logEvent('village', 'event.boats', this.name);
         }
-        return false;
+        this.recalcMaxPop();
+        const node = this.techNode;
+        world?.logEvent('tech', 'event.tech', `${this.name} → ${node.names.en}`);
+        return true;
     }
 
     recalcMaxPop() {

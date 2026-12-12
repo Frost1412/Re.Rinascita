@@ -617,16 +617,25 @@ export class Entity {
         return best;
     }
 
+    canSail(ai = null) {
+        if (this.race === RaceId.DRAGON || this.race === RaceId.CRABZILLA) return true;
+        if (ai && this.villageId !== null) {
+            return Boolean(ai.getVillage(this.villageId)?.hasBoats);
+        }
+        return false;
+    }
+
     _moveToward(dt, ai, gx, gy) {
-        const fireImmune = this.raceDef.fireImmune;
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
         // Direct steering if close and walkable
-        if (dist(this.x, this.y, gx, gy) <= 1.8 && isTileWalkable(ai.world, Math.floor(gx), Math.floor(gy), fireImmune)) {
+        if (dist(this.x, this.y, gx, gy) <= 1.8 && isTileWalkable(ai.world, Math.floor(gx), Math.floor(gy), fireImmune, sail)) {
             this._stepDirect(dt, ai, gx, gy);
             return;
         }
 
         if (this.path.length === 0 && this.pathCooldown <= 0) {
-            this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, 64);
+            this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, 64, sail);
             this.pathCooldown = 0.65 + Math.random() * 0.35;
         }
 
@@ -652,11 +661,18 @@ export class Entity {
         const d = Math.hypot(dx, dy);
         if (d < 0.02) return;
 
-        const step = Math.min(d, this.getSpeed(ai) * dt);
+        // Real-world physics: swimming in shallow water is slower unless riding a boat
+        const sail = this.canSail(ai);
+        const curTile = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
+        const waterMod =
+            curTile && curTile.type === TileType.SHALLOW_WATER ? (sail ? 1.0 : 0.58) :
+            curTile && curTile.type === TileType.DEEP_WATER ? 1.15 : 1.0;
+
+        const step = Math.min(d, this.getSpeed(ai) * waterMod * dt);
         const nx = this.x + (dx / d) * step;
         const ny = this.y + (dy / d) * step;
 
-        if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune())) {
+        if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail)) {
             this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, nx));
             this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, ny));
         } else {
@@ -665,10 +681,11 @@ export class Entity {
     }
 
     _pickRandomStep(ai, cx, cy, radius) {
+        const sail = this.canSail(ai);
         for (let attempt = 0; attempt < 6; attempt++) {
             const tx = Math.floor(cx + (Math.random() - 0.5) * radius * 2);
             const ty = Math.floor(cy + (Math.random() - 0.5) * radius * 2);
-            if (isTileWalkable(ai.world, tx, ty, this.raceDef.fireImmune)) {
+            if (isTileWalkable(ai.world, tx, ty, this.isFireImmune(), sail)) {
                 this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
                 return;
             }

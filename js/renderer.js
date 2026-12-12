@@ -1074,6 +1074,24 @@ export class Renderer {
             const vTier = e.villageId !== null ? (ai.getVillage(e.villageId)?.techLevel ?? 1) : 1;
             const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
 
+            // Visual water traversal: wooden sail boat on deep ocean or white ripple when swimming shallows
+            const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
+            if (onTile && onTile.isWater() && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA) {
+                if (e.canSail(ai)) {
+                    // Charming pixel wooden boat hull + tiny white sail!
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(wx - 6, wy + 1 + bob, 12, 4);
+                    ctx.fillStyle = '#8d5524';
+                    ctx.fillRect(wx - 5, wy + 1 + bob, 10, 3);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(wx - 1, wy - 8 + bob, 4, 6);
+                } else {
+                    // Subtle swimming water ripple
+                    ctx.fillStyle = 'rgba(220, 248, 255, 0.72)';
+                    ctx.fillRect(wx - 5, wy + 2, 10, 1);
+                }
+            }
+
             switch (e.race) {
                 case RaceId.HUMAN:
                     ctx.fillStyle = '#14100d';

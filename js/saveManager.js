@@ -43,6 +43,7 @@ export class SaveManager {
             centerY: v.centerY,
             techLevel: v.techLevel,
             techPoints: v.techPoints,
+            hasBoats: Boolean(v.hasBoats),
             resources: { ...v.resources },
             tiles: Array.from(v.tiles),
             diplomacy: Array.from(v.diplomacy.entries()),
@@ -160,6 +161,7 @@ export class SaveManager {
                 v.color = sv.color || v.color;
                 v.techLevel = sv.techLevel ?? 1;
                 v.techPoints = sv.techPoints ?? 0;
+                v.hasBoats = Boolean(sv.hasBoats);
                 v.resources = { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, ...sv.resources };
                 idMap.set(sv.id, v.id);
 

@@ -29,12 +29,14 @@ export function manhattan(x1, y1, x2, y2) {
 
 /**
  * Checks whether an entity can traverse a tile.
- * Deep ocean and lava are impassable unless immune (e.g., Demon ignores lava).
+ * - Shallow water: anyone can wade/swim across short gaps.
+ * - Deep ocean: requires a boat (canSail=true) or flight (fireImmune/dragon).
+ * - Lava: impassable unless fire-immune.
  */
-export function isTileWalkable(world, tx, ty, fireImmune = false) {
+export function isTileWalkable(world, tx, ty, fireImmune = false, canSail = false) {
     const tile = world.getTile(tx, ty);
     if (!tile) return false;
-    if (tile.type === TileType.DEEP_WATER) return false;
+    if (tile.type === TileType.DEEP_WATER && !canSail) return false;
     if (tile.type === TileType.LAVA && !fireImmune) return false;
     return true;
 }
@@ -42,10 +44,11 @@ export function isTileWalkable(world, tx, ty, fireImmune = false) {
 /**
  * Movement cost multiplier for natural pathing preferences.
  */
-function tileCost(world, tx, ty, fireImmune) {
+function tileCost(world, tx, ty, fireImmune, canSail) {
     const tile = world.getTile(tx, ty);
     if (!tile) return 999;
-    if (tile.type === TileType.SHALLOW_WATER) return 2.8;
+    if (tile.type === TileType.DEEP_WATER) return canSail ? 2.2 : 999;
+    if (tile.type === TileType.SHALLOW_WATER) return canSail ? 1.5 : 2.8;
     if (tile.type === TileType.MOUNTAIN) return 2.1;
     if (tile.type === TileType.SNOW) return 1.5;
     if (tile.type === TileType.LAVA) return fireImmune ? 1.0 : 999;
@@ -58,7 +61,7 @@ function tileCost(world, tx, ty, fireImmune) {
  * Returns an array of `{ x, y }` tile waypoints (excluding the starting tile),
  * or an empty array if unreachable within `maxNodes`.
  */
-export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 72) {
+export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 72, canSail = false) {
     const startX = Math.floor(sx);
     const startY = Math.floor(sy);
     const goalX = Math.floor(gx);
@@ -69,7 +72,7 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
 
     // Fast path: short straight distance without obstacles
     if (Math.abs(goalX - startX) <= 2 && Math.abs(goalY - startY) <= 2) {
-        if (isTileWalkable(world, goalX, goalY, fireImmune)) {
+        if (isTileWalkable(world, goalX, goalY, fireImmune, canSail)) {
             return [{ x: goalX + 0.5, y: goalY + 0.5 }];
         }
     }
@@ -114,12 +117,12 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
         for (let i = 0; i < DIRS.length; i++) {
             const nx = current.x + DIRS[i].dx;
             const ny = current.y + DIRS[i].dy;
-            if (!isTileWalkable(world, nx, ny, fireImmune)) continue;
+            if (!isTileWalkable(world, nx, ny, fireImmune, canSail)) continue;
 
             const nk = key(nx, ny);
             if (closed.has(nk)) continue;
 
-            const stepCost = DIRS[i].cost * tileCost(world, nx, ny, fireImmune);
+            const stepCost = DIRS[i].cost * tileCost(world, nx, ny, fireImmune, canSail);
             const tentativeG = current.g + stepCost;
             const prevG = gScore.get(nk);
 
