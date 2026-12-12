@@ -51,7 +51,20 @@ export class Entity {
         this.level = 1;
         this.xp = 0;
         this.role = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'soldier' | 'worker' | 'wild'
+        this.caste = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'noble' | 'soldier' | 'worker' | 'wild'
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
+        this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
+        this.hitFlashTimer = 0;
+        // 4-stat royal leadership profile (1..10) driving kingdom prosperity & succession
+        const wiseBonus = def.innateTraits?.includes('wise') ? 1 : 0;
+        const warBonus = def.innateTraits?.includes('strong') ? 1 : 0;
+        const rollStat = (bonus = 0) => Math.max(1, Math.min(10, Math.floor(2 + Math.random() * 8) + bonus));
+        this.leaderStats = {
+            stewardship: rollStat(0),
+            wisdom: rollStat(wiseBonus),
+            warfare: rollStat(warBonus),
+            diplomacy: rollStat(0),
+        };
         this.traits = [];
         // Grant innate species traits first
         if (Array.isArray(def.innateTraits)) {
@@ -150,13 +163,49 @@ export class Entity {
         return !this.dead && this.hp > 0;
     }
 
+    isElder() {
+        return this.age >= this.maxAge * 0.75;
+    }
+
+    getLeaderScore() {
+        const s = this.leaderStats;
+        return Math.round(((s.stewardship + s.wisdom + s.warfare + s.diplomacy) / 4) * 10) / 10;
+    }
+
     takeDamage(amount) {
         this.hp = Math.max(0, this.hp - amount);
+        if (amount >= 1) {
+            this.hitFlashTimer = 0.14;
+        }
         if (this.hp <= 0) {
             this.dead = true;
             return true;
         }
         return false;
+    }
+
+    _emitBloodHit(ai, victim) {
+        if (!ai?.world?.laws?.bloodEffects) return;
+        const t = ai.world.getTile(Math.floor(victim.x), Math.floor(victim.y));
+        if (t && t.isLand() && t.type !== TileType.LAVA && Math.random() < 0.45) {
+            t.blood = Math.min(3, (t.blood || 0) + 1);
+        }
+        if (ai.vfx) {
+            const bc =
+                victim.race === RaceId.ORC ? '#7a1c24' :
+                victim.race === RaceId.ZOMBIE ? '#5a189a' :
+                victim.race === RaceId.SKELETON ? '#dee2e6' :
+                victim.race === RaceId.DEMON ? '#ff6d00' :
+                victim.race === RaceId.GOLEM ? '#72efdd' : '#e63946';
+            ai.vfx.spawnBurst(victim.x * ai.world.tileSize, victim.y * ai.world.tileSize - 3, 3, {
+                color: bc,
+                minSpeed: 10,
+                maxSpeed: 32,
+                size: 1.5,
+                life: 0.35,
+                gravity: 65,
+            });
+        }
     }
 
     /**
@@ -184,6 +233,7 @@ export class Entity {
         }
 
         this.bobPhase += dt * (this.path.length > 0 ? 10 : 3);
+        this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
         this.attackCooldown = Math.max(0, this.attackCooldown - dt);
         this.pathCooldown = Math.max(0, this.pathCooldown - dt);
         this.stateTimer -= dt;
@@ -474,7 +524,9 @@ export class Entity {
         const d = dist(this.x, this.y, enemy.x, enemy.y);
         if (d < 1.05) {
             if (this.attackCooldown <= 0) {
+                this.facing = enemy.x >= this.x ? 1 : -1;
                 const killed = enemy.takeDamage(this.getDamage(ai));
+                this._emitBloodHit(ai, enemy);
                 ai.audio?.playHit();
                 if (killed) this.awardKill();
                 this.attackCooldown = 0.85;
@@ -534,7 +586,9 @@ export class Entity {
             const d = dist(this.x, this.y, target.x, target.y);
             if (d < 1.05) {
                 if (this.attackCooldown <= 0) {
+                    this.facing = target.x >= this.x ? 1 : -1;
                     const killed = target.takeDamage(this.getDamage(ai));
+                    this._emitBloodHit(ai, target);
                     ai.audio?.playHit();
                     if (killed) this.awardKill();
                     if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && Math.random() < 0.55) {
@@ -677,8 +731,20 @@ export class Entity {
         const ny = this.y + (dy / d) * step;
 
         if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail)) {
+            if (Math.abs(dx) > 0.02) this.facing = dx >= 0 ? 1 : -1;
             this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, nx));
             this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, ny));
+            // Subtle sand/snow footprint dust trail
+            if (ai.vfx && curTile && (curTile.type === TileType.SAND || curTile.type === TileType.SNOW) && Math.random() < 0.06) {
+                ai.vfx.spawnBurst(this.x * ai.world.tileSize, this.y * ai.world.tileSize + 2, 1, {
+                    color: curTile.type === TileType.SNOW ? 'rgba(130,155,175,0.65)' : 'rgba(145,115,65,0.6)',
+                    minSpeed: 0,
+                    maxSpeed: 2,
+                    size: 1.5,
+                    life: 1.8,
+                    gravity: 0,
+                });
+            }
         } else {
             this.path = [];
         }

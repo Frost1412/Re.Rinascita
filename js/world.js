@@ -33,6 +33,7 @@ export class Tile {
         this.vegetation = props.vegetation ?? 0; // Normalized [0..1]
         this.resource = props.resource ?? null; // 'iron' | 'gold' | 'crystal' | 'berry' | 'herb' | 'wheat' | null
         this.season = props.season ?? 'summer'; // 'spring' | 'summer' | 'autumn' | 'winter'
+        this.blood = props.blood ?? 0; // Battlefield stain intensity [0..3]
         this.zoneOwner = props.zoneOwner ?? null; // Village ID or null
     }
 
@@ -95,6 +96,7 @@ export class World {
             fireSpread: true,
             expansion: true,
             plagueSpread: true,
+            bloodEffects: true,
         };
 
         /** WorldBox-style rotating Historical Ages */

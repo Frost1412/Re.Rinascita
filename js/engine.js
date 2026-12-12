@@ -32,6 +32,8 @@ export class Engine {
         this.onSpeedChange = options.onSpeedChange ?? null;
         this.onGridChange = options.onGridChange ?? null;
         this.onFollowChange = options.onFollowChange ?? null;
+        this.onTargetLost = options.onTargetLost ?? null;
+        this.onFollowChange = options.onFollowChange ?? null;
 
         this.world = new World(
             options.worldWidth ?? CONFIG.WORLD_WIDTH,
@@ -43,6 +45,7 @@ export class Engine {
         this.ai = new AISystem(this.world, this.audio);
         this.ai.seedStarterWorld();
         this.vfx = new ParticleSystem();
+        this.ai.vfx = this.vfx;
         this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
         this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
         this.renderer = new Renderer(this.canvas, this.world, this.camera);
@@ -233,7 +236,19 @@ export class Engine {
 
     /** Smoothly lerps camera position & close-up zoom onto the pinned entity/village. */
     _updateFollowCamera(dt) {
-        if (!this.followTarget || (!this.inspectedEntity && !this.inspectedTile)) return;
+        if (!this.followTarget) return;
+
+        // Auto-cancel lock-on immediately when the pinned entity dies!
+        if (this.inspectedEntity && !this.inspectedEntity.isAlive()) {
+            this.followTarget = false;
+            this.inspectedEntity = null;
+            this.onFollowChange?.(false);
+            this.onTargetLost?.();
+            this.onInspectTile?.(this.inspectedTile, null);
+            return;
+        }
+
+        if (!this.inspectedEntity && !this.inspectedTile) return;
         let tx = null;
         let ty = null;
         let targetZoom = this.camera.zoom;

@@ -287,11 +287,47 @@ export class AISystem {
             }
         }
 
-        // 2. Remove dead entities (infected living units rise as Zombies!)
+        // 2. Remove dead entities (infected rise as Zombies, blood stain on ground, rising soul!)
         const newZombies = [];
         for (let i = this.entities.length - 1; i >= 0; i--) {
             const e = this.entities[i];
             if (!e.isAlive()) {
+                const deadTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
+                if (this.world.laws.bloodEffects && deadTile && deadTile.isLand() && deadTile.type !== TileType.LAVA) {
+                    deadTile.blood = Math.min(3, (deadTile.blood || 0) + (e.role === 'leader' ? 2 : 1));
+                }
+                if (this.vfx) {
+                    const ts = this.world.tileSize;
+                    const wx = e.x * ts;
+                    const wy = e.y * ts;
+                    if (this.world.laws.bloodEffects) {
+                        const bc =
+                            e.race === RaceId.ORC ? '#7a1c24' :
+                            e.race === RaceId.ZOMBIE ? '#5a189a' :
+                            e.race === RaceId.SKELETON ? '#dee2e6' :
+                            e.race === RaceId.DEMON ? '#ff6d00' :
+                            e.race === RaceId.GOLEM ? '#72efdd' : '#b5172e';
+                        this.vfx.spawnBurst(wx, wy, 5, { color: bc, minSpeed: 12, maxSpeed: 38, size: 2, life: 0.45, gravity: 70 });
+                    }
+                    // Gentle rising soul particle (bright gold for fallen Leaders!)
+                    if (e.raceDef.isCivilized) {
+                        this.vfx.spawnBurst(wx, wy - 6, e.role === 'leader' ? 4 : 1, {
+                            color: e.role === 'leader' ? '#ffd166' : '#cbf3f0',
+                            minSpeed: 8,
+                            maxSpeed: 16,
+                            size: 2,
+                            life: 1.0,
+                            gravity: -28,
+                        });
+                    }
+                }
+                if (e.role === 'leader' && e.villageId !== null) {
+                    const v = this.villageMap.get(e.villageId);
+                    if (v) {
+                        this.world.logEvent('skull', 'event.rulerDied', `${v.name}: ${e.name}`);
+                        v.leaderId = null;
+                    }
+                }
                 if (e.infected && e.race !== RaceId.ZOMBIE && e.race !== RaceId.DEMON) {
                     newZombies.push({ x: e.x, y: e.y });
                 }
@@ -339,23 +375,79 @@ export class AISystem {
                 if (this.world.laws.expansion) v.tryPlanBuilding(this.world);
             }
 
-            // Assign roles organically (1 Leader, ~25% Soldiers, rest Workers)
-            let hasLeader = false;
+            // Assign roles & run Royal Succession / Stability / Assassination / Rebellion
             const members = this.entities.filter((e) => e.villageId === v.id && e.isAlive());
-            for (const m of members) {
-                if (m.role === 'leader') hasLeader = true;
+            const curLeader = members.find((m) => m.role === 'leader') || null;
+            if (!curLeader && members.length > 0) {
+                v.electNewLeader(members, this.world, v.leaderName !== '');
+            } else if (curLeader) {
+                v.leaderId = curLeader.id;
+                v.leaderName = curLeader.name;
+                v.refreshRulerStatus(curLeader.getLeaderScore());
             }
-            if (!hasLeader && members.length > 0) {
-                // Crown highest-level / highest-kill citizen as Leader
-                members.sort((a, b) => (b.level - a.level) || (b.kills - a.kills));
-                members[0].role = 'leader';
+
+            // Periodic society stability drift based on ruler competence
+            if (Math.random() < dt * 0.14) {
+                if (v.leaderRating >= 7.5) {
+                    v.stability = Math.min(100, v.stability + 2);
+                } else if (v.leaderRating < 4.2) {
+                    v.stability = Math.max(0, v.stability - 2.5);
+                } else {
+                    v.stability = Math.min(100, v.stability + (v.stability < 65 ? 1 : 0));
+                }
+                v.refreshRulerStatus(v.leaderRating);
+
+                // Royal Assassination / Coup when stability is critically low & ruler is weak!
+                const coupChance = v.race === RaceId.ORC ? 0.18 : 0.08;
+                if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && Math.random() < coupChance) {
+                    const challengers = members.filter((m) => m.id !== curLeader.id);
+                    challengers.sort((a, b) => (b.leaderStats.warfare + b.kills) - (a.leaderStats.warfare + a.kills));
+                    const usurper = challengers[0];
+                    if (usurper) {
+                        this.world.logEvent('war', 'event.coup', `${v.name}: ${usurper.name} → ${curLeader.name}`);
+                        curLeader.role = 'soldier';
+                        curLeader.caste = 'worker';
+                        curLeader.takeDamage(curLeader.maxHp * 0.6);
+                        usurper.role = 'leader';
+                        usurper.caste = 'leader';
+                        v.leaderId = usurper.id;
+                        v.leaderName = usurper.name;
+                        v.successionCount++;
+                        v.stability = Math.min(100, v.stability + 15);
+                        v.refreshRulerStatus(usurper.getLeaderScore());
+                    }
+                }
             }
+
+            // Civil War / Rebellion secession when stability collapses below 20
+            if (v.stability < 20 && members.length >= 8 && this.villages.length < 18 && Math.random() < dt * 0.04) {
+                const rebelSpot = this.findNearestLandTile(v.centerX + (Math.random() < 0.5 ? 12 : -12), v.centerY + (Math.random() < 0.5 ? 10 : -10), 8);
+                if (rebelSpot && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
+                    const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
+                    rebelVillage.setRelation(v.id, 'war');
+                    v.setRelation(rebelVillage.id, 'war');
+                    const defectors = members.filter((m) => m.role !== 'leader').slice(0, 3);
+                    for (const d of defectors) {
+                        d.villageId = rebelVillage.id;
+                        d.x = rebelSpot.x + 0.5;
+                        d.y = rebelSpot.y + 0.5;
+                        d.path = [];
+                    }
+                    this.villages.push(rebelVillage);
+                    this.villageMap.set(rebelVillage.id, rebelVillage);
+                    rebelVillage.electNewLeader(defectors, this.world, false);
+                    v.stability = 45;
+                    this.world.logEvent('war', 'event.rebellion', `${v.name} → ${rebelVillage.name}`);
+                }
+            }
+
             const targetSoldiers = Math.max(1, Math.floor(members.length * 0.25));
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
                 if (soldierCount >= targetSoldiers) break;
                 if (m.role === 'worker') {
                     m.role = 'soldier';
+                    if (m.caste !== 'noble') m.caste = 'soldier';
                     soldierCount++;
                 }
             }

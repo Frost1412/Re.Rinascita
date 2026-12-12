@@ -26,7 +26,7 @@ function toolBelongsToTab(tool, tabId) {
     return TAB_CATEGORIES[tabId]?.includes(tool.category) ?? false;
 }
 
-const LAW_KEYS = ['diplomacy', 'hunger', 'aging', 'fireSpread', 'expansion', 'plagueSpread'];
+const LAW_KEYS = ['diplomacy', 'hunger', 'aging', 'fireSpread', 'expansion', 'plagueSpread', 'bloodEffects'];
 
 function init() {
     const i18n = new I18n();
@@ -279,7 +279,13 @@ function init() {
                         <div class="char-stat-box"><span>SPD</span><strong>${spdVal}</strong></div>
                         <div class="char-stat-box"><span>${t('insp.kills')}</span><strong>${entity.kills}</strong></div>
                     </div>
-                    <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
+                    ${entity.leaderStats ? `<div class="char-grid">
+                        <div class="char-stat-box" title="Stewardship"><span>👑</span><strong>${entity.leaderStats.stewardship}</strong></div>
+                        <div class="char-stat-box" title="Wisdom"><span>📖</span><strong>${entity.leaderStats.wisdom}</strong></div>
+                        <div class="char-stat-box" title="Warfare"><span>⚔</span><strong>${entity.leaderStats.warfare}</strong></div>
+                        <div class="char-stat-box" title="Diplomacy"><span>🕊</span><strong>${entity.leaderStats.diplomacy}</strong></div>
+                    </div>` : ''}
+                    <div class="insp-row"><span>${t('insp.status')}</span><strong>${status} (${t(`caste.${entity.caste || 'worker'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
                     ${traitHtml}
                 </div>
@@ -307,6 +313,8 @@ function init() {
                     <div class="insp-row"><span>${t('insp.rare')}</span><strong>${village.resources.iron}/${village.resources.gold}/${village.resources.crystal}</strong></div>
                     <div class="insp-row"><span>${t('insp.food')}</span><strong>${village.resources.food}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
+                    <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
+                    <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
                     <div class="insp-row"><span>${t('insp.boats')}</span><strong>${village.hasBoats ? t('status.ready') : t('status.locked')}</strong></div>
                     <div class="insp-row"><span>${t('insp.buildings')}</span><strong>${village.buildings.length}</strong></div>
                 </div>
@@ -401,6 +409,9 @@ function init() {
         onFollowChange: (active) => {
             btnFollow.classList.toggle('is-active', active);
             btnFollow.textContent = active ? t('btn.following') : t('btn.follow');
+        },
+        onTargetLost: () => {
+            showToast(t('toast.targetLost'));
         },
         onSpeedChange: updateSpeedUI,
         onGridChange: (showGrid) => btnGrid.classList.toggle('is-active', showGrid),

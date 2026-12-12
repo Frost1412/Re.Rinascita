@@ -58,6 +58,14 @@ export class Village {
         this.planTimer = 0;
         this.festivalYear = -1; // Tracks last year this village celebrated its favored season
 
+        // Society, Dynasty & Royal Succession tracking
+        this.stability = 75; // [0..100]
+        this.rulerStatus = 'stable'; // 'golden' | 'stable' | 'stagnant' | 'crisis'
+        this.successionCount = 1;
+        this.leaderId = null;
+        this.leaderName = '';
+        this.leaderRating = 5.5;
+
         // Place initial Town Hall & claim starter radius
         const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);
         this.buildings.push(townHall);
@@ -143,7 +151,7 @@ export class Village {
         }
 
         if (this.techLevel >= MAX_TECH_TIER) return false;
-        this.techPoints += amount;
+        this.techPoints += amount * this.getRulerModifiers().techMult;
         const needed = this.nextTechCost;
         if (needed <= 0 || this.techPoints < needed) return false;
 
@@ -280,6 +288,83 @@ export class Village {
             this.buildings.push(bp);
             return;
         }
+    }
+
+    /** Returns growth & tech multipliers based on the reigning ruler's competence. */
+    getRulerModifiers() {
+        if (this.rulerStatus === 'golden') return { techMult: 1.35, buildMult: 1.25 };
+        if (this.rulerStatus === 'stagnant') return { techMult: 0.55, buildMult: 0.7 };
+        if (this.rulerStatus === 'crisis') return { techMult: 0.35, buildMult: 0.5 };
+        return { techMult: 1.0, buildMult: 1.0 };
+    }
+
+    /** Updates ruler rating status based on current ruler's score and village stability. */
+    refreshRulerStatus(rating = this.leaderRating) {
+        this.leaderRating = rating;
+        if (this.stability < 25) {
+            this.rulerStatus = 'crisis';
+        } else if (rating >= 7.5) {
+            this.rulerStatus = 'golden';
+        } else if (rating < 4.2) {
+            this.rulerStatus = 'stagnant';
+        } else {
+            this.rulerStatus = 'stable';
+        }
+    }
+
+    /**
+     * Elects a new ruler using race-specific succession law and assigns noble advisors.
+     * @param {import('./entity.js').Entity[]} members - Alive citizens of this village
+     * @param {import('./world.js').World} world
+     * @param {boolean} [isSuccession=false] - True when replacing a fallen/assassinated leader
+     */
+    electNewLeader(members, world, isSuccession = false) {
+        if (!members || members.length === 0) {
+            this.leaderId = null;
+            this.leaderName = '';
+            return null;
+        }
+        const scoreFn = (m) => {
+            const st = m.leaderStats;
+            if (this.race === 'elf') return st.wisdom * 2 + (m.age / Math.max(1, m.maxAge)) * 12;
+            if (this.race === 'dwarf') return st.stewardship * 2 + m.level * 1.8;
+            if (this.race === 'orc') return st.warfare * 2.2 + m.kills * 2.5;
+            return st.wisdom + st.stewardship + m.level * 0.8;
+        };
+        const ranked = [...members].sort((a, b) => scoreFn(b) - scoreFn(a));
+        const heir = ranked[0];
+        for (let i = 0; i < ranked.length; i++) {
+            const m = ranked[i];
+            if (m.id === heir.id) {
+                m.role = 'leader';
+                m.caste = 'leader';
+            } else if (m.role === 'leader') {
+                m.role = 'soldier';
+                m.caste = 'noble';
+            } else if (i <= 2 && m.role !== 'soldier') {
+                m.caste = 'noble';
+            } else if (m.role === 'soldier') {
+                m.caste = 'soldier';
+            } else {
+                m.caste = 'worker';
+            }
+        }
+        this.leaderId = heir.id;
+        this.leaderName = heir.name;
+        const rating = heir.getLeaderScore();
+        if (isSuccession) {
+            this.successionCount++;
+            this.stability = Math.max(5, Math.min(100, this.stability + (rating >= 7.5 ? 10 : rating < 4.2 ? -14 : -4)));
+        }
+        this.refreshRulerStatus(rating);
+        if (isSuccession) {
+            const key =
+                this.rulerStatus === 'golden' ? 'event.goldenRuler' :
+                this.rulerStatus === 'stagnant' || this.rulerStatus === 'crisis' ? 'event.weakRuler' :
+                'event.succession';
+            world?.logEvent('crown', key, `${this.name}: ${heir.name} (${rating.toFixed(1)})`);
+        }
+        return heir;
     }
 
     /** Diplomacy helper. */

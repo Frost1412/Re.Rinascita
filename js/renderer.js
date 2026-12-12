@@ -810,6 +810,11 @@ export class Renderer {
         for (let y = startY; y <= endY; y++) {
             for (let x = startX; x <= endX; x++) {
                 const tile = this.world.tiles[y][x];
+                if (tile.blood > 0 && this.world.laws.bloodEffects) {
+                    ctx.fillStyle = tile.blood >= 3 ? 'rgba(110, 12, 22, 0.72)' : tile.blood === 2 ? 'rgba(145, 20, 30, 0.56)' : 'rgba(165, 28, 38, 0.38)';
+                    ctx.fillRect(x * ts + 4, y * ts + 8, 4 + tile.blood * 2, 2 + (tile.blood >= 2 ? 2 : 0));
+                    ctx.fillStyle = 'rgba(220, 248, 255, 0.34)';
+                }
                 if (tile.type === TileType.DEEP_WATER || tile.type === TileType.SHALLOW_WATER) {
                     if ((x * 7 + y * 13 + shimmerStep) % 21 === 0) {
                         ctx.fillRect(x * ts + 3, y * ts + 6, 5, 2);
@@ -1529,10 +1534,14 @@ export class Renderer {
             const e = visible[i];
             const wx = Math.round(e.x * ts);
             const wy = Math.round(e.y * ts);
-            const bob = Math.round(Math.sin(e.bobPhase) * 1.1);
-            const step = Math.sin(e.bobPhase) > 0 ? 1 : 0;
+            const isMoving = e.path && e.path.length > 0;
+            const frame8 = Math.floor(elapsedTime * (isMoving ? 14 : 4.5) + e.id) % 8;
+            const bob = isMoving
+                ? (frame8 === 1 || frame8 === 2 || frame8 === 5 || frame8 === 6 ? -1 : 0)
+                : (frame8 === 1 || frame8 === 2 ? -1 : 0);
+            const step = isMoving ? (frame8 < 4 ? (frame8 === 0 ? 2 : 1) : (frame8 === 4 ? -2 : -1)) : 0;
             const fighting = e.state === EntityState.DEFEND;
-            const lunge = fighting && Math.sin(elapsedTime * 14 + e.id) > 0.35 ? 2 : 0;
+            const lunge = fighting && Math.sin(elapsedTime * 15 + e.id) > 0.25 ? 2 : 0;
             const swingPhase = Math.sin(elapsedTime * 11 + e.id);
             const swingUp = swingPhase > 0;
             const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
@@ -1603,7 +1612,7 @@ export class Renderer {
                 }
             }
 
-            this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge);
+            this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge, elapsedTime);
 
             // Dynamic NPC activity animations (chopping trees, mining, harvesting, building, fighting, sleeping!)
             if (e.state === EntityState.GATHER && !isSailing) {
@@ -1729,41 +1738,82 @@ export class Renderer {
         actx.save();
         actx.translate(Math.round(w / 2), Math.round(h / 2 + (e.race === RaceId.CRABZILLA ? 6 : e.race === RaceId.CRAB ? 4 : 9)));
         actx.scale(scale, scale);
-        this._drawSingleEntitySprite(actx, e, 0, 0, 0, 0, false, ai, 0);
+        this._drawSingleEntitySprite(actx, e, 0, 0, 0, 0, e.state === EntityState.DEFEND, ai, 0, performance.now() / 1000, true);
         actx.restore();
     }
 
     /**
-     * Draws a single entity pixel sprite with 4 visual variants per civilized race
-     * and full royal regalia (crimson-gold cape, jeweled crown, scepter) for leaders.
+     * Draws a single entity pixel sprite with:
+     * - 6–8 frame smooth gait, cape wave & hit-flash
+     * - Facing flip (left/right)
+     * - Aging silver hair for elders (>75% maxAge)
+     * - Crisp NPC faces & live expressions (blink, rest, angry combat, hurt)
+     * - 4 visual variants per civilized race & royal Leader regalia
      */
-    _drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge) {
+    _drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge, elapsedTime = 0, forceRight = false) {
         const isSoldier = e.role === 'soldier' || e.role === 'leader';
         const isLeader = e.role === 'leader';
+        const isElder = typeof e.isElder === 'function' ? e.isElder() : false;
         const v = (e.variant ?? 0) % 4;
         const vTier = e.villageId !== null ? (ai?.getVillage?.(e.villageId)?.techLevel ?? 1) : 1;
         const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
+        const facing = forceRight ? 1 : (e.facing ?? 1);
+        const blink = !fighting && e.state !== EntityState.REST && Math.sin(elapsedTime * 1.9 + e.id * 3.1) > 0.96;
+        const isHurt = (e.hitFlashTimer ?? 0) > 0;
 
-        // Flowing royal crimson-gold cape drawn behind Leaders of all civilized races
+        ctx.save();
+        ctx.translate(wx, wy);
+        if (facing < 0) ctx.scale(-1, 1);
+        wx = 0;
+        wy = 0;
+
+        // Flowing 6-frame royal crimson-gold cape drawn behind Leaders of all civilized races
         if (isLeader) {
-            const capeSway = step ? 1 : 0;
+            const capeSway = Math.round(Math.sin(elapsedTime * 7 + e.id) * 1.4);
             ctx.fillStyle = '#3b080e';
-            ctx.fillRect(wx - 5, wy - 4 + bob, 10, 7 + capeSway);
+            ctx.fillRect(wx - 5 - (capeSway > 0 ? 1 : 0), wy - 4 + bob, 10 + Math.abs(capeSway), 7 + Math.max(0, capeSway));
             ctx.fillStyle = '#b5172e';
-            ctx.fillRect(wx - 4, wy - 3 + bob, 8, 5 + capeSway);
+            ctx.fillRect(wx - 4 - (capeSway > 0 ? 1 : 0), wy - 3 + bob, 8 + Math.abs(capeSway), 5 + Math.max(0, capeSway));
             ctx.fillStyle = '#ffd166'; // golden trim hem
-            ctx.fillRect(wx - 4, wy + 1 + bob + capeSway, 8, 1);
+            ctx.fillRect(wx - 4, wy + 1 + bob + Math.max(0, capeSway), 8, 1);
         }
+
+        // Dynamic pixel face & expressions helper
+        const drawFace = (headY, eyeColor, isElf = false, isOrc = false) => {
+            if (isElf) {
+                ctx.fillStyle = '#f7e1c4';
+                ctx.fillRect(wx - 3, headY + 1, 1, 2); // pointed ear
+            }
+            if (isHurt || e.state === EntityState.REST || blink) {
+                ctx.fillStyle = '#2b1d12';
+                ctx.fillRect(wx - 1, headY + 2, 1, 1);
+                ctx.fillRect(wx + 1, headY + 2, 1, 1);
+                return;
+            }
+            ctx.fillStyle = eyeColor;
+            ctx.fillRect(wx, headY + 1, 1, 1);
+            ctx.fillRect(wx + 2, headY + 1, 1, 1);
+            if (fighting) {
+                ctx.fillStyle = '#1b1613';
+                ctx.fillRect(wx, headY, 1, 1);
+                ctx.fillRect(wx + 2, headY, 1, 1);
+                if (isOrc) {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(wx, headY + 3, 1, 1);
+                    ctx.fillRect(wx + 2, headY + 3, 1, 1);
+                }
+            }
+        };
 
         switch (e.race) {
             case RaceId.HUMAN: {
                 const tunics = ['#3a86ff', '#4f772d', '#8c2d4b', '#a96b3f'];
-                const hairs = ['#5c3d28', '#e9c46a', '#adb5bd', '#2d241f'];
+                const hairs = isElder ? ['#d8dee4', '#cfd6dc', '#e5e9f0', '#b8c0c8'] : ['#5c3d28', '#e9c46a', '#adb5bd', '#2d241f'];
                 ctx.fillStyle = '#14100d';
                 ctx.fillRect(wx - 3, wy - 7 + bob, 6, 9);
                 ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
                 ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                ctx.fillStyle = isLeader ? '#9b2226' : tunics[v];
+                ctx.fillStyle = isHurt ? '#ffffff' : (isLeader ? '#9b2226' : tunics[v]);
                 ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
                 if (isLeader) {
                     ctx.fillStyle = '#ffd166'; // golden sash
@@ -1772,8 +1822,9 @@ export class Renderer {
                     ctx.fillStyle = '#5c3d28'; // leather smith apron
                     ctx.fillRect(wx - 2, wy + bob, 4, 2);
                 }
-                ctx.fillStyle = '#f2cc8f';
+                ctx.fillStyle = isHurt ? '#ffccd5' : '#f2cc8f';
                 ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
+                drawFace(wy - 6 + bob, '#2b1d12', false, false);
                 ctx.fillStyle = isSoldier && !isLeader ? '#ced4da' : hairs[v];
                 ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
                 // Variant 1 worker wears a charming wide straw sun hat
@@ -1808,19 +1859,20 @@ export class Renderer {
 
             case RaceId.ELF: {
                 const cloaks = ['#2ec4b6', '#386641', '#7b2cbf', '#6a994e'];
-                const hairs = ['#ffd166', '#8d5524', '#e9ecef', '#bc6c25'];
+                const hairs = isElder ? ['#e9ecef', '#dee2e6', '#f8f9fa', '#ced4da'] : ['#ffd166', '#8d5524', '#e9ecef', '#bc6c25'];
                 ctx.fillStyle = '#11291e';
                 ctx.fillRect(wx - 3, wy - 8 + bob, 6, 10);
                 ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
                 ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                ctx.fillStyle = isLeader ? '#0f766e' : cloaks[v];
+                ctx.fillStyle = isHurt ? '#ffffff' : (isLeader ? '#0f766e' : cloaks[v]);
                 ctx.fillRect(wx - 2, wy - 3 + bob, 4, 5);
                 if (isLeader) {
                     ctx.fillStyle = '#ffd166';
                     ctx.fillRect(wx - 2, wy - 3 + bob, 4, 1);
                 }
-                ctx.fillStyle = '#f7e1c4';
+                ctx.fillStyle = isHurt ? '#ffccd5' : '#f7e1c4';
                 ctx.fillRect(wx - 2, wy - 7 + bob, 4, 4);
+                drawFace(wy - 7 + bob, '#0f766e', true, false);
                 ctx.fillStyle = hairs[v];
                 ctx.fillRect(wx - 2, wy - 8 + bob, 4, 2);
                 // Druid hood for variant 1
@@ -1842,7 +1894,7 @@ export class Renderer {
 
             case RaceId.DWARF: {
                 const tunics = ['#c86d51', '#495057', '#9b2226', '#2b4c7e'];
-                const beards = ['#8d5524', '#ced4da', '#d95d39', '#2b2d42'];
+                const beards = isElder ? ['#e9ecef', '#dee2e6', '#ced4da', '#f1f3f5'] : ['#8d5524', '#ced4da', '#d95d39', '#2b2d42'];
                 ctx.fillStyle = '#14100d';
                 ctx.fillRect(wx - 4, wy - 6 + bob, 8, 8);
                 ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
@@ -1864,6 +1916,10 @@ export class Renderer {
                 }
                 ctx.fillStyle = beards[v];
                 ctx.fillRect(wx - 3, wy - 3 + bob, 6, 3);
+                // Dwarf piercing eyes peeking above thick beard
+                ctx.fillStyle = '#14100d';
+                ctx.fillRect(wx - 1, wy - 4 + bob, 1, 1);
+                ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
                 if (isSoldier || fighting) {
                     ctx.fillStyle = isLeader ? '#ffd166' : '#dee2e6';
                     ctx.fillRect(wx + 4 + lunge, wy - 5 + bob, 2, 2);
@@ -1881,8 +1937,9 @@ export class Renderer {
                 ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
                 ctx.fillStyle = isLeader ? '#6a040f' : warpaint[v];
                 ctx.fillRect(wx - 3, wy - 3 + bob, 6, 5);
-                ctx.fillStyle = skins[v];
+                ctx.fillStyle = isHurt ? '#ffccd5' : skins[v];
                 ctx.fillRect(wx - 3, wy - 7 + bob, 6, 4);
+                drawFace(wy - 7 + bob, '#ffd166', false, true);
                 // Tusks
                 ctx.fillStyle = '#ffffff';
                 ctx.fillRect(wx - 2, wy - 4 + bob, 1, 1);
@@ -2068,6 +2125,8 @@ export class Renderer {
             ctx.fillStyle = '#e63946';
             ctx.fillRect(wx, wy - 10 + bob, 1, 1);
         }
+
+        ctx.restore();
     }
 
     _drawGrid(ctx) {
