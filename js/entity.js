@@ -52,8 +52,16 @@ export class Entity {
         this.xp = 0;
         this.role = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'soldier' | 'worker' | 'wild'
         this.traits = [];
-        if (Math.random() < 0.55) {
-            this.traits.push(RANDOM_TRAIT_POOL[Math.floor(Math.random() * RANDOM_TRAIT_POOL.length)]);
+        // Grant innate species traits first
+        if (Array.isArray(def.innateTraits)) {
+            for (const tr of def.innateTraits) {
+                if (!this.traits.includes(tr)) this.traits.push(tr);
+            }
+        }
+        // Plus 1 random individual trait chance
+        if (Math.random() < 0.48) {
+            const pick = RANDOM_TRAIT_POOL[Math.floor(Math.random() * RANDOM_TRAIT_POOL.length)];
+            if (!this.traits.includes(pick)) this.traits.push(pick);
         }
         if (def.fireImmune && !this.traits.includes('fireproof')) {
             this.traits.push('fireproof');
@@ -443,8 +451,8 @@ export class Entity {
     // Wild Animals & Monsters AI
     // =========================================================================
     _updateCreature(dt, ai) {
-        if (this.race === RaceId.SHEEP) {
-            // Flee nearby predators
+        if (this.race === RaceId.SHEEP || this.race === RaceId.CHICKEN || this.race === RaceId.CRAB) {
+            // Peaceful animals flee nearby predators & herd together softly
             const predator = ai.findNearestPredator(this, 5.0);
             if (predator) {
                 const dx = this.x - predator.x;
@@ -453,14 +461,12 @@ export class Entity {
                 this._stepDirect(dt, ai, this.x + (dx / len) * 2.5, this.y + (dy / len) * 2.5);
                 return;
             }
-            // Gentle grazing restores HP on grass
             const t = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
-            if (t && t.type === TileType.GRASS && this.hp < this.maxHp) {
+            if (t && (t.type === TileType.GRASS || t.type === TileType.SAND) && this.hp < this.maxHp) {
                 this.hp = Math.min(this.maxHp, this.hp + dt * 2.5);
             }
             this._followPath(dt, ai);
             if (this.stateTimer <= 0) {
-                // Soft herding toward nearest sheep friend
                 const mate = ai.findNearestSameRace(this, 8);
                 if (mate && dist(this.x, this.y, mate.x, mate.y) > 2.2) {
                     this.path = [{ x: mate.x, y: mate.y }];
@@ -494,10 +500,16 @@ export class Entity {
                     const killed = target.takeDamage(this.getDamage());
                     ai.audio?.playHit();
                     if (killed) this.awardKill();
-                    if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && Math.random() < 0.55) {
+                    if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && Math.random() < 0.55) {
                         target.infected = true;
                     }
-                    this.attackCooldown = this.race === RaceId.DEMON ? 0.75 : 0.9;
+                    if (this.race === RaceId.DRAGON) {
+                        const targetTile = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
+                        if (targetTile && !targetTile.isWater()) {
+                            ai.world.igniteTile(targetTile, 45);
+                        }
+                    }
+                    this.attackCooldown = this.race === RaceId.DRAGON ? 0.65 : this.race === RaceId.DEMON ? 0.75 : 0.9;
                 }
             } else {
                 this._moveToward(dt, ai, target.x, target.y);

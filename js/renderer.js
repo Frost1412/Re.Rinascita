@@ -8,7 +8,7 @@
 import { PALETTE, TileType, ZONE_COLORS } from './config.js';
 import { SeededRandom } from './noise.js';
 import { BUILDING_DEFS, BuildingType } from './building.js';
-import { RaceId } from './race.js';
+import { RaceId, RACES } from './race.js';
 import { EntityState } from './entity.js';
 
 const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ff99ac', '#a8dadc', '#f4a261'];
@@ -808,6 +808,7 @@ export class Renderer {
                     continue;
                 }
                 const def = BUILDING_DEFS[b.type];
+                const arch = RACES[v.race]?.archStyle || { wall: def.primaryColor, roof: def.roofColor, trim: v.color };
 
                 ctx.save();
                 if (!b.constructed) ctx.globalAlpha = 0.58;
@@ -819,13 +820,19 @@ export class Renderer {
                     case BuildingType.TOWN_HALL:
                         ctx.fillStyle = '#1b1613';
                         ctx.fillRect(px, py + 4, 16, 11);
-                        ctx.fillStyle = def.primaryColor;
+                        ctx.fillStyle = arch.wall;
                         ctx.fillRect(px + 1, py + 5, 14, 9);
                         ctx.fillStyle = '#1b1613';
                         ctx.fillRect(px - 1, py + 1, 18, 5);
-                        ctx.fillStyle = v.color;
+                        ctx.fillStyle = arch.roof;
                         ctx.fillRect(px, py + 2, 16, 3);
                         ctx.fillRect(px + 3, py - 1, 10, 3);
+                        // Orc tribal roof spikes
+                        if (v.race === RaceId.ORC) {
+                            ctx.fillStyle = '#f8f9fa';
+                            ctx.fillRect(px + 2, py - 3, 1, 2);
+                            ctx.fillRect(px + 13, py - 3, 1, 2);
+                        }
                         ctx.fillStyle = winColor;
                         ctx.fillRect(px + 3, py + 7, 2, 2);
                         ctx.fillRect(px + 11, py + 7, 2, 2);
@@ -840,11 +847,11 @@ export class Renderer {
                     case BuildingType.HOUSE:
                         ctx.fillStyle = '#1b1613';
                         ctx.fillRect(px + 2, py + 6, 12, 8);
-                        ctx.fillStyle = def.primaryColor;
+                        ctx.fillStyle = arch.wall;
                         ctx.fillRect(px + 3, py + 7, 10, 6);
                         ctx.fillStyle = '#1b1613';
                         ctx.fillRect(px + 1, py + 3, 14, 5);
-                        ctx.fillStyle = def.roofColor;
+                        ctx.fillStyle = arch.roof;
                         ctx.fillRect(px + 2, py + 4, 12, 3);
                         ctx.fillStyle = '#6c757d';
                         ctx.fillRect(px + 10, py + 1, 2, 3);
@@ -1042,6 +1049,85 @@ export class Renderer {
                     ctx.fillStyle = '#6a994e';
                     ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
                     ctx.fillRect(wx + 2, wy - 2 + bob, 2, 1);
+                    break;
+
+                case RaceId.CHICKEN:
+                    ctx.fillStyle = '#18120e';
+                    ctx.fillRect(wx - 3, wy - 4 + bob, 6, 6);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(wx - 2, wy - 3 + bob, 4, 4);
+                    ctx.fillStyle = '#e63946'; // red comb
+                    ctx.fillRect(wx - 1, wy - 4 + bob, 2, 1);
+                    ctx.fillStyle = '#ffd166'; // beak
+                    ctx.fillRect(wx + 2, wy - 2 + bob, 2, 1);
+                    break;
+
+                case RaceId.BEAR:
+                    ctx.fillStyle = '#18120e';
+                    ctx.fillRect(wx - 5, wy - 6 + bob, 10, 9);
+                    ctx.fillStyle = '#6f4e37';
+                    ctx.fillRect(wx - 4, wy - 5 + bob, 8, 7);
+                    ctx.fillRect(wx - 4, wy - 6 + bob, 2, 2); // ear
+                    ctx.fillRect(wx + 2, wy - 6 + bob, 2, 2); // ear
+                    ctx.fillStyle = '#b08968'; // snout
+                    ctx.fillRect(wx - 1, wy - 3 + bob, 3, 2);
+                    break;
+
+                case RaceId.CRAB:
+                    ctx.fillStyle = '#4a0d12';
+                    ctx.fillRect(wx - 4, wy - 2 + bob, 8, 4);
+                    ctx.fillStyle = '#ff595e';
+                    ctx.fillRect(wx - 3, wy - 1 + bob, 6, 2);
+                    ctx.fillRect(wx - 4, wy - 3 + bob, 2, 2); // pincer
+                    ctx.fillRect(wx + 2, wy - 3 + bob, 2, 2); // pincer
+                    break;
+
+                case RaceId.SKELETON:
+                    ctx.fillStyle = '#18120e';
+                    ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
+                    ctx.fillStyle = '#e9ecef'; // skull & ribs
+                    ctx.fillRect(wx - 2, wy - 6 + bob, 4, 3);
+                    ctx.fillRect(wx - 1, wy - 2 + bob, 2, 4);
+                    ctx.fillStyle = '#18120e';
+                    ctx.fillRect(wx - 1, wy - 5 + bob, 1, 1);
+                    ctx.fillRect(wx + 1, wy - 5 + bob, 1, 1);
+                    break;
+
+                case RaceId.DRAGON: {
+                    const wing = Math.sin(e.bobPhase * 1.4) > 0 ? -2 : 2;
+                    // Massive shadow
+                    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+                    ctx.fillRect(wx - 8, wy + 4, 16, 4);
+                    // Flapping crimson wings
+                    ctx.fillStyle = '#6a040f';
+                    ctx.fillRect(wx - 12, wy - 9 + wing, 8, 5);
+                    ctx.fillRect(wx + 4, wy - 9 + wing, 8, 5);
+                    ctx.fillStyle = '#d00000';
+                    ctx.fillRect(wx - 11, wy - 8 + wing, 6, 3);
+                    ctx.fillRect(wx + 5, wy - 8 + wing, 6, 3);
+                    // Dragon body & head
+                    ctx.fillStyle = '#1a0606';
+                    ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
+                    ctx.fillStyle = '#d00000';
+                    ctx.fillRect(wx - 4, wy - 10 + bob, 8, 10);
+                    ctx.fillStyle = '#ff9f1c'; // glowing belly
+                    ctx.fillRect(wx - 2, wy - 5 + bob, 4, 5);
+                    ctx.fillStyle = '#ffd166'; // horns & eyes
+                    ctx.fillRect(wx - 4, wy - 12 + bob, 2, 2);
+                    ctx.fillRect(wx + 2, wy - 12 + bob, 2, 2);
+                    break;
+                }
+
+                case RaceId.GOLEM:
+                    ctx.fillStyle = '#1d2226';
+                    ctx.fillRect(wx - 5, wy - 9 + bob, 10, 12);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(wx - 4, wy - 8 + bob, 8, 10);
+                    ctx.fillStyle = '#52b788'; // moss shoulder
+                    ctx.fillRect(wx - 5, wy - 8 + bob, 3, 4);
+                    ctx.fillStyle = '#72efdd'; // glowing cyan core & eyes
+                    ctx.fillRect(wx - 2, wy - 6 + bob, 4, 2);
+                    ctx.fillRect(wx - 2, wy - 2 + bob, 4, 3);
                     break;
             }
 

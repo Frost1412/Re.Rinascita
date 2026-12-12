@@ -140,26 +140,42 @@ export class Village {
         return count;
     }
 
-    /** Chooses and places a new building blueprint if resources and land allow. */
+    /** Chooses and places a new building blueprint using race-specific architecture style. */
     tryPlanBuilding(world) {
-        if (this.getPendingBlueprint()) return; // Finish current blueprint first
+        if (this.getPendingBlueprint()) return;
 
         const houses = this.countBuildings(BuildingType.HOUSE);
         const farms = this.countBuildings(BuildingType.FARM);
         const towers = this.countBuildings(BuildingType.WATCHTOWER);
         const mines = this.countBuildings(BuildingType.MINE);
+        const style = RACES[this.race]?.buildStyle || 'balanced';
 
         let desired = null;
-        if (farms < Math.max(1, Math.floor(this.population / 4))) {
-            desired = BuildingType.FARM;
-        } else if (this.population >= this.maxPop - 1 && houses < 8) {
-            desired = BuildingType.HOUSE;
-        } else if (mines < 2 && this.resources.wood >= 10) {
-            desired = BuildingType.MINE;
-        } else if (towers < 2 && this.population >= 5) {
-            desired = BuildingType.WATCHTOWER;
-        } else if (houses < 6) {
-            desired = BuildingType.HOUSE;
+        if (style === 'nature') {
+            // Elves prioritize lush Farms & Homes, almost no Mines
+            if (farms < Math.max(2, Math.floor(this.population / 3))) desired = BuildingType.FARM;
+            else if (this.population >= this.maxPop - 1 && houses < 9) desired = BuildingType.HOUSE;
+            else if (towers < 1 && this.population >= 6) desired = BuildingType.WATCHTOWER;
+            else if (houses < 7) desired = BuildingType.HOUSE;
+        } else if (style === 'industry') {
+            // Dwarves rush Mines & Watchtowers, building fortified stone citadels
+            if (mines < 3 && this.resources.wood >= 10) desired = BuildingType.MINE;
+            else if (towers < 3 && this.population >= 4) desired = BuildingType.WATCHTOWER;
+            else if (farms < 1) desired = BuildingType.FARM;
+            else if (houses < 7) desired = BuildingType.HOUSE;
+        } else if (style === 'war') {
+            // Orcs rush Watchtowers & War Huts rapidly for raiding
+            if (towers < 3 && this.population >= 3) desired = BuildingType.WATCHTOWER;
+            else if (houses < 8 && this.population >= this.maxPop - 2) desired = BuildingType.HOUSE;
+            else if (farms < 1) desired = BuildingType.FARM;
+            else if (mines < 1) desired = BuildingType.MINE;
+        } else {
+            // Humans: balanced progression
+            if (farms < Math.max(1, Math.floor(this.population / 4))) desired = BuildingType.FARM;
+            else if (this.population >= this.maxPop - 1 && houses < 8) desired = BuildingType.HOUSE;
+            else if (mines < 2 && this.resources.wood >= 10) desired = BuildingType.MINE;
+            else if (towers < 2 && this.population >= 5) desired = BuildingType.WATCHTOWER;
+            else if (houses < 6) desired = BuildingType.HOUSE;
         }
 
         if (!desired) return;

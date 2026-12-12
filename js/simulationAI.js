@@ -99,15 +99,39 @@ export class AISystem {
                 }
             }
         }
-        // Wildlife
+        // Wildlife ecosystem
         for (let i = 0; i < 6; i++) {
             const s = this._findSuitableLandSpot(RaceId.SHEEP);
             if (s) this.spawnEntity(RaceId.SHEEP, s.x + 0.5, s.y + 0.5);
+        }
+        for (let i = 0; i < 5; i++) {
+            const c = this._findSuitableLandSpot(RaceId.CHICKEN);
+            if (c) this.spawnEntity(RaceId.CHICKEN, c.x + 0.5, c.y + 0.5);
+        }
+        for (let i = 0; i < 4; i++) {
+            const cr = this._findBiomeSpot(TileType.SAND);
+            if (cr) this.spawnEntity(RaceId.CRAB, cr.x + 0.5, cr.y + 0.5);
+        }
+        for (let i = 0; i < 2; i++) {
+            const b = this._findBiomeSpot(TileType.FOREST);
+            if (b) this.spawnEntity(RaceId.BEAR, b.x + 0.5, b.y + 0.5);
         }
         for (let i = 0; i < 2; i++) {
             const w = this._findSuitableLandSpot(RaceId.WOLF);
             if (w) this.spawnEntity(RaceId.WOLF, w.x + 0.5, w.y + 0.5);
         }
+    }
+
+    _findBiomeSpot(biomeType) {
+        const w = this.world.width;
+        const h = this.world.height;
+        for (let i = 0; i < 160; i++) {
+            const tx = 4 + Math.floor(Math.random() * (w - 8));
+            const ty = 4 + Math.floor(Math.random() * (h - 8));
+            const tile = this.world.getTile(tx, ty);
+            if (tile && tile.type === biomeType) return { x: tx, y: ty };
+        }
+        return this._findSuitableLandSpot(RaceId.SHEEP);
     }
 
     _findSuitableLandSpot(raceId) {
@@ -176,6 +200,12 @@ export class AISystem {
             wolf: 0,
             demon: 0,
             zombie: 0,
+            chicken: 0,
+            bear: 0,
+            crab: 0,
+            skeleton: 0,
+            dragon: 0,
+            golem: 0,
         };
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
@@ -548,20 +578,33 @@ export class AISystem {
     }
 
     _isHostilePair(a, b) {
+        // Dragons attack everyone except other dragons
+        if (a.race === RaceId.DRAGON) return b.race !== RaceId.DRAGON;
+        if (b.race === RaceId.DRAGON) return a.race !== RaceId.DRAGON;
+
         // Demons attack everyone except other demons
         if (a.race === RaceId.DEMON) return b.race !== RaceId.DEMON;
         if (b.race === RaceId.DEMON) return a.race !== RaceId.DEMON;
 
-        // Zombies attack all living non-zombie units
-        if (a.race === RaceId.ZOMBIE) return b.race !== RaceId.ZOMBIE;
-        if (b.race === RaceId.ZOMBIE) return a.race !== RaceId.ZOMBIE;
+        // Skeletons & Zombies attack all living units
+        const isUndead = (r) => r === RaceId.ZOMBIE || r === RaceId.SKELETON;
+        if (isUndead(a.race)) return !isUndead(b.race);
+        if (isUndead(b.race)) return !isUndead(a.race);
 
-        // Wolves hunt sheep, humans, and elves
+        // Stone Golems guard against monsters & undead
+        if (a.race === RaceId.GOLEM) return b.race === RaceId.WOLF || b.race === RaceId.ORC;
+        if (b.race === RaceId.GOLEM) return a.race === RaceId.WOLF || a.race === RaceId.ORC;
+
+        // Bears defend against wolves
+        if (a.race === RaceId.BEAR) return b.race === RaceId.WOLF;
+        if (b.race === RaceId.BEAR) return a.race === RaceId.WOLF;
+
+        // Wolves hunt sheep, chickens, humans, and elves
         if (a.race === RaceId.WOLF) {
-            return b.race === RaceId.SHEEP || b.race === RaceId.HUMAN || b.race === RaceId.ELF;
+            return b.race === RaceId.SHEEP || b.race === RaceId.CHICKEN || b.race === RaceId.HUMAN || b.race === RaceId.ELF;
         }
         if (b.race === RaceId.WOLF) {
-            return a.race === RaceId.WOLF ? false : a.race === RaceId.HUMAN || a.race === RaceId.ELF || a.race === RaceId.DWARF || a.race === RaceId.ORC;
+            return a.race === RaceId.HUMAN || a.race === RaceId.ELF || a.race === RaceId.DWARF || a.race === RaceId.ORC;
         }
 
         // Citizens fight enemies from villages at war

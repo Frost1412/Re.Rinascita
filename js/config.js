@@ -123,6 +123,12 @@ export const TOOLS = Object.freeze([
     { id: 'spawn:wolf', label: 'Wolf', icon: '🐺', swatch: '#adb5bd', category: 'entity' },
     { id: 'spawn:demon', label: 'Demon', icon: '😈', swatch: '#d00000', category: 'entity' },
     { id: 'spawn:zombie', label: 'Zombie', icon: '🧟', swatch: '#6a994e', category: 'entity' },
+    { id: 'spawn:chicken', label: 'Chicken', icon: '🐔', swatch: '#ffffff', category: 'entity' },
+    { id: 'spawn:bear', label: 'Bear', icon: '🐻', swatch: '#6f4e37', category: 'entity' },
+    { id: 'spawn:crab', label: 'Crab', icon: '🦀', swatch: '#ff595e', category: 'entity' },
+    { id: 'spawn:skeleton', label: 'Skeleton', icon: '💀', swatch: '#e9ecef', category: 'entity' },
+    { id: 'spawn:dragon', label: 'Dragon', icon: '🐉', swatch: '#d00000', category: 'entity' },
+    { id: 'spawn:golem', label: 'Golem', icon: '🗿', swatch: '#72efdd', category: 'entity' },
 ]);
 
 /**

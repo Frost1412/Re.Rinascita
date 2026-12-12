@@ -112,6 +112,12 @@ export const DICTIONARY = Object.freeze({
         'tool.spawn:wolf': 'Wolf',
         'tool.spawn:demon': 'Demon',
         'tool.spawn:zombie': 'Zombie',
+        'tool.spawn:chicken': 'Chicken',
+        'tool.spawn:bear': 'Bear',
+        'tool.spawn:crab': 'Crab',
+        'tool.spawn:skeleton': 'Skeleton',
+        'tool.spawn:dragon': 'Dragon',
+        'tool.spawn:golem': 'Golem',
 
         // Biomes
         'biome.deep_water': 'Deep Ocean',
@@ -133,6 +139,12 @@ export const DICTIONARY = Object.freeze({
         'race.wolf': 'Wolf',
         'race.demon': 'Demon',
         'race.zombie': 'Zombie',
+        'race.chicken': 'Chicken',
+        'race.bear': 'Bear',
+        'race.crab': 'Crab',
+        'race.skeleton': 'Skeleton',
+        'race.dragon': 'Dragon',
+        'race.golem': 'Golem',
 
         // Buildings
         'building.town_hall': 'Town Hall',
@@ -320,6 +332,12 @@ export const DICTIONARY = Object.freeze({
         'tool.spawn:wolf': 'Sói',
         'tool.spawn:demon': 'Ác quỷ',
         'tool.spawn:zombie': 'Zombie',
+        'tool.spawn:chicken': 'Gà',
+        'tool.spawn:bear': 'Gấu',
+        'tool.spawn:crab': 'Cua',
+        'tool.spawn:skeleton': 'Bộ xương',
+        'tool.spawn:dragon': 'Rồng',
+        'tool.spawn:golem': 'Người đá',
 
         // Biomes
         'biome.deep_water': 'Biển Sâu',
@@ -341,6 +359,12 @@ export const DICTIONARY = Object.freeze({
         'race.wolf': 'Sói',
         'race.demon': 'Ác quỷ',
         'race.zombie': 'Zombie',
+        'race.chicken': 'Gà',
+        'race.bear': 'Gấu',
+        'race.crab': 'Cua',
+        'race.skeleton': 'Bộ xương',
+        'race.dragon': 'Rồng',
+        'race.golem': 'Người đá',
 
         // Buildings
         'building.town_hall': 'Tòa Thị Chính',
@@ -528,6 +552,12 @@ export const DICTIONARY = Object.freeze({
         'tool.spawn:wolf': 'Lupo',
         'tool.spawn:demon': 'Demone',
         'tool.spawn:zombie': 'Zombi',
+        'tool.spawn:chicken': 'Pollo',
+        'tool.spawn:bear': 'Orso',
+        'tool.spawn:crab': 'Granchio',
+        'tool.spawn:skeleton': 'Scheletro',
+        'tool.spawn:dragon': 'Drago',
+        'tool.spawn:golem': 'Golem',
 
         // Biomes
         'biome.deep_water': 'Oceano Profondo',
@@ -549,6 +579,12 @@ export const DICTIONARY = Object.freeze({
         'race.wolf': 'Lupo',
         'race.demon': 'Demone',
         'race.zombie': 'Zombi',
+        'race.chicken': 'Pollo',
+        'race.bear': 'Orso',
+        'race.crab': 'Granchio',
+        'race.skeleton': 'Scheletro',
+        'race.dragon': 'Drago',
+        'race.golem': 'Golem',
 
         // Buildings
         'building.town_hall': 'Municipio',
