@@ -32,6 +32,7 @@ export class Tile {
         this.isBurning = props.isBurning ?? this.fireDuration > 0;
         this.vegetation = props.vegetation ?? 0; // Normalized [0..1]
         this.resource = props.resource ?? null; // 'iron' | 'gold' | 'crystal' | 'berry' | 'herb' | 'wheat' | null
+        this.resourceAmount = props.resourceAmount ?? 4; // Finite harvests before node depletes
         this.season = props.season ?? 'summer'; // 'spring' | 'summer' | 'autumn' | 'winter'
         this.blood = props.blood ?? 0; // Battlefield stain intensity [0..3]
         this.zoneOwner = props.zoneOwner ?? null; // Village ID or null
@@ -407,6 +408,31 @@ export class World {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Harvests 1 unit from a tile's finite resource node or forest.
+     * When depleted: FOREST -> GRASS (needs replanting), resource node -> null.
+     * Elves pass `preserveForest = true` to avoid clear-cutting living roots.
+     */
+    consumeResource(tile, preserveForest = false) {
+        if (!tile) return;
+        if (preserveForest && tile.type === TileType.FOREST && tile.resourceAmount <= 1) {
+            return;
+        }
+        tile.resourceAmount = Math.max(0, (tile.resourceAmount ?? 4) - 1);
+        if (tile.resourceAmount <= 0) {
+            if (tile.resource) {
+                tile.resource = null;
+                tile.resourceAmount = 0;
+                this.markDirty(tile);
+            } else if (tile.type === TileType.FOREST) {
+                tile.type = TileType.GRASS;
+                tile.vegetation = 0.25;
+                tile.resourceAmount = 3;
+                this.markDirty(tile);
+            }
+        }
     }
 
     /** Logs a chronicle event (kept capped at 24 entries). */

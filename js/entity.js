@@ -108,6 +108,7 @@ export class Entity {
         this.attackCooldown = 0;
         this.bobPhase = Math.random() * Math.PI * 2;
         this.infected = false;
+        this.hasReborn = false;
         this.dead = false;
     }
 
@@ -271,9 +272,63 @@ export class Entity {
 
         // Dispatch AI behavior
         if (!def.isCivilized) {
+            // Signature mythical passive auras
+            if (this.race === RaceId.ENT && Math.random() < 0.04) {
+                const et = world.getTile(Math.floor(this.x), Math.floor(this.y));
+                if (et && (et.type === TileType.ASH || et.type === TileType.GRASS)) {
+                    et.type = et.type === TileType.ASH ? TileType.GRASS : TileType.FOREST;
+                    et.resourceAmount = 4;
+                    world.markDirty(et);
+                }
+            } else if (this.race === RaceId.UNICORN && Math.random() < 0.1) {
+                const ally = ai.findNearestSameRace(this, 3.5);
+                if (ally && ally.hp < ally.maxHp) ally.hp = Math.min(ally.maxHp, ally.hp + 10);
+                ai.vfx?.spawnBurst(this.x * world.tileSize, this.y * world.tileSize - 6, 1, { color: '#ffd166', minSpeed: 2, maxSpeed: 8, size: 1.5, life: 0.45, gravity: -12 });
+            }
             this._updateCreature(dt, ai);
         } else {
             this._updateCitizenFSM(dt, ai);
+        }
+
+        // Anti-stacking soft separation (Boids-lite): prevents NPCs from collapsing into one pixel!
+        this._applySeparation(dt, ai);
+    }
+
+    _applySeparation(dt, ai) {
+        if (!ai || !ai._forEntitiesInRadius) return;
+        const minDist = this.race === RaceId.CRABZILLA ? 1.8 : 0.68;
+        let pushX = 0;
+        let pushY = 0;
+        let count = 0;
+
+        ai._forEntitiesInRadius(this.x, this.y, minDist + 0.12, (other) => {
+            if (count >= 5 || other.id === this.id || !other.isAlive()) return;
+            const dx = this.x - other.x;
+            const dy = this.y - other.y;
+            const d = Math.hypot(dx, dy);
+            if (d < minDist) {
+                const strength = (minDist - d) / minDist;
+                if (d < 0.01) {
+                    const ang = ((this.id * 2.39996) % (Math.PI * 2));
+                    pushX += Math.cos(ang);
+                    pushY += Math.sin(ang);
+                } else {
+                    pushX += (dx / d) * strength;
+                    pushY += (dy / d) * strength;
+                }
+                count++;
+            }
+        });
+
+        if (count > 0) {
+            const len = Math.hypot(pushX, pushY) || 1;
+            const move = Math.min(0.32, 1.35 * dt);
+            const nx = this.x + (pushX / len) * move;
+            const ny = this.y + (pushY / len) * move;
+            if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), this.canSail(ai))) {
+                this.x = Math.max(0.25, Math.min(ai.world.width - 0.25, nx));
+                this.y = Math.max(0.25, Math.min(ai.world.height - 0.25, ny));
+            }
         }
     }
 
@@ -330,14 +385,14 @@ export class Entity {
         if (this.stateTimer > 0) return;
 
         if (!village) {
-            // Unhomed citizen wanders near kin
             this._pickRandomStep(ai, this.x, this.y, 4);
             this.stateTimer = 1.5 + Math.random() * 1.5;
             return;
         }
 
-        // Decide next productive task for the village
-        if (village.isAtWar() && Math.random() < 0.32) {
+        // Contextual Role-Based Utility AI:
+        // 1. War response (soldiers & leaders rally immediately; workers help only occasionally)
+        if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.72 : this.role === 'leader' ? 0.45 : 0.14)) {
             const enemy = ai.findWarTargetForVillage(village);
             if (enemy) {
                 this.state = EntityState.DEFEND;
@@ -347,23 +402,68 @@ export class Entity {
             }
         }
 
+        // 2. Monarch inspection tour: Leaders visit civic & knowledge buildings around the realm
+        if (this.role === 'leader') {
+            const civic = village.buildings.filter((b) =>
+                b.constructed && (b.type === BuildingType.TOWN_HALL || b.type === BuildingType.MARKET || b.type === BuildingType.TEMPLE || b.type === BuildingType.ACADEMY || b.type === BuildingType.MONUMENT || b.type === BuildingType.WONDER)
+            );
+            if (civic.length > 0 && Math.random() < 0.75) {
+                const dest = civic[Math.floor(Math.random() * civic.length)];
+                const ang = (this.id * 1.618) % (Math.PI * 2);
+                this.path = [{ x: dest.x + 0.5 + Math.cos(ang) * 0.85, y: dest.y + 0.5 + Math.sin(ang) * 0.85 }];
+                this.stateTimer = 2.8 + Math.random() * 2.2;
+                return;
+            }
+        }
+
+        // 3. Soldier border patrol: Guards patrol watchtowers, walls & harbors instead of crowding the hall!
+        if (this.role === 'soldier') {
+            const posts = village.buildings.filter((b) =>
+                b.constructed && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.BARRACKS || b.type === BuildingType.HARBOR)
+            );
+            if (posts.length > 0 && Math.random() < 0.72) {
+                const post = posts[Math.floor(Math.random() * posts.length)];
+                const ang = (this.id * 2.3999) % (Math.PI * 2);
+                this.path = [{ x: post.x + 0.5 + Math.cos(ang) * 1.0, y: post.y + 0.5 + Math.sin(ang) * 1.0 }];
+                this.stateTimer = 2.4 + Math.random() * 2.2;
+                return;
+            }
+        }
+
+        // 4. Workers construct pending blueprints (with radial spacing)
         const blueprint = village.getPendingBlueprint();
-        if (blueprint && Math.random() < 0.55) {
+        if (blueprint && this.role === 'worker' && Math.random() < 0.58) {
             this.state = EntityState.BUILD;
             this.target = { kind: 'building', buildingId: blueprint.id, x: blueprint.x + 0.5, y: blueprint.y + 0.5 };
             this.stateTimer = 5;
             return;
         }
 
-        if (Math.random() < 0.72) {
+        // 5. Smart gathering based on real village shortage
+        const shortage = village.resources.wood < 28 || village.resources.stone < 20 || village.resources.food < village.population * 3.5;
+        if (this.role === 'worker' && (shortage || Math.random() < 0.65)) {
             this.state = EntityState.GATHER;
             this.target = null;
             this.stateTimer = 4;
             return;
         }
 
-        // Gentle wander near Town Hall
-        this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, 4.5);
+        // 6. Visit knowledge sites (Campfire / Library / Academy) to actually study & generate tech!
+        const studySites = village.buildings.filter((b) =>
+            b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY)
+        );
+        if (studySites.length > 0 && Math.random() < 0.5) {
+            const site = studySites[Math.floor(Math.random() * studySites.length)];
+            const ang = (this.id * 1.91) % (Math.PI * 2);
+            this.path = [{ x: site.x + 0.5 + Math.cos(ang) * 0.9, y: site.y + 0.5 + Math.sin(ang) * 0.9 }];
+            village.addTech(0.6, ai.world);
+            this.gainXp(2);
+            this.stateTimer = 2.2 + Math.random() * 1.8;
+            return;
+        }
+
+        // Dispersed stroll across the village radius (never clumping at center)
+        this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, 6.5);
         this.stateTimer = 1.6 + Math.random() * 2.0;
     }
 
@@ -381,11 +481,12 @@ export class Entity {
             this.inventory.gold +
             this.inventory.crystal;
 
-        // Return to Town Hall storage when carrying enough
+        // Return to Town Hall storage at a personal radial slot (never collapsing into one pixel!)
         if (totalCarry >= 4) {
-            const hx = village.centerX + 0.5;
-            const hy = village.centerY + 0.5;
-            if (dist(this.x, this.y, hx, hy) < 1.25) {
+            const slotAng = (this.id * 2.39996) % (Math.PI * 2);
+            const hx = village.centerX + 0.5 + Math.cos(slotAng) * 0.95;
+            const hy = village.centerY + 0.5 + Math.sin(slotAng) * 0.95;
+            if (dist(this.x, this.y, village.centerX + 0.5, village.centerY + 0.5) < 1.85) {
                 const techGain =
                     this.inventory.gold * 5 +
                     this.inventory.crystal * 8 +
@@ -438,6 +539,11 @@ export class Entity {
                 else if (rt === 'gold') this.inventory.gold += 2;
                 else if (rt === 'crystal') this.inventory.crystal += 1;
                 else this.inventory.food += amt;
+                // Actually deplete harvested tile (Elves preserve living forest roots!)
+                const hTile = ai.world.getTile(Math.floor(this.target.x), Math.floor(this.target.y));
+                if (hTile && (hTile.type === TileType.FOREST || hTile.resource)) {
+                    ai.world.consumeResource(hTile, this.race === RaceId.ELF);
+                }
                 this.gainXp(rt === 'gold' || rt === 'crystal' ? 8 : 3);
                 this.stateTimer = 0.9;
             }
@@ -686,7 +792,15 @@ export class Entity {
     }
 
     canSail(ai = null) {
-        if (this.race === RaceId.DRAGON || this.race === RaceId.CRABZILLA) return true;
+        if (
+            this.race === RaceId.DRAGON ||
+            this.race === RaceId.CRABZILLA ||
+            this.race === RaceId.PHOENIX ||
+            this.race === RaceId.GRIFFIN ||
+            this.race === RaceId.FROSTWYRM ||
+            this.race === RaceId.KRAKEN ||
+            this.race === RaceId.WISP
+        ) return true;
         if (ai && this.villageId !== null) {
             return Boolean(ai.getVillage(this.villageId)?.hasBoats);
         }

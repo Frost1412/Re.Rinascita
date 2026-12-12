@@ -70,7 +70,8 @@ function init() {
         if (textKey === 'event.rulerDied' || textKey === 'event.weakRuler') return getIcon('skeleton');
         if (textKey === 'event.nuke') return getIcon('nuke');
         if (textKey === 'event.tech' || textKey === 'event.age') return getIcon('inspire');
-        if (textKey === 'event.festival' || textKey === 'event.seasonCycle') return getIcon('tab_flora');
+        if (textKey === 'event.festival' || textKey === 'event.seasonCycle' || textKey === 'event.groveSinging' || textKey === 'event.replant' || textKey === 'event.breeding') return getIcon('tab_flora');
+        if (textKey === 'event.oreVein') return getIcon('tab_terrain');
         return getIcon('tab_blessings');
     };
     const eventVariantFor = (textKey) => {
@@ -88,9 +89,12 @@ function init() {
             textKey === 'event.blessed' ||
             textKey === 'event.goldenRuler' ||
             textKey === 'event.succession' ||
-            textKey === 'event.festival'
+            textKey === 'event.festival' ||
+            textKey === 'event.groveSinging' ||
+            textKey === 'event.replant' ||
+            textKey === 'event.breeding'
         ) return 'peace';
-        if (textKey === 'event.ufo' || textKey === 'event.tech' || textKey === 'event.boats' || textKey === 'event.age') return 'ufo';
+        if (textKey === 'event.ufo' || textKey === 'event.tech' || textKey === 'event.boats' || textKey === 'event.age' || textKey === 'event.oreVein') return 'ufo';
         return '';
     };
 

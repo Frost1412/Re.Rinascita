@@ -104,9 +104,9 @@ test('Pathfinding respects Deep Ocean & Lava vs fireImmune', () => {
     assert.ok(path.length > 0);
 });
 
-test('All 15 races defined & 4 civilized races have 6 unique tech tiers', () => {
+test('All 33 races defined & 4 civilized races have 6 unique tech tiers', () => {
     const ids = Object.values(RaceId);
-    assert.equal(ids.length, 15);
+    assert.equal(ids.length, 33);
     for (const id of ids) assert.ok(RACES[id], `Missing race def: ${id}`);
     for (const civ of ['human', 'elf', 'dwarf', 'orc']) {
         assert.ok(RACES[civ].innateTraits.length > 0);
@@ -116,8 +116,8 @@ test('All 15 races defined & 4 civilized races have 6 unique tech tiers', () => 
     }
 });
 
-test('All 49 tools have bespoke SVG icons & 100% VI/EN/IT parity', () => {
-    assert.equal(TOOLS.length, 49);
+test('All 67 tools have bespoke SVG icons & 100% VI/EN/IT parity', () => {
+    assert.equal(TOOLS.length, 67);
     for (const tool of TOOLS) {
         assert.ok(ICONS[tool.id], `Missing SVG icon for tool: ${tool.id}`);
         assert.ok(DICTIONARY.en[`tool.${tool.id}`], `Missing en label for tool: ${tool.id}`);

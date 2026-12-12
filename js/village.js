@@ -229,18 +229,19 @@ export class Village {
         const next = this.techLevel + 1;
         const missing = [];
         if (next === 2) {
+            if (!has(BuildingType.CAMPFIRE)) missing.push(BuildingType.CAMPFIRE);
             if (!has(BuildingType.HOUSE)) missing.push(BuildingType.HOUSE);
         } else if (next === 3) {
+            if (!has(BuildingType.LIBRARY)) missing.push(BuildingType.LIBRARY);
             if (!has(BuildingType.WORKSHOP)) missing.push(BuildingType.WORKSHOP);
-            if (!has(BuildingType.WATCHTOWER)) missing.push(BuildingType.WATCHTOWER);
         } else if (next === 4) {
             if (!has(BuildingType.ACADEMY)) missing.push(BuildingType.ACADEMY);
-            if (!has(BuildingType.TEMPLE)) missing.push(BuildingType.TEMPLE);
+            if (!has(BuildingType.MONUMENT)) missing.push(BuildingType.MONUMENT);
         } else if (next === 5) {
             if (!has(BuildingType.WORKSHOP, 1)) missing.push(BuildingType.WORKSHOP);
             if (!has(BuildingType.MARKET)) missing.push(BuildingType.MARKET);
         } else if (next === 6) {
-            if (!has(BuildingType.ACADEMY)) missing.push(BuildingType.ACADEMY);
+            if (!has(BuildingType.PORTAL)) missing.push(BuildingType.PORTAL);
             if (!has(BuildingType.WONDER)) missing.push(BuildingType.WONDER);
         }
         return missing;
@@ -262,14 +263,22 @@ export class Village {
         const walls = this.countBuildings(BuildingType.WALL);
         const academies = this.countBuildings(BuildingType.ACADEMY);
         const wonders = this.countBuildings(BuildingType.WONDER);
+        const campfires = this.countBuildings(BuildingType.CAMPFIRE);
+        const libraries = this.countBuildings(BuildingType.LIBRARY);
+        const monuments = this.countBuildings(BuildingType.MONUMENT);
+        const portals = this.countBuildings(BuildingType.PORTAL);
         const style = RACES[this.race]?.buildStyle || 'balanced';
 
         let desired = null;
         // Prioritize constructing missing era-requirement building first once population allows
         const eraMissing = this.getMissingBuildingsForNextTier();
-        if (this.techLevel >= 5 && wonders < 1 && this.resources.wood >= 28 && this.resources.stone >= 32) {
+        if (this.techLevel === 1 && campfires < 1 && this.resources.wood >= 6 && this.resources.stone >= 2) {
+            desired = BuildingType.CAMPFIRE;
+        } else if (this.techLevel >= 5 && portals < 1 && this.resources.wood >= 18 && this.resources.stone >= 22) {
+            desired = BuildingType.PORTAL;
+        } else if (this.techLevel >= 5 && wonders < 1 && this.resources.wood >= 28 && this.resources.stone >= 32) {
             desired = BuildingType.WONDER;
-        } else if (eraMissing.length > 0 && this.population >= 4) {
+        } else if (eraMissing.length > 0 && this.population >= 3) {
             const pick = eraMissing[0];
             const pDef = BUILDING_DEFS[pick];
             if (pDef && this.resources.wood >= pDef.cost.wood && this.resources.stone >= pDef.cost.stone) {
@@ -283,6 +292,8 @@ export class Village {
                 else if (this.population >= this.maxPop - 1 && houses < 9) desired = BuildingType.HOUSE;
                 else if (temples < 1 && this.population >= 4) desired = BuildingType.TEMPLE;
                 else if (academies < 1 && this.techLevel >= 3) desired = BuildingType.ACADEMY;
+                else if (libraries < 1 && this.techLevel >= 2) desired = BuildingType.LIBRARY;
+                else if (monuments < 1 && this.techLevel >= 3) desired = BuildingType.MONUMENT;
                 else if (harbors < 1 && this.techLevel >= 2 && this._hasCoastTile(world)) desired = BuildingType.HARBOR;
                 else if (workshops < 1 && this.techLevel >= 2) desired = BuildingType.WORKSHOP;
                 else if (markets < 1 && this.population >= 6) desired = BuildingType.MARKET;
@@ -297,6 +308,8 @@ export class Village {
                 else if (walls < 3 && this.techLevel >= 3) desired = BuildingType.WALL;
                 else if (towers < 3 && this.population >= 4) desired = BuildingType.WATCHTOWER;
                 else if (academies < 1 && this.techLevel >= 3) desired = BuildingType.ACADEMY;
+                else if (libraries < 1 && this.techLevel >= 2) desired = BuildingType.LIBRARY;
+                else if (monuments < 1 && this.techLevel >= 3) desired = BuildingType.MONUMENT;
                 else if (markets < 1 && this.population >= 5) desired = BuildingType.MARKET;
                 else if (temples < 1 && this.population >= 7) desired = BuildingType.TEMPLE;
                 else if (farms < 1) desired = BuildingType.FARM;
@@ -308,6 +321,8 @@ export class Village {
                 else if (walls < 3 && this.techLevel >= 3) desired = BuildingType.WALL;
                 else if (temples < 1 && this.population >= 5) desired = BuildingType.TEMPLE;
                 else if (academies < 1 && this.techLevel >= 3) desired = BuildingType.ACADEMY;
+                else if (libraries < 1 && this.techLevel >= 2) desired = BuildingType.LIBRARY;
+                else if (monuments < 1 && this.techLevel >= 3) desired = BuildingType.MONUMENT;
                 else if (harbors < 1 && this.techLevel >= 2 && this._hasCoastTile(world)) desired = BuildingType.HARBOR;
                 else if (houses < 8 && this.population >= this.maxPop - 2) desired = BuildingType.HOUSE;
                 else if (markets < 1 && this.population >= 6) desired = BuildingType.MARKET;
@@ -322,6 +337,8 @@ export class Village {
                 else if (mines < 2 && this.resources.wood >= 10) desired = BuildingType.MINE;
                 else if (barracks < 1 && this.population >= 5) desired = BuildingType.BARRACKS;
                 else if (academies < 1 && this.techLevel >= 3) desired = BuildingType.ACADEMY;
+                else if (libraries < 1 && this.techLevel >= 2) desired = BuildingType.LIBRARY;
+                else if (monuments < 1 && this.techLevel >= 3) desired = BuildingType.MONUMENT;
                 else if (temples < 1 && this.population >= 6) desired = BuildingType.TEMPLE;
                 else if (walls < 2 && this.techLevel >= 3) desired = BuildingType.WALL;
                 else if (towers < 2 && this.population >= 5) desired = BuildingType.WATCHTOWER;

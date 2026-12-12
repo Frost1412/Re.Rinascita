@@ -930,6 +930,27 @@ export class Renderer {
                 ctx.fillRect(px + 1, py + 13, 14, 3);
 
                 this._drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime);
+
+                // Universal Era Visual Evolution Overlay so EVERY building visibly upgrades from T1 -> T6!
+                if (b.constructed && b.type !== BuildingType.FARM && b.type !== BuildingType.WALL && b.type !== BuildingType.WONDER) {
+                    if (v.techLevel >= 4) {
+                        // Renaissance gilded cornice trim
+                        ctx.fillStyle = '#ffd166';
+                        ctx.fillRect(px + 2, py + 4, 12, 1);
+                    }
+                    if (v.techLevel >= 5 && nightFactor > 0.15) {
+                        // Modern warm streetlamp glow outside
+                        ctx.fillStyle = 'rgba(255, 224, 102, 0.35)';
+                        ctx.fillRect(px, py + 8, 3, 5);
+                        ctx.fillStyle = '#ffe066';
+                        ctx.fillRect(px + 1, py + 9, 1, 2);
+                    }
+                    if (v.techLevel >= 6) {
+                        // Futuristic cyan energy node beacon on roof
+                        ctx.fillStyle = Math.sin(elapsedTime * 5 + b.x) > 0 ? '#caf0f8' : '#72efdd';
+                        ctx.fillRect(px + 7, py - 2, 2, 2);
+                    }
+                }
                 ctx.restore();
             }
         }
@@ -1740,6 +1761,144 @@ export class Renderer {
                 }
                 break;
             }
+
+            case BuildingType.CAMPFIRE: {
+                if (race === RaceId.ELF) {
+                    // Whispering Mossy Stone Circle with Glowing Spirit Wisps
+                    ctx.fillStyle = '#2d6a4f';
+                    ctx.fillRect(px + 2, py + 6, 12, 7);
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(px + 2, py + 7, 2, 4);
+                    ctx.fillRect(px + 12, py + 7, 2, 4);
+                    ctx.fillRect(px + 6, py + 11, 4, 2);
+                    ctx.fillStyle = Math.sin(elapsedTime * 5) > 0 ? '#72efdd' : '#b7e4c7';
+                    ctx.fillRect(px + 6, py + 5, 4, 4);
+                } else if (race === RaceId.DWARF) {
+                    // Rune-Carved Cavern Brazier & Coal Bowl
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px + 3, py + 8, 10, 5);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 4, py + 9, 8, 3);
+                    ctx.fillStyle = flicker ? '#ffd166' : '#ff6d00';
+                    ctx.fillRect(px + 5, py + 5, 6, 4);
+                } else if (race === RaceId.ORC) {
+                    // Primal War-Drum & Tribal Bonfire
+                    ctx.fillStyle = '#5c3d28';
+                    ctx.fillRect(px + 2, py + 9, 5, 4);
+                    ctx.fillStyle = '#e9ecef';
+                    ctx.fillRect(px + 2, py + 8, 5, 2);
+                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946';
+                    ctx.fillRect(px + 8, py + 5, 5, 6);
+                } else {
+                    // Human Storytelling Campfire with Log Benches
+                    ctx.fillStyle = '#6f4e37';
+                    ctx.fillRect(px + 2, py + 10, 4, 2);
+                    ctx.fillRect(px + 10, py + 10, 4, 2);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 5, py + 6, 6, 5);
+                    ctx.fillStyle = flicker ? '#fff3b0' : '#ff9f1c';
+                    ctx.fillRect(px + 6, py + 5, 4, 4);
+                }
+                break;
+            }
+
+            case BuildingType.LIBRARY: {
+                if (race === RaceId.ELF) {
+                    // Elder-Tree Scroll Archive
+                    ctx.fillStyle = '#5c4033';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#2d9b72';
+                    ctx.fillRect(px + 1, py + 2, 14, 4);
+                    ctx.fillStyle = '#f4f1de';
+                    ctx.fillRect(px + 4, py + 7, 8, 6);
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(px + 7, py + 8, 2, 3);
+                } else if (race === RaceId.DWARF) {
+                    // Carved Stone Rune Tablet Hall
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px + 1, py + 3, 14, 12);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 2, py + 4, 12, 10);
+                    ctx.fillStyle = '#48bfe3';
+                    ctx.fillRect(px + 4, py + 6, 2, 6);
+                    ctx.fillRect(px + 7, py + 6, 2, 6);
+                    ctx.fillRect(px + 10, py + 6, 2, 6);
+                } else if (race === RaceId.ORC) {
+                    // Painted Bone-Lore Cave Hut
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px + 1, py + 5, 14, 10);
+                    ctx.fillStyle = '#7f5539';
+                    ctx.fillRect(px + 2, py + 6, 12, 8);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 5, py + 3, 6, 3);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 4, py + 8, 8, 2);
+                } else {
+                    // Human Parchment Library with Blue Roof
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 1, py + 4, 14, 11);
+                    ctx.fillStyle = '#e6ccb2';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#3a86ff';
+                    ctx.fillRect(px + 1, py + 1, 14, 4);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 6, py + 7, 4, 4);
+                }
+                break;
+            }
+
+            case BuildingType.MONUMENT: {
+                if (race === RaceId.ELF) {
+                    // Silver Moonlit Fountain Monument
+                    ctx.fillStyle = '#e9ecef';
+                    ctx.fillRect(px + 2, py + 9, 12, 5);
+                    ctx.fillStyle = '#48bfe3';
+                    ctx.fillRect(px + 4, py + 10, 8, 3);
+                    ctx.fillStyle = '#caf0f8';
+                    ctx.fillRect(px + 7, py + 3, 2, 7);
+                    ctx.fillRect(px + 5, py + 4, 6, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Giant Ancestral Iron Hammer Statue
+                    ctx.fillStyle = '#495057';
+                    ctx.fillRect(px + 3, py + 11, 10, 4);
+                    ctx.fillStyle = '#8d99ae';
+                    ctx.fillRect(px + 7, py + 3, 2, 8);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 3, py, 10, 4);
+                } else if (race === RaceId.ORC) {
+                    // Towering Victory Skull Totem
+                    ctx.fillStyle = '#5c3d28';
+                    ctx.fillRect(px + 6, py + 2, 4, 12);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 5, py - 2, 6, 4);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 6, py - 1, 1, 1);
+                    ctx.fillRect(px + 9, py - 1, 1, 1);
+                } else {
+                    // Human Golden Knight Statue
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(px + 3, py + 10, 10, 4);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 6, py + 2, 4, 8);
+                    ctx.fillRect(px + 5, py, 6, 3);
+                    ctx.fillStyle = '#e9ecef';
+                    ctx.fillRect(px + 10, py + 1, 1, 6);
+                }
+                break;
+            }
+
+            case BuildingType.PORTAL: {
+                const glow = Math.sin(elapsedTime * 6 + b.x) > 0 ? '#caf0f8' : (race === RaceId.ORC ? '#ff595e' : '#72efdd');
+                ctx.fillStyle = race === RaceId.ORC ? 'rgba(230, 57, 70, 0.25)' : 'rgba(114, 239, 221, 0.25)';
+                ctx.fillRect(px, py + 1, 16, 14);
+                ctx.fillStyle = race === RaceId.DWARF ? '#343a40' : race === RaceId.ELF ? '#e9ecef' : race === RaceId.ORC ? '#2d0608' : '#1b263b';
+                ctx.fillRect(px + 2, py + 1, 12, 13);
+                ctx.fillStyle = glow;
+                ctx.fillRect(px + 4, py + 3, 8, 9);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(px + 6, py + 5, 4, 5);
+                break;
+            }
         }
     }
 
@@ -2341,6 +2500,232 @@ export class Renderer {
                 ctx.fillStyle = '#6a040f';
                 ctx.fillRect(wx - 13, wy + 2 + step, 4, 5);
                 ctx.fillRect(wx + 9, wy + 3 - step, 4, 5);
+                break;
+            }
+
+            case RaceId.DEER:
+                ctx.fillStyle = '#3b2416';
+                ctx.fillRect(wx - 4, wy - 4 + bob, 8, 5);
+                ctx.fillStyle = '#b07d4f';
+                ctx.fillRect(wx - 3, wy - 3 + bob, 6, 4);
+                ctx.fillRect(wx + 2, wy - 6 + bob, 3, 4);
+                ctx.fillStyle = '#e9c46a'; // branched antlers
+                ctx.fillRect(wx + 2, wy - 9 + bob, 1, 3);
+                ctx.fillRect(wx + 4, wy - 9 + bob, 1, 2);
+                ctx.fillStyle = '#111111';
+                ctx.fillRect(wx + 4, wy - 5 + bob, 1, 1);
+                break;
+
+            case RaceId.BOAR:
+                ctx.fillStyle = '#2d1a0f';
+                ctx.fillRect(wx - 4, wy - 3 + bob, 9, 6);
+                ctx.fillStyle = '#6b4226';
+                ctx.fillRect(wx - 3, wy - 2 + bob, 7, 4);
+                ctx.fillStyle = '#f8f9fa'; // tusks
+                ctx.fillRect(wx + 4, wy - 1 + bob, 2, 1);
+                ctx.fillStyle = '#111111';
+                ctx.fillRect(wx + 2, wy - 2 + bob, 1, 1);
+                break;
+
+            case RaceId.FOX:
+                ctx.fillStyle = '#5c2604';
+                ctx.fillRect(wx - 5, wy - 3 + bob, 9, 5);
+                ctx.fillStyle = '#f48c06';
+                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 3);
+                ctx.fillRect(wx + 2, wy - 4 + bob, 2, 2);
+                ctx.fillStyle = '#ffffff'; // white tail tip
+                ctx.fillRect(wx - 6, wy - 2 + bob, 2, 2);
+                ctx.fillStyle = '#111111';
+                ctx.fillRect(wx + 3, wy - 3 + bob, 1, 1);
+                break;
+
+            case RaceId.RABBIT:
+                ctx.fillStyle = '#adb5bd';
+                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx - 2, wy - 1 + bob, 4, 3);
+                ctx.fillRect(wx - 1, wy - 5 + bob, 1, 3); // tall ears
+                ctx.fillRect(wx + 1, wy - 5 + bob, 1, 3);
+                ctx.fillStyle = '#ff8fab';
+                ctx.fillRect(wx + 1, wy - 1 + bob, 1, 1);
+                break;
+
+            case RaceId.PENGUIN:
+                ctx.fillStyle = '#0d1b2a';
+                ctx.fillRect(wx - 3, wy - 5 + bob, 6, 7);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx - 1, wy - 2 + bob, 3, 4);
+                ctx.fillStyle = '#ff9f1c'; // beak
+                ctx.fillRect(wx + 2, wy - 4 + bob, 2, 1);
+                ctx.fillStyle = '#111111';
+                ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
+                break;
+
+            case RaceId.SCORPION:
+                ctx.fillStyle = '#3b2416';
+                ctx.fillRect(wx - 4, wy - 2 + bob, 8, 4);
+                ctx.fillStyle = '#9c6644';
+                ctx.fillRect(wx - 3, wy - 1 + bob, 6, 2);
+                ctx.fillStyle = '#ffd166'; // curved venom stinger
+                ctx.fillRect(wx - 5, wy - 5 + bob, 2, 4);
+                ctx.fillRect(wx - 3, wy - 6 + bob, 2, 2);
+                break;
+
+            case RaceId.TURTLE:
+                ctx.fillStyle = '#1b4332';
+                ctx.fillRect(wx - 4, wy - 3 + bob, 8, 5);
+                ctx.fillStyle = '#2d6a4f';
+                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 3);
+                ctx.fillStyle = '#74c69d';
+                ctx.fillRect(wx + 3, wy - 1 + bob, 3, 2);
+                break;
+
+            case RaceId.SLIME: {
+                const squish = Math.round(Math.sin(elapsedTime * 7 + e.id));
+                ctx.fillStyle = '#0077b6';
+                ctx.fillRect(wx - 4 - (squish > 0 ? 1 : 0), wy - 3 + squish, 8 + (squish > 0 ? 2 : 0), 5 - squish);
+                ctx.fillStyle = '#48bfe3';
+                ctx.fillRect(wx - 3, wy - 2 + squish, 6, 4 - squish);
+                ctx.fillStyle = '#caf0f8';
+                ctx.fillRect(wx - 2, wy - 2 + squish, 2, 1);
+                ctx.fillStyle = '#111111';
+                ctx.fillRect(wx - 1, wy - 1 + squish, 1, 1);
+                ctx.fillRect(wx + 1, wy - 1 + squish, 1, 1);
+                break;
+            }
+
+            case RaceId.UNICORN:
+                ctx.fillStyle = '#ced4da';
+                ctx.fillRect(wx - 5, wy - 5 + bob, 9, 6);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx - 4, wy - 4 + bob, 8, 5);
+                ctx.fillRect(wx + 2, wy - 8 + bob, 3, 5);
+                ctx.fillStyle = '#ffd166'; // golden horn
+                ctx.fillRect(wx + 4, wy - 11 + bob, 1, 4);
+                ctx.fillStyle = '#ff8fab'; // pastel mane
+                ctx.fillRect(wx + 1, wy - 8 + bob, 2, 3);
+                ctx.fillStyle = '#72efdd';
+                ctx.fillRect(wx - 5, wy - 4 + bob, 2, 3);
+                break;
+
+            case RaceId.ENT:
+                ctx.fillStyle = '#3b2416';
+                ctx.fillRect(wx - 6, wy - 12 + bob, 12, 15);
+                ctx.fillStyle = '#5c4033';
+                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 12);
+                ctx.fillStyle = '#2d9b72'; // mossy leaf crown
+                ctx.fillRect(wx - 7, wy - 14 + bob, 14, 5);
+                ctx.fillStyle = '#72efdd'; // glowing forest eyes
+                ctx.fillRect(wx - 2, wy - 8 + bob, 1, 1);
+                ctx.fillRect(wx + 2, wy - 8 + bob, 1, 1);
+                break;
+
+            case RaceId.GRIFFIN: {
+                const gw = Math.round(Math.sin(elapsedTime * 11 + e.id) * 2.5);
+                ctx.fillStyle = '#6f4e37';
+                ctx.fillRect(wx - 10, wy - 8 + gw, 6, 4);
+                ctx.fillRect(wx + 4, wy - 8 + gw, 6, 4);
+                ctx.fillStyle = '#d4a373';
+                ctx.fillRect(wx - 4, wy - 6 + bob, 8, 7);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx + 1, wy - 9 + bob, 4, 4);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx + 4, wy - 8 + bob, 2, 2);
+                break;
+            }
+
+            case RaceId.YETI:
+                ctx.fillStyle = '#adb5bd';
+                ctx.fillRect(wx - 6, wy - 11 + bob, 12, 14);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 12);
+                ctx.fillStyle = '#48bfe3'; // icy glowing eyes
+                ctx.fillRect(wx - 2, wy - 8 + bob, 1, 1);
+                ctx.fillRect(wx + 2, wy - 8 + bob, 1, 1);
+                break;
+
+            case RaceId.DIREWOLF:
+                ctx.fillStyle = '#161722';
+                ctx.fillRect(wx - 6, wy - 5 + bob, 12, 7);
+                ctx.fillStyle = '#2b2d42';
+                ctx.fillRect(wx - 5, wy - 4 + bob, 10, 5);
+                ctx.fillStyle = '#9b5de5'; // fierce violet eyes
+                ctx.fillRect(wx + 3, wy - 4 + bob, 2, 1);
+                break;
+
+            case RaceId.WISP: {
+                const hover = Math.round(Math.sin(elapsedTime * 5 + e.id) * 2.5);
+                ctx.fillStyle = 'rgba(114, 239, 221, 0.32)';
+                ctx.fillRect(wx - 4, wy - 8 + hover, 8, 8);
+                ctx.fillStyle = '#72efdd';
+                ctx.fillRect(wx - 2, wy - 6 + hover, 4, 4);
+                ctx.fillStyle = '#fff3b0';
+                ctx.fillRect(wx - 1, wy - 5 + hover, 2, 2);
+                break;
+            }
+
+            case RaceId.PHOENIX: {
+                const pw = Math.round(Math.sin(elapsedTime * 12 + e.id) * 3);
+                ctx.fillStyle = 'rgba(255, 109, 0, 0.28)';
+                ctx.fillRect(wx - 10, wy - 10, 20, 14);
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(wx - 12, wy - 8 + pw, 8, 4);
+                ctx.fillRect(wx + 4, wy - 8 + pw, 8, 4);
+                ctx.fillStyle = '#ff9f1c';
+                ctx.fillRect(wx - 4, wy - 9 + bob, 8, 9);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 2, wy - 7 + bob, 4, 5);
+                ctx.fillRect(wx - 3, wy - 11 + bob, 6, 2);
+                break;
+            }
+
+            case RaceId.KRAKEN: {
+                const tent = Math.round(Math.sin(elapsedTime * 6 + e.id) * 2);
+                ctx.fillStyle = 'rgba(232, 249, 255, 0.35)';
+                ctx.fillRect(wx - 12, wy + 2, 24, 3);
+                ctx.fillStyle = '#3c096c';
+                ctx.fillRect(wx - 11, wy - 2 + tent, 4, 7);
+                ctx.fillRect(wx + 7, wy - 2 - tent, 4, 7);
+                ctx.fillStyle = '#5a189a';
+                ctx.fillRect(wx - 7, wy - 12 + bob, 14, 14);
+                ctx.fillStyle = '#7b2cbf';
+                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 10);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 4, wy - 5 + bob, 2, 2);
+                ctx.fillRect(wx + 2, wy - 5 + bob, 2, 2);
+                break;
+            }
+
+            case RaceId.HYDRA: {
+                const sw = Math.round(Math.sin(elapsedTime * 5 + e.id) * 1.5);
+                ctx.fillStyle = '#0e241a';
+                ctx.fillRect(wx - 7, wy - 6 + bob, 14, 10);
+                ctx.fillStyle = '#1b5139';
+                ctx.fillRect(wx - 6, wy - 5 + bob, 12, 8);
+                // 3 serpentine necks & glowing green eyes
+                ctx.fillRect(wx - 8, wy - 13 + sw, 4, 9);
+                ctx.fillRect(wx - 2, wy - 15 - sw, 4, 10);
+                ctx.fillRect(wx + 4, wy - 13 + sw, 4, 9);
+                ctx.fillStyle = '#80ed99';
+                ctx.fillRect(wx - 7, wy - 12 + sw, 2, 1);
+                ctx.fillRect(wx - 1, wy - 14 - sw, 2, 1);
+                ctx.fillRect(wx + 5, wy - 12 + sw, 2, 1);
+                break;
+            }
+
+            case RaceId.FROSTWYRM: {
+                const fw = Math.round(Math.sin(elapsedTime * 10 + e.id) * 3);
+                ctx.fillStyle = 'rgba(144, 224, 239, 0.28)';
+                ctx.fillRect(wx - 10, wy - 10, 20, 16);
+                ctx.fillStyle = '#0077b6';
+                ctx.fillRect(wx - 12, wy - 9 + fw, 8, 5);
+                ctx.fillRect(wx + 4, wy - 9 + fw, 8, 5);
+                ctx.fillStyle = '#48bfe3';
+                ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
+                ctx.fillStyle = '#caf0f8';
+                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 5);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx + 1, wy - 8 + bob, 2, 1);
                 break;
             }
         }

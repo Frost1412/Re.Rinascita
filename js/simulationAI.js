@@ -128,6 +128,27 @@ export class AISystem {
             const w = this._findSuitableLandSpot(RaceId.WOLF);
             if (w) this.spawnEntity(RaceId.WOLF, w.x + 0.5, w.y + 0.5);
         }
+        // Rich fantasy continent wildlife & mythical guardians
+        const bonusSpawns = [
+            [RaceId.DEER, TileType.FOREST, 4],
+            [RaceId.BOAR, TileType.FOREST, 3],
+            [RaceId.RABBIT, TileType.GRASS, 4],
+            [RaceId.FOX, TileType.FOREST, 2],
+            [RaceId.PENGUIN, TileType.SNOW, 3],
+            [RaceId.SCORPION, TileType.SAND, 3],
+            [RaceId.TURTLE, TileType.SAND, 2],
+            [RaceId.SLIME, TileType.GRASS, 2],
+            [RaceId.UNICORN, TileType.FOREST, 1],
+            [RaceId.ENT, TileType.FOREST, 1],
+            [RaceId.WISP, TileType.FOREST, 2],
+            [RaceId.GRIFFIN, TileType.MOUNTAIN, 1],
+        ];
+        for (const [rId, biome, cnt] of bonusSpawns) {
+            for (let i = 0; i < cnt; i++) {
+                const p = this._findBiomeSpot(biome);
+                if (p) this.spawnEntity(rId, p.x + 0.5, p.y + 0.5);
+            }
+        }
     }
 
     _findBiomeSpot(biomeType) {
@@ -287,11 +308,24 @@ export class AISystem {
             }
         }
 
-        // 2. Remove dead entities (infected rise as Zombies, blood stain on ground, rising soul!)
+        // 2. Remove dead entities (infected rise as Zombies, Phoenix rebirth, Slime split!)
         const newZombies = [];
+        const newSlimes = [];
         for (let i = this.entities.length - 1; i >= 0; i--) {
             const e = this.entities[i];
             if (!e.isAlive()) {
+                // Phoenix legendary rebirth from ashes (once!)
+                if (e.race === RaceId.PHOENIX && !e.hasReborn) {
+                    e.dead = false;
+                    e.hasReborn = true;
+                    e.hp = Math.round(e.maxHp * 0.85);
+                    this.vfx?.spawnBurst(e.x * this.world.tileSize, e.y * this.world.tileSize, 12, { color: '#ff9f1c', minSpeed: 15, maxSpeed: 45, size: 2.5, life: 0.7, gravity: -20 });
+                    this.world.logEvent('festival', 'event.phoenixRebirth', e.name);
+                    continue;
+                }
+                if (e.race === RaceId.SLIME && this.entities.length + newSlimes.length < this.maxEntities) {
+                    newSlimes.push({ x: e.x + 0.3, y: e.y });
+                }
                 const deadTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
                 if (this.world.laws.bloodEffects && deadTile && deadTile.isLand() && deadTile.type !== TileType.LAVA) {
                     deadTile.blood = Math.min(3, (deadTile.blood || 0) + (e.role === 'leader' ? 2 : 1));
@@ -337,6 +371,9 @@ export class AISystem {
         }
         for (const z of newZombies) {
             this.spawnEntity(RaceId.ZOMBIE, z.x, z.y, null);
+        }
+        for (const s of newSlimes) {
+            this.spawnEntity(RaceId.SLIME, s.x, s.y, null);
         }
 
         // 3. Recompute village populations & update villages
@@ -452,21 +489,80 @@ export class AISystem {
                 }
             }
 
-            // Passive output from specialized era buildings (Academy, Workshop, Wonder)
+            // Passive output from specialized era & knowledge buildings (Campfire -> Library -> Academy -> Portal -> Wonder)
             const curYear = Math.floor(this.world.tickCount / 120) + 1;
+            const campfires = v.countBuildings(BuildingType.CAMPFIRE);
+            const libraries = v.countBuildings(BuildingType.LIBRARY);
             const academies = v.countBuildings(BuildingType.ACADEMY);
+            const monuments = v.countBuildings(BuildingType.MONUMENT);
             const workshops = v.countBuildings(BuildingType.WORKSHOP);
+            const portals = v.countBuildings(BuildingType.PORTAL);
             const wonders = v.countBuildings(BuildingType.WONDER);
-            if (academies > 0 || wonders > 0) {
-                v.addTech((academies * 0.35 + wonders * 1.1) * dt, this.world);
+            const knowledgeRate = campfires * 0.45 + libraries * 0.65 + academies * 0.85 + portals * 1.4 + wonders * 1.25;
+            if (knowledgeRate > 0) {
+                v.addTech(knowledgeRate * dt, this.world);
+            }
+            if (monuments > 0 && Math.random() < dt * 0.16) {
+                v.stability = Math.min(100, v.stability + 1);
             }
             if (workshops > 0 && Math.random() < dt * 0.25) {
                 v.resources.iron += 1;
                 if (Math.random() < 0.35) v.resources.gold += 1;
             }
-            if (wonders > 0 && Math.random() < dt * 0.12) {
+            if ((wonders > 0 || portals > 0) && Math.random() < dt * 0.14) {
                 v.resources.crystal += 1;
                 v.stability = Math.min(100, v.stability + 1);
+            }
+
+            // Race-Unique Renewable Ecosystem Balance:
+            if (Math.random() < dt * 0.12 && v.tiles.size > 0) {
+                const tileKeys = Array.from(v.tiles);
+                const pickKey = tileKeys[Math.floor(Math.random() * tileKeys.length)];
+                const [kx, ky] = pickKey.split(',').map(Number);
+                const rt = this.world.getTile(kx, ky);
+                if (rt && !rt.isBurning && !v.getBuildingAt(kx, ky)) {
+                    if (v.race === RaceId.ELF) {
+                        // Elf Grove Singing: heal ASH -> GRASS -> FOREST & regrow herbs/berries!
+                        if (rt.type === TileType.ASH) {
+                            rt.type = TileType.GRASS;
+                            rt.vegetation = 0.5;
+                            this.world.markDirty(rt);
+                        } else if (rt.type === TileType.GRASS && v.resources.wood < 45) {
+                            rt.type = TileType.FOREST;
+                            rt.resourceAmount = 5;
+                            this.world.markDirty(rt);
+                            this.vfx?.spawnBurst((kx + 0.5) * this.world.tileSize, (ky + 0.5) * this.world.tileSize, 3, { color: '#72efdd', minSpeed: 6, maxSpeed: 18, size: 1.5, life: 0.65, gravity: -12 });
+                            this.world.logEvent('festival', 'event.groveSinging', v.name);
+                        } else if (!rt.resource && rt.type === TileType.GRASS && Math.random() < 0.3) {
+                            rt.resource = Math.random() < 0.5 ? 'herb' : 'berry';
+                            rt.resourceAmount = 4;
+                            this.world.markDirty(rt);
+                        }
+                    } else if (v.race === RaceId.HUMAN && rt.type === TileType.GRASS && v.resources.wood < 26) {
+                        // Human Forestry: replant trees when timber runs low
+                        rt.type = TileType.FOREST;
+                        rt.resourceAmount = 4;
+                        this.world.markDirty(rt);
+                        this.vfx?.spawnBurst((kx + 0.5) * this.world.tileSize, (ky + 0.5) * this.world.tileSize, 2, { color: '#74d680', minSpeed: 4, maxSpeed: 14, size: 1.5, life: 0.55, gravity: -10 });
+                        this.world.logEvent('festival', 'event.replant', v.name);
+                    } else if (v.race === RaceId.DWARF && rt.type === TileType.MOUNTAIN && !rt.resource && workshops > 0) {
+                        // Dwarf Runic Crystallization: regenerate iron/gold ore veins on mountain tiles
+                        rt.resource = Math.random() < 0.68 ? 'iron' : 'gold';
+                        rt.resourceAmount = 5;
+                        this.world.markDirty(rt);
+                        this.vfx?.spawnBurst((kx + 0.5) * this.world.tileSize, (ky + 0.5) * this.world.tileSize, 3, { color: '#ffd166', minSpeed: 6, maxSpeed: 16, size: 1.5, life: 0.55, gravity: -8 });
+                        this.world.logEvent('tech', 'event.oreVein', `${v.name} (${rt.resource})`);
+                    } else if (v.race === RaceId.ORC && this.entities.length < this.maxEntities && v.resources.food < 35) {
+                        // Orc Livestock Breeding: breed sheep/chicken inside territory when meat is needed!
+                        const species = Math.random() < 0.5 ? RaceId.SHEEP : RaceId.CHICKEN;
+                        const baby = this.spawnEntity(species, kx + 0.5, ky + 0.5, null);
+                        if (baby) {
+                            v.resources.food += 5;
+                            this.vfx?.spawnBurst(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 5, maxSpeed: 14, size: 2, life: 0.85, gravity: -18 });
+                            this.world.logEvent('festival', 'event.breeding', `${v.name} (${species})`);
+                        }
+                    }
+                }
             }
 
             // Seasonal Festival bonus when the village's Town Hall is in its race's favored season!
