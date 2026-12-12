@@ -131,6 +131,7 @@ function init() {
     const btnCloseInspector = document.getElementById('btnCloseInspector');
 
     const loadingScreen = document.getElementById('loadingScreen');
+    const portalTransition = document.getElementById('portalTransition');
     const loadingBar = document.getElementById('loadingBar');
     const loadingText = document.getElementById('loadingText');
     const btnEnterWorld = document.getElementById('btnEnterWorld');
@@ -688,16 +689,47 @@ function init() {
     };
     stepLoader();
 
+    let enteringWorld = false;
     const enterWorld = () => {
+        if (enteringWorld) return;
+        enteringWorld = true;
+
         engine.audio.unlock();
         if (!engine.audio.bgmMuted) {
             engine.audio.startBgm();
         }
-        engine.audio.playClick();
+        engine.audio.playVillageFounded();
+
         // Seed starter races & wildlife onto the exact previewed world!
         engine.ai.seedStarterWorld();
         engine.camera.fitToWorld();
-        loadingScreen.classList.add('is-done');
+        const targetZoom = engine.camera.zoom;
+        const startZoom = Math.max(engine.camera.minZoom, targetZoom * 0.76);
+        engine.camera.zoom = startZoom;
+        engine.camera.clamp();
+
+        // Trigger golden portal flash & graceful loading card zoom-out
+        portalTransition.classList.remove('is-playing');
+        void portalTransition.offsetWidth; // Force reflow for clean replay
+        portalTransition.classList.add('is-playing');
+        loadingScreen.classList.add('is-entering');
+
+        // Smooth camera swoop-in (ease-out cubic) descending into the living world
+        const swoopStart = performance.now();
+        const swoopDuration = 1050;
+        const animateSwoop = (now) => {
+            const p = Math.min(1, (now - swoopStart) / swoopDuration);
+            const eased = 1 - Math.pow(1 - p, 3);
+            engine.camera.zoom = startZoom + (targetZoom - startZoom) * eased;
+            engine.camera.clamp();
+            if (p < 1) requestAnimationFrame(animateSwoop);
+        };
+        requestAnimationFrame(animateSwoop);
+
+        setTimeout(() => {
+            loadingScreen.classList.add('is-done');
+            loadingScreen.classList.remove('is-entering');
+        }, 700);
     };
     btnEnterWorld.addEventListener('click', enterWorld);
     window.addEventListener('keydown', (e) => {
