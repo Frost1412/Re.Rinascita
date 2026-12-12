@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="2" y="2" width="60" height="60" rx="10" fill="#181512" stroke="#c5963e" stroke-width="4"/>
+  <rect x="7" y="7" width="50" height="50" rx="6" fill="#1b3a4b" stroke="#7a561e" stroke-width="2"/>
+  <!-- Shallow water ring -->
+  <ellipse cx="32" cy="40" rx="20" ry="10" fill="#2a6f97"/>
+  <!-- Sand beach -->
+  <ellipse cx="32" cy="38" rx="15" ry="7.5" fill="#e9c46a"/>
+  <!-- Grass island -->
+  <ellipse cx="32" cy="35" rx="12" ry="6" fill="#40916c"/>
+  <!-- Mountain & snow peak -->
+  <polygon points="22,36 32,18 42,36" fill="#6c757d"/>
+  <polygon points="28,25 32,18 36,25 34,24 32,26 30,24" fill="#e9ecef"/>
+  <!-- Pine trees -->
+  <polygon points="18,36 22,26 26,36" fill="#1b4332"/>
+  <polygon points="39,36 43,27 47,36" fill="#2d6a4f"/>
+  <!-- Mini golden crown / sun glint -->
+  <polygon points="24,14 27,10 30,13 32,8 34,13 37,10 40,14" fill="#ffd166" stroke="#7a561e" stroke-width="1"/>
+</svg>

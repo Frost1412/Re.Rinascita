@@ -308,6 +308,7 @@ export class Entity {
             const finished = blueprint.addWork(dt * 12);
             if (finished) {
                 village.recalcMaxPop();
+                ai.audio?.playBuildingDone();
                 this.state = EntityState.IDLE;
                 this.target = null;
                 this.stateTimer = 0.6;
@@ -364,6 +365,7 @@ export class Entity {
         if (d < 1.05) {
             if (this.attackCooldown <= 0) {
                 const killed = enemy.takeDamage(this.raceDef.damage);
+                ai.audio?.playHit();
                 if (killed) this.kills++;
                 this.attackCooldown = 0.85;
             }
@@ -402,6 +404,7 @@ export class Entity {
             if (d < 1.05) {
                 if (this.attackCooldown <= 0) {
                     const killed = target.takeDamage(this.raceDef.damage);
+                    ai.audio?.playHit();
                     if (killed) this.kills++;
                     if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && Math.random() < 0.55) {
                         target.infected = true;

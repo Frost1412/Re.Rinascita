@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" width="640" height="200">
+  <defs>
+    <linearGradient id="goldGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff3b0"/>
+      <stop offset="45%" stop-color="#e9c46a"/>
+      <stop offset="100%" stop-color="#a67222"/>
+    </linearGradient>
+    <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1b3a4b"/>
+      <stop offset="100%" stop-color="#0d1f2a"/>
+    </linearGradient>
+    <filter id="glow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.7"/>
+    </filter>
+  </defs>
+
+  <!-- Outer Emblem Badge -->
+  <g transform="translate(36, 28)" filter="url(#glow)">
+    <rect x="0" y="0" width="144" height="144" rx="18" fill="#181512" stroke="url(#goldGrad)" stroke-width="6"/>
+    <rect x="10" y="10" width="124" height="124" rx="12" fill="url(#skyGrad)" stroke="#7a561e" stroke-width="3"/>
+    <!-- Sun -->
+    <circle cx="72" cy="48" r="24" fill="#ffd166" opacity="0.22"/>
+    <circle cx="72" cy="48" r="14" fill="#ffd166"/>
+    <!-- Water & Island -->
+    <ellipse cx="72" cy="100" rx="48" ry="20" fill="#2a6f97"/>
+    <ellipse cx="72" cy="95" rx="38" ry="15" fill="#e9c46a"/>
+    <ellipse cx="72" cy="90" rx="31" ry="12" fill="#40916c"/>
+    <!-- Mountain Peak -->
+    <polygon points="46,91 72,44 98,91" fill="#6c757d"/>
+    <polygon points="62,62 72,44 82,62 76,59 72,64 68,59" fill="#f1f5f9"/>
+    <!-- Volcano Glow Accent -->
+    <polygon points="88,92 100,66 112,92" fill="#535a61"/>
+    <polygon points="96,74 100,66 104,74" fill="#ff7b00"/>
+    <!-- Trees -->
+    <polygon points="34,92 42,68 50,92" fill="#1b4332"/>
+    <polygon points="46,94 52,75 58,94" fill="#2d6a4f"/>
+    <!-- Golden Crown on Top -->
+    <polygon points="52,29 58,18 66,25 72,14 78,25 86,18 92,29" fill="url(#goldGrad)" stroke="#5a3d10" stroke-width="2"/>
+  </g>
+
+  <!-- Title Typography -->
+  <g filter="url(#glow)">
+    <text x="206" y="106" font-family="'Press Start 2P', 'Courier New', monospace" font-size="38" font-weight="900" fill="url(#goldGrad)" stroke="#3d2808" stroke-width="3" paint-order="stroke" letter-spacing="1">RE.Rinascita</text>
+    <rect x="208" y="122" width="388" height="3" fill="url(#goldGrad)" opacity="0.85"/>
+    <text x="210" y="150" font-family="'VT323', 'Courier New', monospace" font-size="26" fill="#f4ead2" letter-spacing="4">PIXEL-ART GOD SIMULATOR</text>
+  </g>
+</svg>

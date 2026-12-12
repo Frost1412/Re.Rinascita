@@ -50,6 +50,11 @@ function init() {
     const btnZones = document.getElementById('btnZones');
     const btnFit = document.getElementById('btnFit');
     const btnSound = document.getElementById('btnSound');
+    const btnMusic = document.getElementById('btnMusic');
+    const loadingScreen = document.getElementById('loadingScreen');
+    const loadingBar = document.getElementById('loadingBar');
+    const loadingText = document.getElementById('loadingText');
+    const btnEnterWorld = document.getElementById('btnEnterWorld');
     const btnNewWorld = document.getElementById('btnNewWorld');
     const btnClearAll = document.getElementById('btnClearAll');
     const btnSave = document.getElementById('btnSave');
@@ -254,18 +259,69 @@ function init() {
         const muted = engine.audio.muted;
         btnSound.textContent = muted ? '🔇' : '🔊';
         btnSound.classList.toggle('is-active', !muted);
-        btnSound.title = muted ? 'Unmute Sound (M)' : 'Mute Sound (M)';
+        btnSound.title = muted ? 'Unmute SFX (M)' : 'Mute SFX (M)';
+    };
+    const updateMusicBtn = () => {
+        const muted = engine.audio.bgmMuted;
+        btnMusic.textContent = muted ? '🚫' : '🎵';
+        btnMusic.classList.toggle('is-active', !muted);
+        btnMusic.title = muted ? 'Turn On Lo-Fi BGM (B)' : 'Turn Off Lo-Fi BGM (B)';
     };
     updateSoundBtn();
+    updateMusicBtn();
+
     btnSound.addEventListener('click', () => {
         engine.audio.toggleMute();
         updateSoundBtn();
     });
+    btnMusic.addEventListener('click', () => {
+        engine.audio.toggleBgm();
+        updateMusicBtn();
+    });
     window.addEventListener('keydown', (e) => {
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
-        if (e.key.toLowerCase() === 'm' && !e.repeat) {
+        const k = e.key.toLowerCase();
+        if (k === 'm' && !e.repeat) {
             engine.audio.toggleMute();
             updateSoundBtn();
+        } else if (k === 'b' && !e.repeat) {
+            engine.audio.toggleBgm();
+            updateMusicBtn();
+        }
+    });
+
+    // Loading screen sequence with Enter World trigger to unlock Web Audio & Lo-Fi BGM
+    const stages = [
+        { pct: 32, text: 'Shaping continents & oceans...' },
+        { pct: 68, text: 'Awakening races & wildlife...' },
+        { pct: 100, text: 'Ready! Click Enter World to begin.' },
+    ];
+    let stageIdx = 0;
+    const stepLoader = () => {
+        const s = stages[stageIdx++];
+        if (!s) return;
+        loadingBar.style.width = `${s.pct}%`;
+        loadingText.textContent = s.text;
+        if (stageIdx < stages.length) {
+            setTimeout(stepLoader, 280);
+        } else {
+            btnEnterWorld.classList.remove('is-hidden');
+        }
+    };
+    stepLoader();
+
+    const enterWorld = () => {
+        engine.audio.unlock();
+        if (!engine.audio.bgmMuted) {
+            engine.audio.startBgm();
+        }
+        engine.audio.playClick();
+        loadingScreen.classList.add('is-done');
+    };
+    btnEnterWorld.addEventListener('click', enterWorld);
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !loadingScreen.classList.contains('is-done') && !btnEnterWorld.classList.contains('is-hidden')) {
+            enterWorld();
         }
     });
     btnNewWorld.addEventListener('click', () => {

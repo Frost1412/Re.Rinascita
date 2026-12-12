@@ -37,11 +37,11 @@ export class Engine {
             options.worldHeight ?? CONFIG.WORLD_HEIGHT,
             options.tileSize ?? CONFIG.TILE_SIZE
         );
-        this.ai = new AISystem(this.world);
-        this.ai.seedStarterWorld();
-        this.vfx = new ParticleSystem();
         this.audio = new AudioEngine();
         this.audio.attachAutoUnlock();
+        this.ai = new AISystem(this.world, this.audio);
+        this.ai.seedStarterWorld();
+        this.vfx = new ParticleSystem();
         this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
         this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
         this.renderer = new Renderer(this.canvas, this.world, this.camera);
@@ -276,8 +276,9 @@ export class Engine {
             }
         }
 
-        // Update VFX & particles smoothly even when simulation is paused
+        // Update VFX & ambient environment/creature sounds
         this.vfx.update(dt);
+        this.audio.updateAmbience(dt, this.world, this.ai);
 
         // Render frame at display refresh rate (60fps target)
         this.renderer.render(

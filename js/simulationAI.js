@@ -14,8 +14,9 @@ export class AISystem {
     /**
      * @param {import('./world.js').World} world
      */
-    constructor(world) {
+    constructor(world, audio = null) {
         this.world = world;
+        this.audio = audio;
 
         /** @type {Entity[]} */
         this.entities = [];
@@ -344,6 +345,7 @@ export class AISystem {
                 for (const member of group) {
                     member.villageId = village.id;
                 }
+                this.audio?.playVillageFounded();
                 break; // Found at most 1 village per check cycle
             }
         }

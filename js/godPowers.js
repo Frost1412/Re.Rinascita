@@ -73,7 +73,7 @@ export class GodPowers {
         if (toolId.startsWith('spawn:')) {
             const raceId = toolId.slice(6);
             this.ai.spawnEntity(raceId, tx + 0.5 + (Math.random() - 0.5) * 0.4, ty + 0.5 + (Math.random() - 0.5) * 0.4);
-            this.audio?.playSpawn();
+            this.audio?.playSpawn(raceId);
             return true;
         }
 
