@@ -513,8 +513,8 @@ export class Renderer {
             this._drawGrid(ctx);
         }
 
-        // 9. Hover brush cursor preview
-        if (uiState.hoverTile && this.world.inBounds(uiState.hoverTile.x, uiState.hoverTile.y)) {
+        // 9. Hover brush cursor preview (hidden in free-pan hand mode)
+        if (uiState.activeTool !== 'pan' && uiState.hoverTile && this.world.inBounds(uiState.hoverTile.x, uiState.hoverTile.y)) {
             this._drawBrushCursor(ctx, uiState.hoverTile.x, uiState.hoverTile.y, uiState.brushSize, uiState.activeTool, ts);
         }
 

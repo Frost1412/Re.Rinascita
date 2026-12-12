@@ -63,6 +63,7 @@ export class Engine {
         this.brushSize = CONFIG.BRUSH_SIZES[1]; // Default 3x3 round brush
         this.inspectedTile = null;
         this.inspectedEntity = null;
+        this.followTarget = false; // Smoothly track inspected entity or village when enabled
 
         // FPS & telemetry
         this._frameCount = 0;
@@ -77,6 +78,8 @@ export class Engine {
             onToggleGrid: () => this.toggleGrid(),
             onResetCamera: () => this.camera.fitToWorld(),
             onCancelInspect: () => this.setTool('inspect'),
+            onPanMode: () => this.setTool('pan'),
+            onManualPan: () => { this.followTarget = false; },
         });
 
         this._boundResize = () => this.handleResize();
@@ -146,6 +149,7 @@ export class Engine {
         this.ai.seedStarterWorld();
         this.inspectedTile = null;
         this.inspectedEntity = null;
+        this.followTarget = false; // Smoothly track inspected entity or village when enabled
         this.onInspectTile?.(null);
         this.camera.fitToWorld();
         this._emitStats();
@@ -173,6 +177,7 @@ export class Engine {
         this.world.needsFullRedraw = true;
         this.inspectedTile = null;
         this.inspectedEntity = null;
+        this.followTarget = false; // Smoothly track inspected entity or village when enabled
         this.onInspectTile?.(null);
         this._emitStats();
     }
@@ -196,13 +201,24 @@ export class Engine {
         }
     }
 
-    /** Selects the active painting / inspection tool. */
+    /** Selects the active painting, free-pan (hand), or target/inspect tool. */
     setTool(toolId) {
         this.activeTool = toolId;
-        if (toolId !== 'inspect') {
+        this.input.panMode = toolId === 'pan';
+        this.canvas.classList.toggle('space-pan-ready', toolId === 'pan');
+        if (toolId !== 'inspect' && toolId !== 'pan') {
             this.inspectedTile = null;
+            this.inspectedEntity = null;
+            this.followTarget = false;
             this.onInspectTile?.(null);
         }
+        this.onToolChange?.(toolId);
+    }
+
+    /** Toggles live camera tracking on the currently targeted entity or village. */
+    toggleFollowTarget() {
+        this.followTarget = !this.followTarget;
+        return this.followTarget;
     }
 
     /** Sets the brush radius in tiles. */
@@ -260,6 +276,25 @@ export class Engine {
 
         // Smooth keyboard camera panning independent of pause/time-scale
         this.input.updateCameraKeyboardPan(dt);
+
+        // Smooth camera tracking when following a targeted NPC or Village
+        if (this.followTarget && (this.inspectedEntity || this.inspectedTile)) {
+            let tx = null;
+            let ty = null;
+            if (this.inspectedEntity && this.inspectedEntity.isAlive()) {
+                tx = this.inspectedEntity.x * this.world.tileSize;
+                ty = this.inspectedEntity.y * this.world.tileSize;
+            } else if (this.inspectedTile) {
+                tx = (this.inspectedTile.x + 0.5) * this.world.tileSize;
+                ty = (this.inspectedTile.y + 0.5) * this.world.tileSize;
+            }
+            if (tx !== null && ty !== null) {
+                const lerpAmt = Math.min(1, dt * 6);
+                this.camera.x += (tx - this.camera.x) * lerpAmt;
+                this.camera.y += (ty - this.camera.y) * lerpAmt;
+                this.camera.clamp();
+            }
+        }
 
         // Fixed-timestep simulation ticks scaled by time speed
         if (this.speed > 0) {

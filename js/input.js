@@ -27,6 +27,7 @@ export class Input {
         this.mouseScreen = { x: 0, y: 0 };
         this.hoverTile = { x: -1, y: -1 };
         this.isPointerInside = false;
+        this.panMode = false; // Free Mode (Hand tool): left-click drag pans directly!
 
         this.isPanning = false;
         this.panLastScreen = { x: 0, y: 0 };
@@ -127,13 +128,14 @@ export class Input {
         this._updateHover(pt.x, pt.y);
         this.isPointerInside = true;
 
-        // Right click, middle click, or Space + left click => Pan
-        if (e.button === 1 || e.button === 2 || (e.button === 0 && this.spaceHeld)) {
+        // Right click, middle click, Space + left click, OR Free Mode (panMode) => Pan
+        if (e.button === 1 || e.button === 2 || (e.button === 0 && (this.spaceHeld || this.panMode))) {
             e.preventDefault();
             this.isPanning = true;
             this.panLastScreen.x = pt.x;
             this.panLastScreen.y = pt.y;
             this.canvas.classList.add('is-panning');
+            this.callbacks.onManualPan?.();
             return;
         }
 
@@ -316,6 +318,9 @@ export class Input {
             case 'i':
                 this.callbacks.onCancelInspect?.();
                 break;
+            case 'h':
+                this.callbacks.onPanMode?.();
+                break;
         }
     }
 
@@ -351,6 +356,7 @@ export class Input {
         if (this.keys.has('d') || this.keys.has('arrowright')) moveX += 1;
 
         if (moveX === 0 && moveY === 0) return;
+        this.callbacks.onManualPan?.();
 
         // Normalize diagonal speed
         const len = Math.hypot(moveX, moveY);

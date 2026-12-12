@@ -111,6 +111,9 @@ function init() {
     const btnLaws = document.getElementById('btnLaws');
     const btnHistory = document.getElementById('btnHistory');
     const btnRanking = document.getElementById('btnRanking');
+    const btnPan = document.getElementById('btnPan');
+    const btnTarget = document.getElementById('btnTarget');
+    const btnFollow = document.getElementById('btnFollow');
     const btnCloseLaws = document.getElementById('btnCloseLaws');
     const btnCloseHistory = document.getElementById('btnCloseHistory');
     const btnCloseRanking = document.getElementById('btnCloseRanking');
@@ -472,6 +475,9 @@ function init() {
         btnLaws.title = t('tip.laws');
         btnHistory.title = t('tip.history');
         btnRanking.title = t('tip.ranking');
+        btnPan.title = t('tip.pan');
+        btnTarget.title = t('tip.target');
+        btnFollow.textContent = engine.followTarget ? t('btn.following') : t('btn.follow');
 
         btnGrid.textContent = t('btn.grid');
         btnZones.textContent = t('btn.zones');
@@ -697,9 +703,35 @@ function init() {
         }
     });
 
+    const updateModeButtons = (toolId) => {
+        btnPan.classList.toggle('is-active', toolId === 'pan');
+        btnTarget.classList.toggle('is-active', toolId === 'inspect');
+    };
+    engine.onToolChange = updateModeButtons;
+
+    btnPan.addEventListener('click', () => {
+        engine.audio.playClick();
+        engine.setTool('pan');
+        toolDock.querySelectorAll('.tool-btn').forEach((b) => b.classList.remove('is-active'));
+    });
+    btnTarget.addEventListener('click', () => {
+        engine.audio.playClick();
+        engine.setTool('inspect');
+        toolDock.querySelectorAll('.tool-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.tool === 'inspect'));
+    });
+    btnFollow.addEventListener('click', () => {
+        engine.audio.playClick();
+        const following = engine.toggleFollowTarget();
+        btnFollow.classList.toggle('is-active', following);
+        btnFollow.textContent = following ? t('btn.following') : t('btn.follow');
+    });
+
     btnCloseInspector.addEventListener('click', () => {
         engine.inspectedTile = null;
         engine.inspectedEntity = null;
+        engine.followTarget = false;
+        btnFollow.classList.remove('is-active');
+        btnFollow.textContent = t('btn.follow');
         renderInspector(null);
     });
 

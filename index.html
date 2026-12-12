@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=2.6" />
+    <link rel="stylesheet" href="./css/style.css?v=2.7" />
 </head>
 <body>
     <!-- Loading Screen Overlay -->
@@ -90,6 +90,9 @@
             <button type="button" class="icon-btn" id="btnImport" title="Import .json"><span data-icon="import"></span></button>
             <input type="file" id="fileImport" accept=".json,application/json" hidden />
             <span class="pill-sep"></span>
+            <button type="button" class="icon-btn" id="btnPan" title="Free Mode / Hand Pan (H)"><span data-icon="hand"></span></button>
+            <button type="button" class="icon-btn" id="btnTarget" title="Target / Inspect (I)"><span data-icon="target"></span></button>
+            <span class="pill-sep"></span>
             <button type="button" class="icon-btn" id="btnRanking" title="Kingdom Ranking"><span data-icon="trophy"></span></button>
             <button type="button" class="icon-btn" id="btnHistory" title="World Chronicle"><span data-icon="history"></span></button>
             <button type="button" class="icon-btn" id="btnLaws" title="World Laws & Map"><span data-icon="laws"></span></button>
@@ -154,7 +157,10 @@
     <aside class="floating-modal modal-inspector is-hidden" id="inspectorCard" aria-label="Inspector Panel">
         <div class="modal-header">
             <span id="lblInspectorTitle">🔍 Inspector</span>
-            <button type="button" class="modal-close" id="btnCloseInspector" aria-label="Close inspector">×</button>
+            <div style="display:flex;align-items:center;gap:4px">
+                <button type="button" class="clean-btn" id="btnFollow" style="padding:2px 7px;font-size:10px" title="Follow Target">Follow</button>
+                <button type="button" class="modal-close" id="btnCloseInspector" aria-label="Close inspector">×</button>
+            </div>
         </div>
         <div class="modal-body" id="inspectorBody"></div>
     </aside>
@@ -187,6 +193,6 @@
 
     <div class="hud-hint" id="hudHint"></div>
 
-    <script type="module" src="./js/main.js?v=2.6"></script>
+    <script type="module" src="./js/main.js?v=2.7"></script>
 </body>
 </html>
