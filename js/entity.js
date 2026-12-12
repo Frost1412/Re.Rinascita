@@ -109,6 +109,9 @@ export class Entity {
         this.bobPhase = Math.random() * Math.PI * 2;
         this.infected = false;
         this.hasReborn = false;
+        this.poisonTimer = 0;
+        this.frozenTimer = 0;
+        this.isBannerBearer = false;
         this.dead = false;
     }
 
@@ -209,6 +212,28 @@ export class Entity {
         }
     }
 
+    getGearTier(ai = null) {
+        const tech = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techLevel ?? 1) : 1;
+        if (tech >= 6) return 'plasma';
+        if (tech >= 4) return 'gold';
+        if (tech >= 3) return 'iron';
+        if (tech >= 2) return 'bronze';
+        return 'wood';
+    }
+
+    toggleTrait(traitId) {
+        const idx = this.traits.indexOf(traitId);
+        const def = RACES[this.race] || RACES[RaceId.HUMAN];
+        if (idx >= 0) {
+            this.traits.splice(idx, 1);
+        } else {
+            this.traits.push(traitId);
+        }
+        const prevRatio = this.maxHp > 0 ? this.hp / this.maxHp : 1;
+        this.maxHp = Math.round(def.maxHp * this._traitMult('hpMult') + (this.level - 1) * 14);
+        this.hp = Math.max(1, Math.min(this.maxHp, Math.round(this.maxHp * prevRatio)));
+    }
+
     /**
      * Advances this entity's FSM, movement, hunger, aging, and combat.
      * @param {number} dt - Simulation delta time in seconds
@@ -220,7 +245,7 @@ export class Entity {
         const world = ai.world;
         const def = this.raceDef;
 
-        if (world.laws.aging) {
+        if (world.laws.aging && !this.traits.includes('immortal')) {
             this.age += dt * 0.25;
             if (this.age >= this.maxAge) {
                 this.dead = true;
@@ -228,9 +253,20 @@ export class Entity {
             }
         }
 
-        // Passive regeneration trait
-        if (this.traits.includes('regen') && this.hp < this.maxHp) {
-            this.hp = Math.min(this.maxHp, this.hp + 2.2 * dt);
+        // Passive regeneration trait (normal or blessed aura)
+        const regen = this.traits.includes('blessed') ? 3.5 : this.traits.includes('regen') ? 2.2 : 0;
+        if (regen > 0 && this.hp < this.maxHp) {
+            this.hp = Math.min(this.maxHp, this.hp + regen * dt);
+        }
+
+        // Poison & Freeze status timers
+        if (this.poisonTimer > 0) {
+            this.poisonTimer = Math.max(0, this.poisonTimer - dt);
+            this.takeDamage(3.2 * dt);
+        }
+        if (this.frozenTimer > 0) {
+            this.frozenTimer = Math.max(0, this.frozenTimer - dt);
+            return;
         }
 
         this.bobPhase += dt * (this.path.length > 0 ? 10 : 3);
@@ -699,6 +735,17 @@ export class Entity {
                     if (killed) this.awardKill();
                     if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && Math.random() < 0.55) {
                         target.infected = true;
+                    }
+                    if (this.race === RaceId.SCORPION || this.race === RaceId.HYDRA) {
+                        target.poisonTimer = 4.0;
+                    }
+                    if (this.race === RaceId.FROSTWYRM) {
+                        target.frozenTimer = 1.6;
+                        const ft = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
+                        if (ft && ft.type !== TileType.LAVA) {
+                            ft.type = TileType.SNOW;
+                            ai.world.markDirty(ft);
+                        }
                     }
                     if (this.race === RaceId.DRAGON) {
                         const targetTile = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));

@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=4.2" />
+    <link rel="stylesheet" href="./css/style.css?v=5.0" />
 </head>
 <body>
     <!-- Loading Screen Overlay -->
@@ -171,6 +171,25 @@
         <span id="statBiome">--</span>
     </div>
 
+    <!-- Live Interactive Minimap + Map Layers (Bottom-Right) -->
+    <div class="minimap-panel" id="minimapPanel" aria-label="Minimap">
+        <div class="minimap-layers">
+            <button type="button" class="mini-layer is-active" data-layer="terrain" title="Terrain">🗺</button>
+            <button type="button" class="mini-layer" data-layer="realms" title="Realms">👑</button>
+            <button type="button" class="mini-layer" data-layer="seasons" title="Seasons">🌸</button>
+        </div>
+        <canvas id="minimapCanvas" width="120" height="120" class="minimap-canvas"></canvas>
+    </div>
+
+    <!-- Tech Tree Modal -->
+    <aside class="floating-modal modal-tech is-hidden" id="techModal" aria-label="Tech Tree">
+        <div class="modal-header">
+            <span id="lblTechTitle">📜 Tech Tree</span>
+            <button type="button" class="modal-close" id="btnCloseTech" aria-label="Close tech tree">×</button>
+        </div>
+        <div class="modal-body" id="techBody"></div>
+    </aside>
+
     <!-- Sleek Bottom Categorized Toolbar (WorldBox style) -->
     <footer class="bottom-dock" aria-label="God Powers Toolbar">
         <div class="dock-tabs" id="toolbarTabs" role="tablist">
@@ -193,6 +212,6 @@
 
     <div class="hud-hint" id="hudHint"></div>
 
-    <script type="module" src="./js/main.js?v=4.2"></script>
+    <script type="module" src="./js/main.js?v=5.0"></script>
 </body>
 </html>

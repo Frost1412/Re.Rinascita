@@ -9,7 +9,7 @@ import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
 import { Engine } from './engine.js';
 import { SaveManager } from './saveManager.js';
 import { I18n } from './i18n.js';
-import { TRAIT_DEFS } from './race.js';
+import { TRAIT_DEFS, ALL_EDITABLE_TRAITS } from './race.js';
 import { getIcon } from './icons.js';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 
@@ -163,6 +163,85 @@ function init() {
     const inspectorCard = document.getElementById('inspectorCard');
     const inspectorBody = document.getElementById('inspectorBody');
     const btnCloseInspector = document.getElementById('btnCloseInspector');
+    const minimapCanvas = document.getElementById('minimapCanvas');
+    const minimapCtx = minimapCanvas ? minimapCanvas.getContext('2d', { alpha: false }) : null;
+    if (minimapCtx) minimapCtx.imageSmoothingEnabled = false;
+    const minimapLayerBtns = document.querySelectorAll('.mini-layer');
+    let minimapLayer = 'terrain';
+    const techModal = document.getElementById('techModal');
+    const techBody = document.getElementById('techBody');
+    const lblTechTitle = document.getElementById('lblTechTitle');
+    const btnCloseTech = document.getElementById('btnCloseTech');
+    if (btnCloseTech) {
+        btnCloseTech.addEventListener('click', () => techModal.classList.add('is-hidden'));
+    }
+    const openTechModal = (v) => {
+        if (!v || !techModal) return;
+        lblTechTitle.textContent = `📜 ${t('tech.title')} — ${v.name}`;
+        techBody.innerHTML = Array.from({ length: MAX_TECH_TIER }, (_, i) => {
+            const tier = i + 1;
+            const done = tier <= v.techLevel;
+            const cur = tier === v.techLevel;
+            return `<div class="tech-tier-row${done ? ' is-done' : ''}${cur ? ' is-current' : ''}">
+                <strong>T${tier}</strong>
+                <span style="flex:1">${getTechName(v.race, tier, i18n.lang)}</span>
+                <span style="opacity:.75">${done ? '✓' : '🔒'}</span>
+            </div>`;
+        }).join('');
+        techModal.classList.remove('is-hidden');
+    };
+    const renderMinimap = () => {
+        if (!minimapCtx || !minimapCanvas) return;
+        const w = engine.world;
+        const mw = minimapCanvas.width;
+        const mh = minimapCanvas.height;
+        const seasonCols = { spring: '#f2b8c6', summer: '#e9d87b', autumn: '#e08e45', winter: '#dcebf5' };
+        for (let y = 0; y < mh; y++) {
+            const ty = Math.min(w.height - 1, Math.floor((y / mh) * w.height));
+            for (let x = 0; x < mw; x++) {
+                const tx = Math.min(w.width - 1, Math.floor((x / mw) * w.width));
+                const tile = w.tiles[ty][tx];
+                if (minimapLayer === 'realms' && tile.zoneOwner !== null) {
+                    const v = engine.ai.getVillage(tile.zoneOwner);
+                    minimapCtx.fillStyle = v ? v.color : (PALETTE[tile.type] || '#132a38');
+                } else if (minimapLayer === 'seasons' && tile.isLand()) {
+                    minimapCtx.fillStyle = seasonCols[w.getEffectiveSeason(tile)] || '#40916c';
+                } else {
+                    minimapCtx.fillStyle = PALETTE[tile.type] || '#132a38';
+                }
+                minimapCtx.fillRect(x, y, 1, 1);
+            }
+        }
+        // Camera viewport rectangle
+        const b = engine.camera.getVisibleBounds();
+        const rx = (b.left / w.pixelWidth) * mw;
+        const ry = (b.top / w.pixelHeight) * mh;
+        const rw = ((b.right - b.left) / w.pixelWidth) * mw;
+        const rh = ((b.bottom - b.top) / w.pixelHeight) * mh;
+        minimapCtx.strokeStyle = '#ffd166';
+        minimapCtx.lineWidth = 1.5;
+        minimapCtx.strokeRect(rx, ry, Math.max(4, rw), Math.max(4, rh));
+    };
+    if (minimapCanvas) {
+        const jumpMinimap = (ev) => {
+            const rect = minimapCanvas.getBoundingClientRect();
+            const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+            const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+            engine.followTarget = false;
+            engine.camera.x = nx * engine.world.pixelWidth;
+            engine.camera.y = ny * engine.world.pixelHeight;
+            engine.camera.clamp();
+            renderMinimap();
+        };
+        minimapCanvas.addEventListener('mousedown', (ev) => { jumpMinimap(ev); });
+    }
+    minimapLayerBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            minimapLayer = btn.dataset.layer;
+            minimapLayerBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+            renderMinimap();
+        });
+    });
 
     const loadingScreen = document.getElementById('loadingScreen');
     const portalTransition = document.getElementById('portalTransition');
@@ -312,8 +391,9 @@ function init() {
                         <div class="char-stat-box" title="Diplomacy"><span>🕊</span><strong>${entity.leaderStats.diplomacy}</strong></div>
                     </div>` : ''}
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status} (${t(`caste.${entity.caste || 'worker'}`)})</strong></div>
+                    <div class="insp-row"><span>${t('insp.gear')}</span><strong>${t(`gear.${entity.getGearTier?.(engine.ai) || 'wood'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
-                    ${traitHtml}
+                    <div class="trait-editor-grid">${ALL_EDITABLE_TRAITS.map((id) => `<button type="button" class="trait-toggle${entity.traits.includes(id) ? ' is-on' : ''}" data-trait-id="${id}" title="${t(`trait.${id}`)}">${TRAIT_DEFS[id]?.icon ?? ''} ${t(`trait.${id}`)}</button>`).join('')}</div>
                 </div>
             `);
         }
@@ -330,16 +410,16 @@ function init() {
             }).join('');
             sections.push(`
                 <div class="insp-section">
-                    <div class="insp-section-title">${t('insp.village')}: ${village.name}</div>
-                    <div class="insp-row"><span>${t('insp.kingdom')}</span><strong>${t(`race.${village.race}`)}</strong></div>
-                    <div class="insp-row"><span>${t('insp.era')}</span><strong>${eraLabel}${techProgress}</strong></div>
+                    <div class="insp-section-title">${t('insp.village')}: ${village.name} ${village.isCapital ? '★' : ''}</div>
+                    <div class="insp-row"><span>${t('insp.kingdom')}</span><strong>${village.kingdomName || village.name} (${t(`race.${village.race}`)})</strong></div>
+                    <div class="insp-row"><span>${t('insp.era')}</span><button type="button" class="era-btn-link" id="btnOpenTechTree">${eraLabel}${techProgress}</button></div>
                     <div class="era-track">${trackHtml}</div>
                     <div class="insp-row"><span>${t('insp.pop')}</span><strong>${village.population} / ${village.maxPop}</strong></div>
                     <div class="insp-row"><span>${t('insp.resources')}</span><strong>${village.resources.wood} / ${village.resources.stone}</strong></div>
                     <div class="insp-row"><span>${t('insp.rare')}</span><strong>${village.resources.iron}/${village.resources.gold}/${village.resources.crystal}</strong></div>
                     <div class="insp-row"><span>${t('insp.food')}</span><strong>${village.resources.food}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
-                    <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
+                    <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
                     <div class="insp-row"><span>${t('insp.boats')}</span><strong>${village.hasBoats ? t('status.ready') : t('status.locked')}</strong></div>
                     ${(() => {
@@ -371,6 +451,17 @@ function init() {
             if (avatarCanvas) {
                 engine.renderer.renderEntityAvatar(avatarCanvas, avatarEntity, engine.ai);
             }
+            inspectorBody.querySelectorAll('.trait-toggle').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    avatarEntity.toggleTrait(btn.dataset.traitId);
+                    engine.audio.playClick();
+                    renderInspector(tile, avatarEntity);
+                });
+            });
+        }
+        const techBtn = document.getElementById('btnOpenTechTree');
+        if (techBtn && village) {
+            techBtn.addEventListener('click', () => openTechModal(village));
         }
         inspectorCard.classList.remove('is-hidden');
     };
@@ -435,6 +526,7 @@ function init() {
             if (engine.inspectedTile) {
                 renderInspector(engine.inspectedTile, engine.inspectedEntity);
             }
+            renderMinimap();
         },
         onInspectTile: renderInspector,
         onFollowChange: (active) => {

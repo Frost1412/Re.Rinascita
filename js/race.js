@@ -58,7 +58,11 @@ export const TRAIT_DEFS = Object.freeze({
     regen: { id: 'regen', icon: '💚', regenRate: 2.2 },
     fireproof: { id: 'fireproof', icon: '🔥', fireImmune: true },
     veteran: { id: 'veteran', icon: '🎖', hpMult: 1.25, dmgMult: 1.25 },
+    immortal: { id: 'immortal', icon: '∞', immortal: true, hpMult: 1.2 },
+    blessed: { id: 'blessed', icon: '✦', hpMult: 1.35, dmgMult: 1.3, speedMult: 1.15, regenRate: 3.0 },
 });
+
+export const ALL_EDITABLE_TRAITS = Object.freeze(['strong', 'giant', 'fast', 'wise', 'regen', 'fireproof', 'veteran', 'immortal', 'blessed']);
 
 export const RANDOM_TRAIT_POOL = Object.freeze(['strong', 'giant', 'fast', 'wise', 'regen', 'fireproof']);
 

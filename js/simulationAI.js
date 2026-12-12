@@ -488,6 +488,46 @@ export class AISystem {
                     soldierCount++;
                 }
             }
+            // Assign 1 Banner Bearer (War Standard) among soldiers
+            const soldiers = members.filter((m) => m.role === 'soldier');
+            let hasBanner = false;
+            for (const s of soldiers) {
+                if (s.isBannerBearer && !hasBanner) hasBanner = true;
+                else s.isBannerBearer = false;
+            }
+            if (!hasBanner && soldiers.length > 0) {
+                soldiers[0].isBannerBearer = true;
+            }
+
+            // Harbor Trade Routes: peaceful coastal kingdoms exchange gold & food!
+            v.tradeTimer += dt;
+            if (v.tradeTimer >= 18 && v.countBuildings(BuildingType.HARBOR) > 0) {
+                v.tradeTimer = 0;
+                const partner = this.villages.find((o) => o.id !== v.id && !v.isAtWarWith(o.id) && o.countBuildings(BuildingType.HARBOR) > 0);
+                if (partner) {
+                    v.resources.gold += 2;
+                    v.resources.food += 6;
+                    partner.resources.gold += 2;
+                    this.world.logEvent('village', 'event.trade', `${v.name} ↔ ${partner.name}`);
+                }
+            }
+
+            // City Conquest: if a rival village at war has <= 1 defender and attacker is near center, capture it!
+            if (v.isAtWar() && members.length <= 2) {
+                const invader = this.entities.find((e) =>
+                    e.isAlive() && e.villageId !== null && v.isAtWarWith(e.villageId) && dist(e.x, e.y, v.centerX + 0.5, v.centerY + 0.5) < 4.5
+                );
+                const captor = invader ? this.villageMap.get(invader.villageId) : null;
+                if (captor && captor.id !== v.id) {
+                    v.kingdomId = captor.kingdomId;
+                    v.kingdomName = captor.kingdomName;
+                    v.color = captor.color;
+                    v.isCapital = false;
+                    v.diplomacy.set(captor.id, 'peace');
+                    captor.diplomacy.set(v.id, 'peace');
+                    this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name}`);
+                }
+            }
 
             // Passive output from specialized era & knowledge buildings (Campfire -> Library -> Academy -> Portal -> Wonder)
             const curYear = Math.floor(this.world.tickCount / 120) + 1;

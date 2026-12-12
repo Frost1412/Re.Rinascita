@@ -2100,6 +2100,26 @@ export class Renderer {
                 ctx.fillStyle = '#9b5de5';
                 ctx.fillRect(wx - 1, wy - 13 + bob, 3, 2);
             }
+            if ((e.poisonTimer ?? 0) > 0) {
+                ctx.fillStyle = '#80ed99';
+                ctx.fillRect(wx - 3, wy - 10 + bob, 2, 2);
+            }
+            if ((e.frozenTimer ?? 0) > 0) {
+                ctx.fillStyle = 'rgba(144, 224, 239, 0.55)';
+                ctx.fillRect(wx - 4, wy - 9 + bob, 8, 11);
+            }
+            if (e.traits && e.traits.includes('blessed')) {
+                ctx.fillStyle = 'rgba(255, 224, 102, 0.4)';
+                ctx.fillRect(wx - 3, wy - 12 + bob, 6, 1);
+            }
+            if (e.isBannerBearer && e.villageId !== null) {
+                const bv = ai.getVillage(e.villageId);
+                const bw = Math.sin(elapsedTime * 7 + e.id) > 0 ? 1 : 0;
+                ctx.fillStyle = '#e9ecef';
+                ctx.fillRect(wx + 4, wy - 15 + bob, 1, 14);
+                ctx.fillStyle = bv?.color ?? '#ffd166';
+                ctx.fillRect(wx + 5, wy - 15 + bob + bw, 5, 3);
+            }
 
             // Floating compact name tag on hover or camera lock
             if (isHovered || isFocused) {

@@ -58,13 +58,25 @@ export class Village {
         this.planTimer = 0;
         this.festivalYear = -1; // Tracks last year this village celebrated its favored season
 
-        // Society, Dynasty & Royal Succession tracking
+        // Society, Dynasty, Kingdom & Royal Succession tracking
+        const DYNASTY_POOL = {
+            human: ['Solis', 'Aurelia', 'Valmont', 'Brightcrown', 'Solaris'],
+            elf: ['Sylvanor', 'Moonveil', 'Lothstar', 'Aerindel', 'Verdant'],
+            dwarf: ['Ironbeard', 'Stonehelm', 'Deepforge', 'Goldanvil', 'Runekeeper'],
+            orc: ['Bloodtusk', 'Skullrend', 'Ashmaw', 'Ironfang', 'Warborn'],
+        };
+        const pool = DYNASTY_POOL[raceId] || DYNASTY_POOL.human;
+        this.dynastyName = pool[Math.floor(Math.random() * pool.length)];
+        this.kingdomId = this.id;
+        this.kingdomName = this.name;
+        this.isCapital = true;
         this.stability = 75; // [0..100]
         this.rulerStatus = 'stable'; // 'golden' | 'stable' | 'stagnant' | 'crisis'
         this.successionCount = 1;
         this.leaderId = null;
         this.leaderName = '';
         this.leaderRating = 5.5;
+        this.tradeTimer = 0;
 
         // Place initial Town Hall & claim starter radius
         const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);
