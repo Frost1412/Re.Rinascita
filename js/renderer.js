@@ -484,8 +484,8 @@ export class Renderer {
         // 2. Animated water waves, lava glow & fire flames
         this._drawAnimatedOverlays(ctx, elapsedTime);
 
-        // 3. Rich Y-sorted organic foliage & coastal palms, bushes, mountain spires
-        this._drawPropsAndFoliage(ctx);
+        // 3. Rich Y-sorted organic foliage & coastal palms with gentle wind sway
+        this._drawPropsAndFoliage(ctx, elapsedTime);
 
         // 4. Village borders, outlined buildings & distinct race sprites
         if (ai) {
@@ -493,7 +493,7 @@ export class Renderer {
                 this._drawVillageBorders(ctx, ai);
             }
             this._drawBuildings(ctx, ai, elapsedTime, nightFactor);
-            this._drawEntities(ctx, ai);
+            this._drawEntities(ctx, ai, elapsedTime);
         }
 
         // 5. Drifting cloud shadows & tiny ambient gliding birds
@@ -540,13 +540,14 @@ export class Renderer {
      * - Mountain: Sculpted rocky Peak Spires with snow dust
      * - Ash: Charred dead tree stumps
      */
-    _drawPropsAndFoliage(ctx) {
+    _drawPropsAndFoliage(ctx, elapsedTime = 0) {
         const ts = this.world.tileSize;
         const bounds = this.camera.getVisibleBounds();
         const startX = Math.max(0, Math.floor(bounds.left / ts) - 1);
         const endX = Math.min(this.world.width - 1, Math.ceil(bounds.right / ts) + 1);
         const startY = Math.max(0, Math.floor(bounds.top / ts) - 1);
         const endY = Math.min(this.world.height - 1, Math.ceil(bounds.bottom / ts) + 1);
+        const windBase = elapsedTime * 1.9;
 
         for (let y = startY; y <= endY; y++) {
             for (let x = startX; x <= endX; x++) {
@@ -557,6 +558,8 @@ export class Renderer {
                 const h2 = SeededRandom.hash2D(x, y, 719);
                 const cx = x * ts + 8 + Math.round((h2 - 0.5) * 6);
                 const cy = y * ts + 10;
+                // Gentle wind sway on canopy (trunk stays anchored!)
+                const sway = Math.round(Math.sin(windBase + x * 0.45 + y * 0.3) * 0.9);
 
                 if (tile.type === TileType.FOREST) {
                     if (h < 0.36) continue; // Airy mossy clearings
@@ -583,33 +586,33 @@ export class Renderer {
                             ctx.fillRect(cx + 2, cy - 2, 1, 1);
                         }
                     } else if (sn === 'spring' && h < 0.76) {
-                        // Eternal Spring: lush Pink Cherry Blossom grove!
+                        // Eternal Spring: swaying Pink Cherry Blossom grove!
                         ctx.fillStyle = 'rgba(0,0,0,0.2)';
                         ctx.fillRect(cx - 6, cy + 2, 12, 3);
                         ctx.fillStyle = '#5c3d28';
                         ctx.fillRect(cx - 1, cy - 2, 2, 5);
                         ctx.fillStyle = '#4a2030';
-                        ctx.fillRect(cx - 7, cy - 11, 14, 9);
-                        ctx.fillRect(cx - 5, cy - 14, 10, 12);
+                        ctx.fillRect(cx - 7 + sway, cy - 11, 14, 9);
+                        ctx.fillRect(cx - 5 + sway, cy - 14, 10, 12);
                         ctx.fillStyle = h > 0.63 ? '#ff8fab' : '#ffb3c6';
-                        ctx.fillRect(cx - 6, cy - 10, 12, 7);
-                        ctx.fillRect(cx - 4, cy - 13, 8, 10);
+                        ctx.fillRect(cx - 6 + sway, cy - 10, 12, 7);
+                        ctx.fillRect(cx - 4 + sway, cy - 13, 8, 10);
                         ctx.fillStyle = '#fff0f5';
-                        ctx.fillRect(cx - 5, cy - 11, 5, 4);
+                        ctx.fillRect(cx - 5 + sway, cy - 11, 5, 4);
                     } else if (sn === 'autumn' && h < 0.85) {
-                        // Eternal Autumn: fiery Crimson, Burnt Orange & Golden Amber maples!
+                        // Eternal Autumn: swaying Crimson, Burnt Orange & Golden Amber maples!
                         ctx.fillStyle = 'rgba(0,0,0,0.22)';
                         ctx.fillRect(cx - 7, cy + 2, 14, 3);
                         ctx.fillStyle = '#4a2f1d';
                         ctx.fillRect(cx - 2, cy - 2, 4, 5);
                         ctx.fillStyle = '#3b150c';
-                        ctx.fillRect(cx - 7, cy - 11, 14, 9);
-                        ctx.fillRect(cx - 5, cy - 14, 10, 12);
+                        ctx.fillRect(cx - 7 + sway, cy - 11, 14, 9);
+                        ctx.fillRect(cx - 5 + sway, cy - 14, 10, 12);
                         ctx.fillStyle = h > 0.72 ? '#d62828' : h > 0.61 ? '#f77f00' : '#fcbf49';
-                        ctx.fillRect(cx - 6, cy - 10, 12, 7);
-                        ctx.fillRect(cx - 4, cy - 13, 8, 10);
+                        ctx.fillRect(cx - 6 + sway, cy - 10, 12, 7);
+                        ctx.fillRect(cx - 4 + sway, cy - 13, 8, 10);
                         ctx.fillStyle = h > 0.72 ? '#ff758f' : '#ffe082';
-                        ctx.fillRect(cx - 5, cy - 11, 5, 4);
+                        ctx.fillRect(cx - 5 + sway, cy - 11, 5, 4);
                     } else if (sn === 'winter') {
                         // Eternal Winter: Frost-kissed Snow-capped Alpine Pines!
                         ctx.fillStyle = 'rgba(0,0,0,0.22)';
@@ -698,13 +701,13 @@ export class Renderer {
                         ctx.fillStyle = '#8a5a32';
                         ctx.fillRect(cx - 1, cy - 8, 2, 10);
                         ctx.fillRect(cx, cy - 11, 2, 4);
-                        // Palm fronds
+                        // Palm fronds swaying gently in sea breeze
                         ctx.fillStyle = '#1e5c35';
-                        ctx.fillRect(cx - 6, cy - 13, 14, 3);
+                        ctx.fillRect(cx - 6 + sway, cy - 13, 14, 3);
                         ctx.fillStyle = '#409e58';
-                        ctx.fillRect(cx - 5, cy - 14, 12, 2);
-                        ctx.fillRect(cx - 7, cy - 11, 3, 2);
-                        ctx.fillRect(cx + 6, cy - 11, 3, 2);
+                        ctx.fillRect(cx - 5 + sway, cy - 14, 12, 2);
+                        ctx.fillRect(cx - 7 + sway, cy - 11, 3, 2);
+                        ctx.fillRect(cx + 6 + sway, cy - 11, 3, 2);
                     }
                 } else if (tile.type === TileType.MOUNTAIN) {
                     // Dramatic sculpted peak spires breaking up flat mountain plateaus!
@@ -992,6 +995,10 @@ export class Renderer {
                         ctx.fillRect(px + 4, py + 8, 2, 2);
                         ctx.fillStyle = '#3a2a1e';
                         ctx.fillRect(px + 8, py + 9, 2, 4);
+                        // Gentle rising pixel chimney smoke puff
+                        const puff = (elapsedTime * 7 + b.x * 3 + b.y) % 10;
+                        ctx.fillStyle = `rgba(235, 240, 245, ${(0.55 - puff * 0.05).toFixed(2)})`;
+                        ctx.fillRect(px + 10 + Math.sin(elapsedTime * 2 + b.x) * 1.5, py - Math.floor(puff), 2, 2);
                         break;
 
                     case BuildingType.FARM:
@@ -1046,7 +1053,7 @@ export class Renderer {
         }
     }
 
-    _drawEntities(ctx, ai) {
+    _drawEntities(ctx, ai, elapsedTime = 0) {
         const ts = this.world.tileSize;
         const bounds = this.camera.getVisibleBounds();
         const visible = [];
@@ -1070,6 +1077,7 @@ export class Renderer {
             const bob = Math.round(Math.sin(e.bobPhase) * 1.1);
             const step = Math.sin(e.bobPhase) > 0 ? 1 : 0;
             const fighting = e.state === EntityState.DEFEND;
+            const lunge = fighting && Math.sin(elapsedTime * 14 + e.id) > 0.35 ? 2 : 0;
             const isSoldier = e.role === 'soldier' || e.role === 'leader';
             const vTier = e.villageId !== null ? (ai.getVillage(e.villageId)?.techLevel ?? 1) : 1;
             const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
@@ -1110,7 +1118,13 @@ export class Renderer {
                     ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
                     if (isSoldier || fighting) {
                         ctx.fillStyle = bladeColor;
-                        ctx.fillRect(wx + 3, wy - 6 + bob, 1, 5);
+                        ctx.fillRect(wx + 3 + lunge, wy - 6 + bob, 1, 5);
+                        if (fighting && lunge > 0) {
+                            // Crisp pixel sword slash flash arc!
+                            ctx.fillStyle = 'rgba(255, 248, 210, 0.85)';
+                            ctx.fillRect(wx + 4, wy - 7 + bob, 3, 2);
+                            ctx.fillRect(wx + 5, wy - 5 + bob, 2, 2);
+                        }
                         ctx.fillStyle = '#8d5524';
                         ctx.fillRect(wx - 4, wy - 2 + bob, 2, 4); // Shield
                     }
