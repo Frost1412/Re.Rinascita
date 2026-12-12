@@ -206,6 +206,7 @@ export class AISystem {
             skeleton: 0,
             dragon: 0,
             golem: 0,
+            crabzilla: 0,
         };
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
@@ -578,6 +579,10 @@ export class AISystem {
     }
 
     _isHostilePair(a, b) {
+        // Crabzilla attacks everyone except itself
+        if (a.race === RaceId.CRABZILLA) return b.race !== RaceId.CRABZILLA;
+        if (b.race === RaceId.CRABZILLA) return a.race !== RaceId.CRABZILLA;
+
         // Dragons attack everyone except other dragons
         if (a.race === RaceId.DRAGON) return b.race !== RaceId.DRAGON;
         if (b.race === RaceId.DRAGON) return a.race !== RaceId.DRAGON;

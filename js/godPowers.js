@@ -14,6 +14,8 @@ const TRIGGER_COOLDOWN_MS = Object.freeze({
     meteor: 260,
     earthquake: 320,
     tnt: 220,
+    crabzilla: 600,
+    ufo: 600,
 });
 
 export class GodPowers {
@@ -43,7 +45,9 @@ export class GodPowers {
             toolId === 'lightning' ||
             toolId === 'meteor' ||
             toolId === 'earthquake' ||
-            toolId === 'tnt'
+            toolId === 'tnt' ||
+            toolId === 'crabzilla' ||
+            toolId === 'ufo'
         );
     }
 
@@ -96,6 +100,10 @@ export class GodPowers {
                 return this._earthquake(tx, ty, Math.max(2, r + 1), wx, wy);
             case 'tnt':
                 return this._tnt(tx, ty, Math.max(2, r), wx, wy);
+            case 'crabzilla':
+                return this._crabzilla(tx, ty, wx, wy);
+            case 'ufo':
+                return this._ufo(tx, ty, wx, wy);
             default:
                 return false;
         }
@@ -379,6 +387,39 @@ export class GodPowers {
 
         this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, r + 1.5, 95, 2.8, false);
         this.ai.damageBuildingsInRadius(cx + 0.5, cy + 0.5, r + 1.2, 260);
+        return true;
+    }
+
+    _crabzilla(cx, cy, wx, wy) {
+        const prevMax = this.ai.maxEntities;
+        this.ai.maxEntities = Math.max(prevMax, this.ai.entities.length + 1);
+        this.ai.spawnEntity(RaceId.CRABZILLA, cx + 0.5, cy + 0.5);
+        this.ai.maxEntities = prevMax;
+
+        this.vfx.spawnExplosion(wx, wy, 1.5);
+        this.vfx.addShake(15);
+        this.audio?.playExplosion(1.6);
+        this.world.logEvent('crabzilla', 'event.crabzilla', `(${cx},${cy})`);
+        return true;
+    }
+
+    _ufo(cx, cy, wx, wy) {
+        this.vfx.spawnUfo(wx, wy, (ux, uy) => {
+            const tx = Math.floor(ux / this.world.tileSize);
+            const ty = Math.floor(uy / this.world.tileSize);
+            this.audio?.playLightning();
+            this.vfx.spawnExplosion(ux, uy + 24, 0.75);
+            const tile = this.world.getTile(tx, ty);
+            if (tile && !tile.isWater()) {
+                tile.type = TileType.ASH;
+                tile.vegetation = 0;
+                this.world.markDirty(tile);
+            }
+            this.ai.damageEntitiesInRadius(tx + 0.5, ty + 0.5, 2.6, 55, 2.2, false);
+            this.ai.damageBuildingsInRadius(tx + 0.5, ty + 0.5, 2.2, 110);
+        });
+        this.audio?.playHeal();
+        this.world.logEvent('ufo', 'event.ufo', `(${cx},${cy})`);
         return true;
     }
 }

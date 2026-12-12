@@ -31,6 +31,7 @@ export class ParticleSystem {
         this.bolts = []; // Active lightning bolt visuals
         this.shockwaves = []; // Expanding rings
         this.meteors = []; // Falling meteor projectiles with onImpact callback
+        this.ufos = []; // Roaming flying UFO saucers with tractor beams
 
         // Screenshake state
         this.shakeIntensity = 0;
@@ -199,7 +200,23 @@ export class ParticleSystem {
         });
     }
 
-    /** Updates pooled particles, bolts, shockwaves, meteors, and screenshake. */
+    /** Launches a hovering metallic UFO saucer that fires cyan plasma beams across the map. */
+    spawnUfo(startWx, startWy, onBeam) {
+        const angle = Math.random() * Math.PI * 2;
+        this.ufos.push({
+            x: startWx,
+            y: startWy,
+            vx: Math.cos(angle) * 52,
+            vy: Math.sin(angle) * 52,
+            life: 11.0,
+            maxLife: 11.0,
+            beamTimer: 0.9,
+            beamActive: 0,
+            onBeam,
+        });
+    }
+
+    /** Updates pooled particles, bolts, shockwaves, meteors, UFOs, and screenshake. */
     update(dt) {
         // Screenshake decay
         if (this.shakeIntensity > 0.1) {
@@ -287,6 +304,28 @@ export class ParticleSystem {
                 m.y += (dy / dist) * step;
             }
         }
+
+        // Update hovering UFO saucers
+        for (let i = this.ufos.length - 1; i >= 0; i--) {
+            const u = this.ufos[i];
+            u.life -= dt;
+            if (u.life <= 0) {
+                this.ufos[i] = this.ufos[this.ufos.length - 1];
+                this.ufos.pop();
+                continue;
+            }
+            u.x += u.vx * dt;
+            u.y += u.vy * dt + Math.sin(u.life * 4) * 14 * dt;
+            u.beamActive = Math.max(0, u.beamActive - dt);
+            u.beamTimer -= dt;
+            if (u.beamTimer <= 0) {
+                u.beamTimer = 1.65;
+                u.beamActive = 0.45;
+                this.emit(u.x, u.y + 18, 0, 120, 4, '#72efdd', 0.25, 0, true);
+                this.addShake(4);
+                u.onBeam?.(u.x, u.y);
+            }
+        }
     }
 
     /** Renders all active VFX with minimal canvas state changes. */
@@ -351,5 +390,35 @@ export class ParticleSystem {
             ctx.stroke();
         }
         ctx.globalAlpha = 1;
+
+        // Hovering metallic UFO saucers with cyan plasma beam
+        for (let i = 0; i < this.ufos.length; i++) {
+            const u = this.ufos[i];
+            // Ground shadow
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+            ctx.fillRect(u.x - 14, u.y + 26, 28, 8);
+            // Active tractor / plasma beam
+            if (u.beamActive > 0) {
+                ctx.fillStyle = 'rgba(114, 239, 221, 0.42)';
+                ctx.fillRect(u.x - 8, u.y + 4, 16, 28);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+                ctx.fillRect(u.x - 3, u.y + 4, 6, 28);
+            }
+            // Saucer body
+            ctx.fillStyle = '#2b2d42';
+            ctx.fillRect(u.x - 16, u.y - 3, 32, 8);
+            ctx.fillStyle = '#adb5bd';
+            ctx.fillRect(u.x - 14, u.y - 2, 28, 5);
+            ctx.fillStyle = '#72efdd'; // glowing cockpit dome
+            ctx.fillRect(u.x - 7, u.y - 8, 14, 6);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(u.x - 4, u.y - 7, 5, 2);
+            // Running lights
+            const blink = Math.floor(u.life * 8) % 2 === 0 ? '#ffd166' : '#ff595e';
+            ctx.fillStyle = blink;
+            ctx.fillRect(u.x - 10, u.y + 1, 3, 2);
+            ctx.fillRect(u.x - 1, u.y + 1, 3, 2);
+            ctx.fillRect(u.x + 8, u.y + 1, 3, 2);
+        }
     }
 }

@@ -113,6 +113,8 @@ export const TOOLS = Object.freeze([
     { id: 'tnt', label: 'TNT', icon: '💣', swatch: '#e63946', category: 'destroy' },
     { id: 'acid', label: 'Acid Rain', icon: '☣️', swatch: '#80ed99', category: 'destroy' },
     { id: 'plague', label: 'Plague', icon: '🦠', swatch: '#9b5de5', category: 'destroy' },
+    { id: 'crabzilla', label: 'Crabzilla', icon: '🦀', swatch: '#d00000', category: 'destroy' },
+    { id: 'ufo', label: 'UFO', icon: '🛸', swatch: '#72efdd', category: 'destroy' },
     { id: 'heal', label: 'Heal', icon: '✨', swatch: '#90e0ef', category: 'divine' },
     { id: 'eraser', label: 'Eraser', icon: '🧹', swatch: '#adb5bd', category: 'utility' },
     { id: 'spawn:human', label: 'Human', icon: '🧑', swatch: '#3a86ff', category: 'entity' },

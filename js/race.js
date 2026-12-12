@@ -28,6 +28,7 @@ export const RaceId = Object.freeze({
     SKELETON: 'skeleton',
     DRAGON: 'dragon',
     GOLEM: 'golem',
+    CRABZILLA: 'crabzilla',
 });
 
 export const TRAIT_DEFS = Object.freeze({
@@ -303,5 +304,22 @@ export const RACES = Object.freeze({
         favoredBiomes: [TileType.MOUNTAIN, TileType.FOREST],
         bodyColor: '#6c757d',
         accentColor: '#72efdd',
+    },
+    [RaceId.CRABZILLA]: {
+        id: RaceId.CRABZILLA,
+        label: 'Crabzilla',
+        isCivilized: false,
+        isHostile: true,
+        prey: null,
+        maxHp: 950,
+        damage: 48,
+        speed: 1.1,
+        maxAge: 360,
+        gatherSpeed: 0,
+        aggression: 1.0,
+        fireImmune: true,
+        favoredBiomes: [TileType.SAND, TileType.SHALLOW_WATER],
+        bodyColor: '#d00000',
+        accentColor: '#ffd166',
     },
 });

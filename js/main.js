@@ -66,10 +66,26 @@ function init() {
     // Live Right-Side Event Feed Popup queue
     let lastEventCount = 0;
     let lastEventTopKey = '';
-    const pushEventPopup = (icon, year, text, variant = '') => {
+    const eventIconFor = (textKey) => {
+        if (textKey === 'event.war') return getIcon('event_war');
+        if (textKey === 'event.peace') return getIcon('event_peace');
+        if (textKey === 'event.village') return getIcon('village');
+        if (textKey === 'event.crabzilla') return getIcon('crabzilla');
+        if (textKey === 'event.ufo') return getIcon('ufo');
+        return getIcon('tab_blessings');
+    };
+
+    const pushEventPopup = (iconHtml, year, title, detail, variant = '') => {
         const card = document.createElement('div');
         card.className = `event-toast${variant ? ` is-${variant}` : ''}`;
-        card.innerHTML = `<span>${icon}</span><span class="event-toast-year">Y${year}</span><span>${text}</span>`;
+        card.innerHTML = `
+            <span class="event-toast-icon">${iconHtml}</span>
+            <span class="event-toast-copy">
+                <span class="event-toast-head"><span class="event-toast-year">Y${year}</span> ${title}</span>
+                ${detail ? `<span class="event-toast-detail">${detail}</span>` : ''}
+            </span>
+            <span class="event-toast-bar"></span>
+        `;
         eventFeed.prepend(card);
         while (eventFeed.children.length > 5) {
             eventFeed.lastElementChild.remove();
@@ -275,8 +291,15 @@ function init() {
                     lastEventTopKey = topKey;
                     if (lastEventCount > 0 || stats.tick > 10) {
                         const detail = top.textKey === 'event.age' ? t(`age.${top.payload}`) : top.payload;
-                        const variant = top.textKey === 'event.war' ? 'war' : top.textKey === 'event.peace' ? 'peace' : '';
-                        pushEventPopup(top.icon, top.year, `${t(top.textKey)}${detail ? `: ${detail}` : ''}`, variant);
+                        const variant =
+                            top.textKey === 'event.war' || top.textKey === 'event.crabzilla'
+                                ? 'war'
+                                : top.textKey === 'event.peace'
+                                ? 'peace'
+                                : top.textKey === 'event.ufo'
+                                ? 'ufo'
+                                : '';
+                        pushEventPopup(eventIconFor(top.textKey), top.year, t(top.textKey), detail, variant);
                     }
                 }
                 lastEventCount = stats.events.length;

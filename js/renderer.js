@@ -1120,15 +1120,51 @@ export class Renderer {
 
                 case RaceId.GOLEM:
                     ctx.fillStyle = '#1d2226';
-                    ctx.fillRect(wx - 5, wy - 9 + bob, 10, 12);
+                    ctx.fillRect(wx - 7, wy - 12 + bob, 14, 15);
                     ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(wx - 4, wy - 8 + bob, 8, 10);
+                    ctx.fillRect(wx - 6, wy - 11 + bob, 12, 13);
                     ctx.fillStyle = '#52b788'; // moss shoulder
-                    ctx.fillRect(wx - 5, wy - 8 + bob, 3, 4);
+                    ctx.fillRect(wx - 7, wy - 11 + bob, 4, 5);
                     ctx.fillStyle = '#72efdd'; // glowing cyan core & eyes
-                    ctx.fillRect(wx - 2, wy - 6 + bob, 4, 2);
-                    ctx.fillRect(wx - 2, wy - 2 + bob, 4, 3);
+                    ctx.fillRect(wx - 3, wy - 9 + bob, 6, 2);
+                    ctx.fillRect(wx - 3, wy - 4 + bob, 6, 4);
                     break;
+
+                case RaceId.CRABZILLA: {
+                    // COLOSSAL KAIJU CRAB BOSS with armored pincers & laser eyes!
+                    const clawBob = Math.round(Math.sin(e.bobPhase * 1.2) * 2);
+                    ctx.fillStyle = 'rgba(0,0,0,0.42)';
+                    ctx.fillRect(wx - 16, wy + 6, 32, 6);
+                    // Giant raised mechanical/chitinous pincers
+                    ctx.fillStyle = '#4a0408';
+                    ctx.fillRect(wx - 19, wy - 16 + clawBob, 10, 12);
+                    ctx.fillRect(wx + 9, wy - 16 - clawBob, 10, 12);
+                    ctx.fillStyle = '#d00000';
+                    ctx.fillRect(wx - 18, wy - 15 + clawBob, 8, 10);
+                    ctx.fillRect(wx + 10, wy - 15 - clawBob, 8, 10);
+                    ctx.fillStyle = '#ff595e';
+                    ctx.fillRect(wx - 17, wy - 14 + clawBob, 5, 4);
+                    ctx.fillRect(wx + 11, wy - 14 - clawBob, 5, 4);
+                    // Huge armored shell
+                    ctx.fillStyle = '#2d0608';
+                    ctx.fillRect(wx - 12, wy - 12 + bob, 24, 18);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(wx - 11, wy - 11 + bob, 22, 16);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(wx - 9, wy - 9 + bob, 18, 11);
+                    // Glowing yellow laser eyes
+                    ctx.fillStyle = '#ffe066';
+                    ctx.fillRect(wx - 6, wy - 6 + bob, 4, 3);
+                    ctx.fillRect(wx + 2, wy - 6 + bob, 4, 3);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(wx - 5, wy - 5 + bob, 2, 1);
+                    ctx.fillRect(wx + 3, wy - 5 + bob, 2, 1);
+                    // Thick legs
+                    ctx.fillStyle = '#6a040f';
+                    ctx.fillRect(wx - 13, wy + 2 + step, 4, 5);
+                    ctx.fillRect(wx + 9, wy + 3 - step, 4, 5);
+                    break;
+                }
             }
 
             if (e.role === 'leader') {

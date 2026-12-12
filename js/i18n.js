@@ -102,6 +102,8 @@ export const DICTIONARY = Object.freeze({
         'tool.tnt': 'TNT',
         'tool.acid': 'Acid Rain',
         'tool.plague': 'Plague',
+        'tool.crabzilla': 'Crabzilla',
+        'tool.ufo': 'UFO',
         'tool.heal': 'Heal',
         'tool.eraser': 'Eraser',
         'tool.spawn:human': 'Human',
@@ -145,6 +147,7 @@ export const DICTIONARY = Object.freeze({
         'race.skeleton': 'Skeleton',
         'race.dragon': 'Dragon',
         'race.golem': 'Golem',
+        'race.crabzilla': 'Crabzilla',
 
         // Buildings
         'building.town_hall': 'Town Hall',
@@ -234,6 +237,8 @@ export const DICTIONARY = Object.freeze({
         'event.war': 'War declared',
         'event.peace': 'Peace treaty',
         'event.age': 'New era',
+        'event.crabzilla': 'Crabzilla Unleashed!',
+        'event.ufo': 'UFO Invasion!',
         'tip.laws': 'World Laws & Map Settings',
         'tip.history': 'World History Chronicle',
     },
@@ -322,6 +327,8 @@ export const DICTIONARY = Object.freeze({
         'tool.tnt': 'TNT',
         'tool.acid': 'Mưa axit',
         'tool.plague': 'Dịch bệnh',
+        'tool.crabzilla': 'Cua Khổng Lồ',
+        'tool.ufo': 'UFO',
         'tool.heal': 'Chữa lành',
         'tool.eraser': 'Tẩy xóa',
         'tool.spawn:human': 'Con người',
@@ -365,6 +372,7 @@ export const DICTIONARY = Object.freeze({
         'race.skeleton': 'Bộ xương',
         'race.dragon': 'Rồng',
         'race.golem': 'Người đá',
+        'race.crabzilla': 'Crabzilla',
 
         // Buildings
         'building.town_hall': 'Tòa Thị Chính',
@@ -454,6 +462,8 @@ export const DICTIONARY = Object.freeze({
         'event.war': 'Tuyên chiến',
         'event.peace': 'Hòa ước',
         'event.age': 'Kỷ nguyên mới',
+        'event.crabzilla': 'Cua Khổng Lồ xuất hiện!',
+        'event.ufo': 'UFO xâm lược!',
         'tip.laws': 'Luật Thế Giới & Bản Đồ',
         'tip.history': 'Biên Niên Sử Thế Giới',
     },
@@ -542,6 +552,8 @@ export const DICTIONARY = Object.freeze({
         'tool.tnt': 'TNT',
         'tool.acid': 'Pioggia acida',
         'tool.plague': 'Peste',
+        'tool.crabzilla': 'Granchio Gigante',
+        'tool.ufo': 'UFO',
         'tool.heal': 'Guarigione',
         'tool.eraser': 'Gomma',
         'tool.spawn:human': 'Umano',
@@ -585,6 +597,7 @@ export const DICTIONARY = Object.freeze({
         'race.skeleton': 'Scheletro',
         'race.dragon': 'Drago',
         'race.golem': 'Golem',
+        'race.crabzilla': 'Crabzilla',
 
         // Buildings
         'building.town_hall': 'Municipio',
@@ -674,6 +687,8 @@ export const DICTIONARY = Object.freeze({
         'event.war': 'Guerra dichiarata',
         'event.peace': 'Trattato di pace',
         'event.age': 'Nuova era',
+        'event.crabzilla': 'Crabzilla scatenato!',
+        'event.ufo': 'Invasione UFO!',
         'tip.laws': 'Leggi del Mondo e Mappa',
         'tip.history': 'Cronaca del Mondo',
     },
