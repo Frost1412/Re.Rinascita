@@ -5,7 +5,7 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, TOOLS, WORLD_PRESETS } from './config.js';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
 import { Engine } from './engine.js';
 import { SaveManager } from './saveManager.js';
 import { I18n } from './i18n.js';
@@ -99,6 +99,9 @@ function init() {
     const loadingBar = document.getElementById('loadingBar');
     const loadingText = document.getElementById('loadingText');
     const btnEnterWorld = document.getElementById('btnEnterWorld');
+    const worldPreviewCanvas = document.getElementById('worldPreviewCanvas');
+    const btnRerollSeed = document.getElementById('btnRerollSeed');
+    const loadingPresetCards = document.querySelectorAll('.preset-card');
 
     let currentLoaderKey = 'loading.step1';
     let toastTimer = null;
@@ -306,6 +309,37 @@ function init() {
         btnMusic.title = muted ? t('tip.bgmOff') : t('tip.bgmOn');
     };
 
+    let previewPreset = 'continents';
+    let previewSeed = Math.floor(Math.random() * 999999) + 1;
+    const previewCtx = worldPreviewCanvas.getContext('2d', { alpha: false });
+    previewCtx.imageSmoothingEnabled = false;
+
+    const renderWorldPreview = () => {
+        // Generate exact target world & downsample crisply to 80x80 mini-map preview
+        engine.world.generate(previewPreset, previewSeed);
+        const pw = worldPreviewCanvas.width;
+        const ph = worldPreviewCanvas.height;
+        const sx = engine.world.width / pw;
+        const sy = engine.world.height / ph;
+
+        for (let py = 0; py < ph; py++) {
+            const wy = Math.min(engine.world.height - 1, Math.floor(py * sy));
+            for (let px = 0; px < pw; px++) {
+                const wx = Math.min(engine.world.width - 1, Math.floor(px * sx));
+                const tile = engine.world.tiles[wy][wx];
+                previewCtx.fillStyle = PALETTE[tile.type] || '#132a38';
+                previewCtx.fillRect(px, py, 1, 1);
+            }
+        }
+        btnRerollSeed.textContent = `🎲 #${previewSeed}`;
+        presetSelect.value = previewPreset;
+        loadingPresetCards.forEach((c) => {
+            c.classList.toggle('is-active', c.dataset.preset === previewPreset);
+        });
+    };
+
+    const presetIcons = { continents: '🌍', archipelago: '🏝', pangaea: '🗺', desert: '🏜' };
+
     const applyTranslations = () => {
         document.documentElement.lang = i18n.lang;
 
@@ -315,6 +349,11 @@ function init() {
 
         loadingText.textContent = t(currentLoaderKey);
         btnEnterWorld.textContent = t('loading.enter');
+        btnRerollSeed.title = t('loading.reroll');
+        loadingPresetCards.forEach((card) => {
+            const id = card.dataset.preset;
+            card.textContent = `${presetIcons[id] ?? '🌍'} ${t(`preset.${id}`)}`;
+        });
 
         lblYear.textContent = t('stat.year').slice(0, 1);
         lblBrush.textContent = t('label.brush');
@@ -537,6 +576,21 @@ function init() {
     });
 
     applyTranslations();
+    renderWorldPreview();
+
+    loadingPresetCards.forEach((card) => {
+        card.addEventListener('click', () => {
+            engine.audio.playClick();
+            previewPreset = card.dataset.preset;
+            renderWorldPreview();
+        });
+    });
+
+    btnRerollSeed.addEventListener('click', () => {
+        engine.audio.playClick();
+        previewSeed = Math.floor(Math.random() * 999999) + 1;
+        renderWorldPreview();
+    });
 
     // Loading screen sequence with Enter World trigger to unlock Web Audio & Lo-Fi BGM
     const stages = [
@@ -552,7 +606,7 @@ function init() {
         loadingBar.style.width = `${s.pct}%`;
         loadingText.textContent = t(s.key);
         if (stageIdx < stages.length) {
-            setTimeout(stepLoader, 280);
+            setTimeout(stepLoader, 240);
         } else {
             btnEnterWorld.classList.remove('is-hidden');
         }
@@ -565,6 +619,9 @@ function init() {
             engine.audio.startBgm();
         }
         engine.audio.playClick();
+        // Seed starter races & wildlife onto the exact previewed world!
+        engine.ai.seedStarterWorld();
+        engine.camera.fitToWorld();
         loadingScreen.classList.add('is-done');
     };
     btnEnterWorld.addEventListener('click', enterWorld);

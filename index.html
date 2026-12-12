@@ -14,11 +14,27 @@
     <!-- Loading Screen Overlay -->
     <div id="loadingScreen" class="loading-screen" aria-label="Loading RE.Rinascita">
         <div class="loading-card">
-            <img src="./assets/logo.svg" alt="RE.Rinascita Logo" class="loading-logo" />
+            <div class="logo-frame">
+                <img src="./assets/logo.jpg" alt="RE.Rinascita Logo" class="loading-logo" />
+            </div>
+            <div class="loading-subtitle">PIXEL-ART GOD SIMULATOR</div>
             <div class="lang-switch" data-lang-group="loading" aria-label="Select Language">
                 <button type="button" class="lang-btn" data-lang="vi" title="Tiếng Việt">VI</button>
                 <button type="button" class="lang-btn" data-lang="en" title="English">EN</button>
                 <button type="button" class="lang-btn" data-lang="it" title="Italiano">IT</button>
+            </div>
+            <!-- Live World Type Picker & Preview -->
+            <div class="world-picker" aria-label="World Type Selector">
+                <div class="preview-col">
+                    <canvas id="worldPreviewCanvas" width="80" height="80" class="preview-canvas" aria-label="World Preview"></canvas>
+                    <button type="button" id="btnRerollSeed" class="reroll-btn">🎲 #0</button>
+                </div>
+                <div class="preset-col" id="loadingPresetGrid">
+                    <button type="button" class="preset-card is-active" data-preset="continents">🌍 Continents</button>
+                    <button type="button" class="preset-card" data-preset="archipelago">🏝 Archipelago</button>
+                    <button type="button" class="preset-card" data-preset="pangaea">🗺 Pangaea</button>
+                    <button type="button" class="preset-card" data-preset="desert">🏜 Desert World</button>
+                </div>
             </div>
             <div class="loading-bar-wrap">
                 <div id="loadingBar" class="loading-bar"></div>

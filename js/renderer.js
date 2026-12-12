@@ -1,14 +1,8 @@
 /**
- * WorldBox-Grade Pixel-Art Renderer for RE.Rinascita.
- * Eliminates repetitive per-tile grid noise in favor of:
- * - Seamless contiguous biomes (ocean bathymetry, wet-sand beaches, smooth meadows,
- *   sculpted cliffside mountain plateaus, glacial snow ridges, glowing lava pools)
- * - Frustum-culled Y-sorted organic foliage pass (tall pines, broad oaks, berry bushes)
- *   for lush, natural woodlands with breathing room and soft cast shadows
- * - Distinct dark-outlined multi-pixel sprites for all 8 races/creatures
- *   (Human, Elf, Dwarf, Orc, Sheep, Wolf, Demon, Zombie) with Leader crowns & combat glints
- * - Crisp multi-part outlined buildings with waving flags & warm glowing night windows
- * - Drifting cloud shadows & subtle World Age + Day/Night atmospheric lighting
+ * Signature Storybook Pixel-Art Renderer for RE.Rinascita.
+ * Inspired by WorldBox's crisp sunlit pixel readability, elevated with our own
+ * warm illustrated palette, 2.5D cliff strata, organic groves, coastal palms,
+ * coral/starfish beaches, wildflowers, mushrooms, gliding birds & night fireflies.
  */
 
 import { PALETTE, TileType, ZONE_COLORS } from './config.js';
@@ -17,7 +11,7 @@ import { BUILDING_DEFS, BuildingType } from './building.js';
 import { RaceId } from './race.js';
 import { EntityState } from './entity.js';
 
-const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ffadad', '#a0c4ff'];
+const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ff99ac', '#a8dadc', '#f4a261'];
 
 export class Renderer {
     /**
@@ -37,14 +31,30 @@ export class Renderer {
 
         // Soft drifting cloud shadows
         this.clouds = [
-            { x: 160, y: 200, w: 220, h: 92, speed: 12 },
-            { x: 760, y: 460, w: 270, h: 112, speed: 9 },
-            { x: 1320, y: 270, w: 195, h: 82, speed: 14 },
-            { x: 480, y: 1180, w: 290, h: 122, speed: 8 },
-            { x: 1180, y: 1380, w: 235, h: 96, speed: 11 },
+            { x: 140, y: 180, w: 230, h: 96, speed: 12 },
+            { x: 740, y: 460, w: 280, h: 118, speed: 9 },
+            { x: 1320, y: 260, w: 200, h: 84, speed: 14 },
+            { x: 460, y: 1180, w: 300, h: 126, speed: 8 },
+            { x: 1160, y: 1380, w: 240, h: 98, speed: 11 },
         ];
 
-        // Offscreen buffer holding the smooth seamless terrain base
+        // Tiny ambient gliding seagulls / birds
+        this.birds = Array.from({ length: 14 }, (_, i) => ({
+            x: (i * 173) % world.pixelWidth,
+            y: (i * 251) % world.pixelHeight,
+            vx: 14 + (i % 5) * 4,
+            vy: ((i % 3) - 1) * 4,
+            phase: i * 1.1,
+        }));
+
+        // Ambient fireflies / pollen motes
+        this.motes = Array.from({ length: 42 }, (_, i) => ({
+            x: SeededRandom.hash2D(i, 3, 19) * world.pixelWidth,
+            y: SeededRandom.hash2D(i, 9, 41) * world.pixelHeight,
+            phase: i * 0.7,
+        }));
+
+        // Offscreen cached terrain buffer (re-baked incrementally on dirty tiles)
         this.bufferCanvas = document.createElement('canvas');
         this.bufferCanvas.width = world.pixelWidth;
         this.bufferCanvas.height = world.pixelHeight;
@@ -98,8 +108,11 @@ export class Renderer {
     }
 
     /**
-     * Draws a smooth, contiguous auto-tiled terrain base (zero repetitive box noise).
-     * Trees & protruding boulders are drawn in a separate Y-sorted overlapping pass!
+     * Richly shaded, sunlit storybook pixel-art terrain base with:
+     * - Smooth multi-band depth gradients
+     * - Layered coastal surf & wet-sand rims
+     * - Warm meadow sweeps, mossy clearings & wildflower patches
+     * - Stratified mountain cliffs with vertical rock faces & ore veins
      */
     _drawBaseTile(tile) {
         const ctx = this.bufferCtx;
@@ -109,146 +122,260 @@ export class Renderer {
         const h1 = SeededRandom.hash2D(tile.x, tile.y, 17);
         const h2 = SeededRandom.hash2D(tile.x, tile.y, 91);
         const h3 = SeededRandom.hash2D(tile.x, tile.y, 211);
+        const h4 = SeededRandom.hash2D(tile.x, tile.y, 389);
 
         const up = this.world.getTile(tile.x, tile.y - 1);
         const down = this.world.getTile(tile.x, tile.y + 1);
         const left = this.world.getTile(tile.x - 1, tile.y);
         const right = this.world.getTile(tile.x + 1, tile.y);
 
+        // Low-frequency smooth patch noise for sweeping natural variation
+        const patch = Math.sin(tile.x * 0.24 + tile.y * 0.19) * Math.cos(tile.y * 0.28 - tile.x * 0.11);
+
         switch (tile.type) {
             case TileType.DEEP_WATER: {
-                // Smooth abyssal depth bands blending seamlessly into background
-                ctx.fillStyle = tile.elevation < 0.17 ? '#132a38' : tile.elevation < 0.23 ? '#173446' : '#1b3f54';
+                // Rich indigo-teal abyssal bathymetry
+                ctx.fillStyle = tile.elevation < 0.15 ? '#0f2838' : tile.elevation < 0.22 ? '#143347' : '#1a4259';
                 ctx.fillRect(px, py, ts, ts);
-                // Sparse gentle swell lines
-                if (h1 > 0.86) {
-                    ctx.fillStyle = 'rgba(130, 195, 230, 0.16)';
+                // Subtle sunlit underwater caustics near shallow drop-off
+                if (tile.elevation > 0.23 && h1 > 0.6) {
+                    ctx.fillStyle = 'rgba(72, 165, 205, 0.22)';
                     ctx.fillRect(px + 2, py + Math.floor(h2 * 10), 8, 2);
+                } else if (h1 > 0.88) {
+                    ctx.fillStyle = 'rgba(130, 205, 235, 0.16)';
+                    ctx.fillRect(px + 2, py + 7, 7, 2);
                 }
                 break;
             }
 
             case TileType.SHALLOW_WATER: {
-                ctx.fillStyle = tile.elevation < 0.30 ? '#24668c' : '#2d7ea8';
+                // Vibrant turquoise reef water
+                ctx.fillStyle = tile.elevation < 0.295 ? '#206c94' : '#2a8ab5';
                 ctx.fillRect(px, py, ts, ts);
-                // Crisp coastal surf foam hugging land edges
-                ctx.fillStyle = '#b4e4f7';
-                if (up && up.isLand()) ctx.fillRect(px, py, ts, 2);
-                if (down && down.isLand()) ctx.fillRect(px, py + ts - 2, ts, 2);
-                if (left && left.isLand()) ctx.fillRect(px, py, 2, ts);
-                if (right && right.isLand()) ctx.fillRect(px + ts - 2, py, 2, ts);
+                // Subtle underwater kelp / coral shadow blotches
+                if (h2 > 0.82 && tile.elevation < 0.31) {
+                    ctx.fillStyle = 'rgba(20, 88, 102, 0.35)';
+                    ctx.fillRect(px + 3, py + 5, 5, 5);
+                    ctx.fillRect(px + 6, py + 3, 4, 4);
+                } else if (h3 > 0.88) {
+                    // Sparkling sunlit shallow glint
+                    ctx.fillStyle = 'rgba(165, 235, 255, 0.25)';
+                    ctx.fillRect(px + 4, py + 6, 5, 2);
+                }
+                // Crisp dual-layer coastal surf foam
+                const foamOuter = '#94dcf5';
+                const foamInner = '#e8f9ff';
+                if (up && up.isLand()) {
+                    ctx.fillStyle = foamOuter;
+                    ctx.fillRect(px, py, ts, 3);
+                    ctx.fillStyle = foamInner;
+                    ctx.fillRect(px, py, ts, 2);
+                }
+                if (down && down.isLand()) {
+                    ctx.fillStyle = foamOuter;
+                    ctx.fillRect(px, py + ts - 3, ts, 3);
+                    ctx.fillStyle = foamInner;
+                    ctx.fillRect(px, py + ts - 1, ts, 1);
+                }
+                if (left && left.isLand()) {
+                    ctx.fillStyle = foamOuter;
+                    ctx.fillRect(px, py, 3, ts);
+                    ctx.fillStyle = foamInner;
+                    ctx.fillRect(px, py, 2, ts);
+                }
+                if (right && right.isLand()) {
+                    ctx.fillStyle = foamOuter;
+                    ctx.fillRect(px + ts - 3, py, 3, ts);
+                    ctx.fillStyle = foamInner;
+                    ctx.fillRect(px + ts - 1, py, 1, ts);
+                }
                 break;
             }
 
             case TileType.SAND: {
-                // Clean sunlit golden sand without harsh pixel checker
-                ctx.fillStyle = h1 > 0.6 ? '#edd17c' : '#e6c467';
+                // Warm sunlit beach with gentle golden sweeps
+                ctx.fillStyle = patch > 0.25 ? '#f2d985' : h1 > 0.55 ? '#eccb6e' : '#e3be5c';
                 ctx.fillRect(px, py, ts, ts);
-                // Occasional tiny pebble or shell
-                if (h2 > 0.88) {
-                    ctx.fillStyle = '#c9a148';
-                    ctx.fillRect(px + Math.floor(h1 * 12), py + Math.floor(h3 * 12), 2, 2);
-                }
-                // Warm wet-sand rim where beach touches water
-                ctx.fillStyle = '#c99c47';
+                // Wet sand edge touching water
+                ctx.fillStyle = '#c49642';
                 if (up && up.isWater()) ctx.fillRect(px, py, ts, 2);
-                if (down && down.isWater()) ctx.fillRect(px, py + ts - 2, ts, 2);
+                if (down && down.isWater()) ctx.fillRect(px, py + ts - 3, ts, 3);
                 if (left && left.isWater()) ctx.fillRect(px, py, 2, ts);
                 if (right && right.isWater()) ctx.fillRect(px + ts - 2, py, 2, ts);
+                // Starfish, coral shell, or dune pebble accents
+                if (h4 > 0.96) {
+                    ctx.fillStyle = '#ff6b6b'; // tiny pink starfish
+                    ctx.fillRect(px + 6, py + 7, 3, 2);
+                    ctx.fillRect(px + 7, py + 6, 1, 4);
+                } else if (h3 > 0.91) {
+                    ctx.fillStyle = '#fff5db'; // pale seashell
+                    ctx.fillRect(px + 5, py + 9, 3, 2);
+                } else if (h2 > 0.85) {
+                    ctx.fillStyle = '#b98d3c';
+                    ctx.fillRect(px + Math.floor(h1 * 11), py + Math.floor(h2 * 11), 2, 2);
+                }
                 break;
             }
 
             case TileType.GRASS: {
-                // Smooth lush meadow tones
-                ctx.fillStyle = tile.moisture > 0.6 ? '#3f966a' : h1 > 0.55 ? '#52ad76' : '#49a16f';
+                // Sunlit lush emerald & lime meadow sweeps (rich storybook contrast!)
+                if (patch > 0.35) ctx.fillStyle = '#62bd71';
+                else if (patch > -0.1) ctx.fillStyle = '#50ac6a';
+                else if (patch > -0.45) ctx.fillStyle = '#449e63';
+                else ctx.fillStyle = '#3b8e5b';
                 ctx.fillRect(px, py, ts, ts);
-                // Sparse wildflower clusters (clean, breathing room)
-                if (h3 > 0.90) {
-                    ctx.fillStyle = WILDFLOWER_COLORS[Math.floor(h1 * WILDFLOWER_COLORS.length)];
-                    const fx = px + 4 + Math.floor(h2 * 8);
-                    const fy = py + 4 + Math.floor(h1 * 8);
-                    ctx.fillRect(fx, fy, 2, 2);
-                } else if (h2 > 0.86 && tile.vegetation > 0.35) {
-                    ctx.fillStyle = '#6fd199';
-                    ctx.fillRect(px + 6, py + 7, 1, 3);
-                    ctx.fillRect(px + 8, py + 6, 1, 4);
-                }
-                // Soft elevation edge lip overhanging sand or water
-                ctx.fillStyle = '#2d6e4e';
-                if (down && (down.type === TileType.SAND || down.isWater())) ctx.fillRect(px, py + ts - 2, ts, 2);
+
+                // Subtle sunlit highlight edge where grass faces water/sand on top/left
+                ctx.fillStyle = '#7ad482';
+                if (up && (up.type === TileType.SAND || up.isWater())) ctx.fillRect(px, py, ts, 2);
+                if (left && (left.type === TileType.SAND || left.isWater())) ctx.fillRect(px, py, 1, ts);
+
+                // Ground shadow lip overhanging sand/water below/right
+                ctx.fillStyle = '#286644';
+                if (down && (down.type === TileType.SAND || down.isWater())) ctx.fillRect(px, py + ts - 3, ts, 3);
                 if (right && (right.type === TileType.SAND || right.isWater())) ctx.fillRect(px + ts - 2, py, 2, ts);
+
+                // Rich meadow details: wildflower clusters, grass tufts, tiny pebbles
+                if (h4 > 0.89) {
+                    const fc = WILDFLOWER_COLORS[Math.floor(h1 * WILDFLOWER_COLORS.length)];
+                    const fx = px + 3 + Math.floor(h2 * 8);
+                    const fy = py + 3 + Math.floor(h3 * 8);
+                    ctx.fillStyle = '#2b6e42';
+                    ctx.fillRect(fx, fy + 2, 2, 1);
+                    ctx.fillStyle = fc;
+                    ctx.fillRect(fx, fy, 2, 2);
+                    if (h1 > 0.55) {
+                        ctx.fillRect(fx + 3, fy + 2, 2, 2);
+                    }
+                } else if (h3 > 0.80 && tile.vegetation > 0.3) {
+                    ctx.fillStyle = '#7cd98e';
+                    const gx = px + 4 + Math.floor(h1 * 7);
+                    const gy = py + 6 + Math.floor(h2 * 5);
+                    ctx.fillRect(gx, gy, 1, 4);
+                    ctx.fillRect(gx + 2, gy + 1, 1, 3);
+                    ctx.fillRect(gx + 4, gy - 1, 1, 4);
+                } else if (h2 > 0.94) {
+                    // Small sunlit meadow stone
+                    ctx.fillStyle = '#495057';
+                    ctx.fillRect(px + 5, py + 8, 5, 3);
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(px + 6, py + 7, 3, 2);
+                }
                 break;
             }
 
             case TileType.FOREST: {
-                // Lush continuous woodland moss floor (trees drawn in Y-sorted overlapping pass!)
-                ctx.fillStyle = h1 > 0.5 ? '#2d6e4e' : '#327856';
+                // Lush mossy jade floor with dappled shade
+                ctx.fillStyle = patch > 0.15 ? '#2f7a52' : '#266846';
                 ctx.fillRect(px, py, ts, ts);
-                if (h2 > 0.72) {
-                    ctx.fillStyle = '#245c41';
-                    ctx.fillRect(px + Math.floor(h1 * 8), py + Math.floor(h3 * 8), 6, 5);
+                if (h1 > 0.65) {
+                    ctx.fillStyle = '#3d8f61';
+                    ctx.fillRect(px + 2, py + 3, 8, 6);
                 }
-                // Soft lip facing lower sand/water
-                ctx.fillStyle = '#1e4d37';
-                if (down && (down.type === TileType.SAND || down.isWater())) ctx.fillRect(px, py + ts - 2, ts, 2);
+                // Tiny forest floor ferns & red-capped toadstools
+                if (h4 > 0.92) {
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 6, py + 10, 2, 2);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 5, py + 8, 4, 2);
+                } else if (h3 > 0.86) {
+                    ctx.fillStyle = '#52b788';
+                    ctx.fillRect(px + 4, py + 9, 4, 2);
+                    ctx.fillRect(px + 5, py + 7, 2, 2);
+                }
+                ctx.fillStyle = '#1b4a33';
+                if (down && (down.type === TileType.SAND || down.isWater())) ctx.fillRect(px, py + ts - 3, ts, 3);
                 break;
             }
 
             case TileType.MOUNTAIN: {
-                // Contiguous sculpted rocky plateau (no ugly grey Tetris grid!)
-                ctx.fillStyle = tile.elevation > 0.75 ? '#7c858e' : '#6b747d';
+                // Slate-blue rocky mountain plateau with crisp vertical strata cliffs
+                ctx.fillStyle = tile.elevation > 0.76 ? '#86909c' : tile.elevation > 0.72 ? '#737d88' : '#636c77';
                 ctx.fillRect(px, py, ts, ts);
-                // Sunlit NW ridge edge ONLY when bordering lower terrain
-                ctx.fillStyle = '#9aa3ac';
+
+                // Sunlit NW plateau rim
+                ctx.fillStyle = '#b4bdc7';
                 if (up && up.elevation < 0.68) ctx.fillRect(px, py, ts, 3);
                 if (left && left.elevation < 0.68) ctx.fillRect(px, py, 2, ts);
-                // Dramatic dark cliff face ONLY on southern/eastern drop-offs
-                ctx.fillStyle = '#40474e';
-                if (down && down.elevation < 0.68) ctx.fillRect(px, py + ts - 5, ts, 5);
-                if (right && right.elevation < 0.68) ctx.fillRect(px + ts - 3, py, 3, ts);
-                // Subtle rock crack or gold ore glint
-                if (h3 > 0.90) {
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 6, py + 7, 2, 2);
-                } else if (h1 > 0.85) {
-                    ctx.fillStyle = '#535a61';
-                    ctx.fillRect(px + 4, py + 8, 6, 2);
+
+                // Dramatic stratified cliff face on southern/eastern drop-offs
+                if (down && down.elevation < 0.68) {
+                    ctx.fillStyle = '#474f58';
+                    ctx.fillRect(px, py + ts - 6, ts, 6);
+                    ctx.fillStyle = '#31373d';
+                    ctx.fillRect(px, py + ts - 2, ts, 2);
+                    // Vertical cliff highlight grooves
+                    ctx.fillStyle = '#5c6570';
+                    ctx.fillRect(px + 3, py + ts - 6, 2, 4);
+                    ctx.fillRect(px + 10, py + ts - 6, 2, 4);
+                }
+                if (right && right.elevation < 0.68) {
+                    ctx.fillStyle = '#3c434a';
+                    ctx.fillRect(px + ts - 3, py, 3, ts);
+                }
+
+                // Natural ridge lines, gold/iron/crystal ore veins & boulders
+                if (h4 > 0.93) {
+                    ctx.fillStyle = '#ffd166'; // Gold vein glint
+                    ctx.fillRect(px + 5, py + 6, 3, 2);
+                    ctx.fillRect(px + 7, py + 8, 2, 2);
+                } else if (h3 > 0.94) {
+                    ctx.fillStyle = '#72efdd'; // Crystal vein glint
+                    ctx.fillRect(px + 6, py + 5, 2, 4);
+                    ctx.fillRect(px + 8, py + 7, 2, 2);
+                } else if (h1 > 0.78) {
+                    ctx.fillStyle = '#505861';
+                    ctx.fillRect(px + 3, py + 6, 7, 2);
+                    ctx.fillStyle = '#9aa3ad';
+                    ctx.fillRect(px + 3, py + 5, 6, 1);
                 }
                 break;
             }
 
             case TileType.SNOW: {
-                ctx.fillStyle = h1 > 0.5 ? '#edf3f8' : '#e2ecf3';
+                // Crisp glacial snow & ice with soft blue drift shadows
+                ctx.fillStyle = patch > 0.2 ? '#f4f8fc' : '#e6eff7';
                 ctx.fillRect(px, py, ts, ts);
-                ctx.fillStyle = '#b9cfe0';
+                ctx.fillStyle = '#b4cfe3';
                 if (down && down.elevation < 0.81) ctx.fillRect(px, py + ts - 4, ts, 4);
                 if (right && right.elevation < 0.81) ctx.fillRect(px + ts - 2, py, 2, ts);
-                if (h3 > 0.85) {
+                if (h3 > 0.86) {
                     ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(px + 4, py + 4, 5, 3);
+                    ctx.fillRect(px + 3, py + 3, 6, 3);
+                } else if (h2 > 0.91) {
+                    ctx.fillStyle = '#90c2e7'; // icy glint
+                    ctx.fillRect(px + 8, py + 8, 3, 2);
                 }
                 break;
             }
 
             case TileType.LAVA: {
-                ctx.fillStyle = '#7a1f09';
+                ctx.fillStyle = '#541205';
                 ctx.fillRect(px, py, ts, ts);
-                ctx.fillStyle = '#d9480f';
+                ctx.fillStyle = '#c93806';
                 ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
                 ctx.fillStyle = '#ff7b00';
-                if (h1 > 0.35) ctx.fillRect(px + 3, py + 3, 10, 9);
+                ctx.fillRect(px + 2, py + 2, ts - 4, ts - 4);
+                if (h1 > 0.45) {
+                    ctx.fillStyle = '#ffe066';
+                    ctx.fillRect(px + 4, py + 5, 6, 4);
+                }
                 break;
             }
 
             case TileType.ASH: {
-                ctx.fillStyle = h1 > 0.5 ? '#484344' : '#403b3c';
+                ctx.fillStyle = patch > 0.2 ? '#4d4647' : '#3d3738';
                 ctx.fillRect(px, py, ts, ts);
-                if (h2 > 0.84) {
-                    ctx.fillStyle = '#e85d04';
+                // Charred rock crack
+                if (h2 > 0.78) {
+                    ctx.fillStyle = '#241f20';
+                    ctx.fillRect(px + 3, py + 6, 7, 2);
+                    ctx.fillRect(px + 7, py + 8, 2, 4);
+                }
+                // Tiny smoldering ember
+                if (h4 > 0.88) {
+                    ctx.fillStyle = '#f45b20';
                     ctx.fillRect(px + Math.floor(h1 * 10) + 2, py + 6, 2, 2);
-                } else if (h3 > 0.8) {
-                    ctx.fillStyle = '#2c2829';
-                    ctx.fillRect(px + 4, py + 8, 6, 2);
                 }
                 break;
             }
@@ -272,8 +399,7 @@ export class Renderer {
 
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         ctx.imageSmoothingEnabled = false;
-        // Seamless deep abyssal ocean backdrop matching DEEP_WATER edges
-        ctx.fillStyle = '#132a38';
+        ctx.fillStyle = '#0f2838';
         ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
 
         ctx.save();
@@ -283,19 +409,14 @@ export class Renderer {
         ctx.scale(cam.zoom, cam.zoom);
         ctx.translate(-cam.x, -cam.y);
 
-        // 1. Smooth offscreen terrain base
+        // 1. Rich offscreen terrain base
         ctx.drawImage(this.bufferCanvas, 0, 0);
 
-        // Subtle world border frame
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-        ctx.lineWidth = Math.max(1 / cam.zoom, 1);
-        ctx.strokeRect(0, 0, this.world.pixelWidth, this.world.pixelHeight);
-
-        // 2. Animated water waves, lava glow & active fire
+        // 2. Animated water waves, lava glow & fire flames
         this._drawAnimatedOverlays(ctx, elapsedTime);
 
-        // 3. Organic clustered Forest trees & shrubs (NO grid noise!)
-        this._drawOrganicTrees(ctx);
+        // 3. Rich Y-sorted organic foliage & coastal palms, bushes, mountain spires
+        this._drawPropsAndFoliage(ctx);
 
         // 4. Village borders, outlined buildings & distinct race sprites
         if (ai) {
@@ -306,27 +427,31 @@ export class Renderer {
             this._drawEntities(ctx, ai);
         }
 
-        // 5. Drifting soft pixel cloud shadows
+        // 5. Drifting cloud shadows & tiny ambient gliding birds
         this._drawCloudShadows(ctx, elapsedTime);
+        this._drawBirds(ctx, elapsedTime);
 
-        // 6. VFX particles, lightning bolts, meteors & shockwaves
+        // 6. Glowing night fireflies / sunlit pollen motes
+        this._drawMotes(ctx, elapsedTime, nightFactor);
+
+        // 7. VFX particles, lightning bolts, meteors & shockwaves
         if (vfx) {
             vfx.render(ctx);
         }
 
-        // 7. Optional coordinate grid
+        // 8. Optional coordinate grid
         if (this.showGrid && cam.zoom >= 0.65) {
             this._drawGrid(ctx);
         }
 
-        // 8. Hover brush cursor preview
+        // 9. Hover brush cursor preview
         if (uiState.hoverTile && this.world.inBounds(uiState.hoverTile.x, uiState.hoverTile.y)) {
             this._drawBrushCursor(ctx, uiState.hoverTile.x, uiState.hoverTile.y, uiState.brushSize, uiState.activeTool, ts);
         }
 
         ctx.restore();
 
-        // 9. World Age + subtle Day/Night atmospheric tint
+        // 10. Subtle World Age + Day/Night atmospheric lighting
         const ageTint = this.world.currentAge?.tint;
         if (ageTint) {
             ctx.fillStyle = ageTint;
@@ -339,10 +464,14 @@ export class Renderer {
     }
 
     /**
-     * Draws natural, spacious woodland trees in Y-order ONLY on ~42% of forest tiles
-     * so forests look like rich hand-placed groves with clearings instead of noisy dots!
+     * Draws rich handcrafted pixel landmarks across ALL biomes:
+     * - Forest: Pine, Broad Oak, Golden Autumn Birch & Berry Bushes
+     * - Sand: Coastal leaning Palm Trees near water
+     * - Grass: Sparse lush flowering Bushes & sunlit boulders
+     * - Mountain: Sculpted rocky Peak Spires with snow dust
+     * - Ash: Charred dead tree stumps
      */
-    _drawOrganicTrees(ctx) {
+    _drawPropsAndFoliage(ctx) {
         const ts = this.world.tileSize;
         const bounds = this.camera.getVisibleBounds();
         const startX = Math.max(0, Math.floor(bounds.left / ts) - 1);
@@ -353,56 +482,129 @@ export class Renderer {
         for (let y = startY; y <= endY; y++) {
             for (let x = startX; x <= endX; x++) {
                 const tile = this.world.tiles[y][x];
-                if (tile.type !== TileType.FOREST || tile.isBurning) continue;
+                if (tile.isBurning) continue;
 
                 const h = SeededRandom.hash2D(x, y, 509);
-                if (h < 0.56) continue; // Keep lush mossy clearings between trees!
-
                 const h2 = SeededRandom.hash2D(x, y, 719);
-                const cx = x * ts + 8 + Math.round((h2 - 0.5) * 8);
-                const cy = y * ts + 10 + Math.round((h - 0.78) * 8);
+                const cx = x * ts + 8 + Math.round((h2 - 0.5) * 6);
+                const cy = y * ts + 10;
 
-                // Soft oval tree shadow
-                ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
-                ctx.fillRect(cx - 7, cy + 2, 14, 4);
-
-                if (h > 0.77) {
-                    // Tall Majestic Pine Tree
-                    ctx.fillStyle = '#5c3d28';
-                    ctx.fillRect(cx - 2, cy - 2, 4, 6);
-                    // Outline
-                    ctx.fillStyle = '#11291e';
-                    ctx.fillRect(cx - 7, cy - 6, 14, 6);
-                    ctx.fillRect(cx - 5, cy - 11, 10, 6);
-                    ctx.fillRect(cx - 3, cy - 16, 6, 6);
-                    // Canopy fill
-                    ctx.fillStyle = '#1d543b';
-                    ctx.fillRect(cx - 6, cy - 5, 12, 4);
-                    ctx.fillRect(cx - 4, cy - 10, 8, 5);
-                    ctx.fillRect(cx - 2, cy - 15, 4, 5);
-                    // Sunlit NW highlight
-                    ctx.fillStyle = '#3f966a';
-                    ctx.fillRect(cx - 5, cy - 5, 5, 2);
-                    ctx.fillRect(cx - 3, cy - 10, 4, 3);
-                    ctx.fillStyle = '#6fd199';
-                    ctx.fillRect(cx - 1, cy - 14, 2, 2);
-                } else {
-                    // Broad Round Oak Tree
-                    ctx.fillStyle = '#5c3d28';
-                    ctx.fillRect(cx - 2, cy - 1, 4, 5);
-                    // Outline
-                    ctx.fillStyle = '#11291e';
-                    ctx.fillRect(cx - 8, cy - 11, 16, 10);
-                    ctx.fillRect(cx - 6, cy - 14, 12, 14);
-                    // Rich crown
-                    ctx.fillStyle = '#2d6a4f';
-                    ctx.fillRect(cx - 7, cy - 10, 14, 8);
-                    ctx.fillRect(cx - 5, cy - 13, 10, 12);
-                    // Sunlit top-left puff
-                    ctx.fillStyle = '#52b788';
-                    ctx.fillRect(cx - 6, cy - 11, 7, 5);
-                    ctx.fillStyle = '#84e0b1';
-                    ctx.fillRect(cx - 4, cy - 12, 3, 2);
+                if (tile.type === TileType.FOREST) {
+                    if (h < 0.44) continue; // Airy mossy clearings
+                    if (h < 0.53) {
+                        // Lush berry bush
+                        ctx.fillStyle = '#11291e';
+                        ctx.fillRect(cx - 5, cy - 4, 10, 7);
+                        ctx.fillStyle = '#2d6a4f';
+                        ctx.fillRect(cx - 4, cy - 3, 8, 5);
+                        ctx.fillStyle = '#52b788';
+                        ctx.fillRect(cx - 3, cy - 3, 4, 2);
+                        ctx.fillStyle = '#e63946'; // red berries
+                        ctx.fillRect(cx - 2, cy - 1, 1, 1);
+                        ctx.fillRect(cx + 2, cy - 2, 1, 1);
+                    } else if (h < 0.62) {
+                        // Golden autumn/sunlit accent birch tree!
+                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+                        ctx.fillRect(cx - 6, cy + 2, 12, 3);
+                        ctx.fillStyle = '#dcd7cc';
+                        ctx.fillRect(cx - 1, cy - 2, 2, 5);
+                        ctx.fillStyle = '#3b240c';
+                        ctx.fillRect(cx - 6, cy - 11, 12, 9);
+                        ctx.fillRect(cx - 4, cy - 14, 8, 12);
+                        ctx.fillStyle = '#e9b44c';
+                        ctx.fillRect(cx - 5, cy - 10, 10, 7);
+                        ctx.fillRect(cx - 3, cy - 13, 6, 10);
+                        ctx.fillStyle = '#ffe082';
+                        ctx.fillRect(cx - 4, cy - 11, 5, 4);
+                    } else if (h < 0.81) {
+                        // Tall Majestic Pine Tree
+                        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+                        ctx.fillRect(cx - 7, cy + 2, 14, 4);
+                        ctx.fillStyle = '#5c3d28';
+                        ctx.fillRect(cx - 2, cy - 2, 4, 6);
+                        ctx.fillStyle = '#0e241a';
+                        ctx.fillRect(cx - 7, cy - 6, 14, 6);
+                        ctx.fillRect(cx - 5, cy - 11, 10, 6);
+                        ctx.fillRect(cx - 3, cy - 16, 6, 6);
+                        ctx.fillStyle = '#1b5139';
+                        ctx.fillRect(cx - 6, cy - 5, 12, 4);
+                        ctx.fillRect(cx - 4, cy - 10, 8, 5);
+                        ctx.fillRect(cx - 2, cy - 15, 4, 5);
+                        ctx.fillStyle = '#40996d';
+                        ctx.fillRect(cx - 5, cy - 5, 5, 2);
+                        ctx.fillRect(cx - 3, cy - 10, 4, 3);
+                        ctx.fillStyle = '#7de0a8';
+                        ctx.fillRect(cx - 1, cy - 14, 2, 2);
+                    } else {
+                        // Broad Round Oak Tree
+                        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+                        ctx.fillRect(cx - 8, cy + 2, 16, 4);
+                        ctx.fillStyle = '#5c3d28';
+                        ctx.fillRect(cx - 2, cy - 1, 4, 5);
+                        ctx.fillStyle = '#0e241a';
+                        ctx.fillRect(cx - 8, cy - 11, 16, 10);
+                        ctx.fillRect(cx - 6, cy - 15, 12, 15);
+                        ctx.fillStyle = '#2d7352';
+                        ctx.fillRect(cx - 7, cy - 10, 14, 8);
+                        ctx.fillRect(cx - 5, cy - 14, 10, 13);
+                        ctx.fillStyle = '#58c283';
+                        ctx.fillRect(cx - 6, cy - 12, 7, 5);
+                        ctx.fillStyle = '#92ebb5';
+                        ctx.fillRect(cx - 4, cy - 13, 3, 2);
+                    }
+                } else if (tile.type === TileType.GRASS) {
+                    // Sparse lively bushes & shrubs breaking up wide meadows!
+                    if (h > 0.945) {
+                        ctx.fillStyle = 'rgba(0,0,0,0.2)';
+                        ctx.fillRect(cx - 5, cy + 1, 10, 3);
+                        ctx.fillStyle = '#143322';
+                        ctx.fillRect(cx - 5, cy - 4, 10, 6);
+                        ctx.fillStyle = '#38995d';
+                        ctx.fillRect(cx - 4, cy - 3, 8, 4);
+                        ctx.fillStyle = '#74d680';
+                        ctx.fillRect(cx - 3, cy - 3, 4, 2);
+                    }
+                } else if (tile.type === TileType.SAND) {
+                    // Iconic coastal palm trees scattered sparingly along sunlit beaches!
+                    if (h > 0.92 && tile.elevation > 0.36) {
+                        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+                        ctx.fillRect(cx - 5, cy + 2, 11, 3);
+                        ctx.fillStyle = '#8a5a32';
+                        ctx.fillRect(cx - 1, cy - 8, 2, 10);
+                        ctx.fillRect(cx, cy - 11, 2, 4);
+                        // Palm fronds
+                        ctx.fillStyle = '#1e5c35';
+                        ctx.fillRect(cx - 6, cy - 13, 14, 3);
+                        ctx.fillStyle = '#409e58';
+                        ctx.fillRect(cx - 5, cy - 14, 12, 2);
+                        ctx.fillRect(cx - 7, cy - 11, 3, 2);
+                        ctx.fillRect(cx + 6, cy - 11, 3, 2);
+                    }
+                } else if (tile.type === TileType.MOUNTAIN) {
+                    // Dramatic sculpted peak spires breaking up flat mountain plateaus!
+                    if (h > 0.87) {
+                        ctx.fillStyle = '#2d3338';
+                        ctx.fillRect(cx - 7, cy - 4, 14, 8);
+                        ctx.fillRect(cx - 5, cy - 9, 10, 6);
+                        ctx.fillRect(cx - 3, cy - 13, 6, 5);
+                        // Lit NW face
+                        ctx.fillStyle = '#a0a9b2';
+                        ctx.fillRect(cx - 6, cy - 4, 6, 7);
+                        ctx.fillRect(cx - 4, cy - 9, 4, 5);
+                        // Shaded SE face
+                        ctx.fillStyle = '#535b64';
+                        ctx.fillRect(cx, cy - 4, 6, 7);
+                        ctx.fillRect(cx, cy - 9, 4, 5);
+                        // Snow cap glint on tall peaks
+                        ctx.fillStyle = '#f0f5fa';
+                        ctx.fillRect(cx - 2, cy - 12, 4, 3);
+                    }
+                } else if (tile.type === TileType.ASH && h > 0.90) {
+                    // Charred dead stump
+                    ctx.fillStyle = '#1a1617';
+                    ctx.fillRect(cx - 2, cy - 4, 4, 6);
+                    ctx.fillStyle = '#332c2d';
+                    ctx.fillRect(cx - 1, cy - 3, 2, 4);
                 }
             }
         }
@@ -410,12 +612,46 @@ export class Renderer {
 
     _drawCloudShadows(ctx, elapsedTime) {
         const w = this.world.pixelWidth;
-        ctx.fillStyle = 'rgba(8, 22, 32, 0.12)';
+        ctx.fillStyle = 'rgba(8, 22, 32, 0.11)';
         for (let i = 0; i < this.clouds.length; i++) {
             const c = this.clouds[i];
             const x = ((c.x + elapsedTime * c.speed) % (w + c.w)) - c.w;
-            ctx.fillRect(Math.floor(x), c.y + 12, c.w, c.h - 24);
-            ctx.fillRect(Math.floor(x) + 24, c.y, c.w - 48, c.h);
+            ctx.fillRect(Math.floor(x), c.y + 14, c.w, c.h - 28);
+            ctx.fillRect(Math.floor(x) + 26, c.y, c.w - 52, c.h);
+        }
+    }
+
+    _drawBirds(ctx, elapsedTime) {
+        const w = this.world.pixelWidth;
+        const h = this.world.pixelHeight;
+        for (let i = 0; i < this.birds.length; i++) {
+            const b = this.birds[i];
+            const bx = (b.x + elapsedTime * b.vx) % w;
+            const by = (b.y + elapsedTime * b.vy + h) % h;
+            const flap = Math.sin(elapsedTime * 7 + b.phase) > 0 ? 1 : 0;
+
+            // Tiny soft shadow below bird
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+            ctx.fillRect(bx, by + 12, 3, 2);
+
+            // Crisp flapping pixel seagull
+            ctx.fillStyle = '#f8f9fa';
+            ctx.fillRect(bx, by + flap, 2, 1);
+            ctx.fillRect(bx + 2, by, 1, 1);
+            ctx.fillRect(bx + 3, by + flap, 2, 1);
+        }
+    }
+
+    _drawMotes(ctx, elapsedTime, nightFactor) {
+        const isNight = nightFactor > 0.25;
+        ctx.fillStyle = isNight ? 'rgba(255, 240, 120, 0.85)' : 'rgba(255, 250, 210, 0.42)';
+        for (let i = 0; i < this.motes.length; i++) {
+            const m = this.motes[i];
+            const pulse = Math.sin(elapsedTime * 2.2 + m.phase);
+            if (pulse < 0.1) continue;
+            const mx = m.x + Math.sin(elapsedTime * 0.6 + m.phase) * 14;
+            const my = m.y + Math.cos(elapsedTime * 0.5 + m.phase) * 10;
+            ctx.fillRect(mx, my, isNight ? 2 : 1, isNight ? 2 : 1);
         }
     }
 
@@ -428,12 +664,12 @@ export class Renderer {
         const endY = Math.min(this.world.height - 1, Math.ceil(bounds.bottom / ts));
 
         const shimmerStep = Math.floor(elapsedTime * 2.2);
-        ctx.fillStyle = 'rgba(220, 245, 255, 0.28)';
+        ctx.fillStyle = 'rgba(220, 248, 255, 0.34)';
         for (let y = startY; y <= endY; y++) {
             for (let x = startX; x <= endX; x++) {
                 const tile = this.world.tiles[y][x];
                 if (tile.type === TileType.DEEP_WATER || tile.type === TileType.SHALLOW_WATER) {
-                    if ((x * 7 + y * 13 + shimmerStep) % 29 === 0) {
+                    if ((x * 7 + y * 13 + shimmerStep) % 21 === 0) {
                         ctx.fillRect(x * ts + 3, y * ts + 6, 5, 2);
                     }
                 }
@@ -506,15 +742,15 @@ export class Renderer {
             }
             ctx.stroke();
 
-            if (this.camera.zoom >= 0.55) {
+            if (this.camera.zoom >= 0.42) {
                 ctx.globalAlpha = 0.94;
-                ctx.font = '700 10px Inter, ui-sans-serif, sans-serif';
+                ctx.font = '700 11px Inter, ui-sans-serif, sans-serif';
                 ctx.textAlign = 'center';
                 const label = `${v.name} (${v.population})`;
-                ctx.fillStyle = 'rgba(0,0,0,0.75)';
-                ctx.fillText(label, (v.centerX + 0.5) * ts + 1, v.centerY * ts - 6);
+                ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                ctx.fillText(label, (v.centerX + 0.5) * ts + 1, v.centerY * ts - 7);
                 ctx.fillStyle = v.isAtWar() ? '#ff7b7b' : '#fff3b0';
-                ctx.fillText(label, (v.centerX + 0.5) * ts, v.centerY * ts - 7);
+                ctx.fillText(label, (v.centerX + 0.5) * ts, v.centerY * ts - 8);
             }
         }
         ctx.globalAlpha = 1;
@@ -626,13 +862,11 @@ export class Renderer {
         }
     }
 
-    /** Distinct multi-pixel dark-outlined models for all 8 races/creatures. */
     _drawEntities(ctx, ai) {
         const ts = this.world.tileSize;
         const bounds = this.camera.getVisibleBounds();
         const visible = [];
 
-        // Batched drop-shadow pass
         ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
@@ -654,14 +888,13 @@ export class Renderer {
 
             switch (e.race) {
                 case RaceId.HUMAN:
-                    // Balanced knight/citizen: royal blue tunic, warm face, brown hair, silver sword
                     ctx.fillStyle = '#14100d';
                     ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
-                    ctx.fillStyle = '#3a86ff'; // tunic
+                    ctx.fillStyle = '#3a86ff';
                     ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
-                    ctx.fillStyle = '#f2cc8f'; // face
+                    ctx.fillStyle = '#f2cc8f';
                     ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
-                    ctx.fillStyle = '#6f4e37'; // hair
+                    ctx.fillStyle = '#6f4e37';
                     ctx.fillRect(wx - 2, wy - 6 + bob, 4, 1);
                     if (fighting) {
                         ctx.fillStyle = '#e9ecef';
@@ -670,14 +903,13 @@ export class Renderer {
                     break;
 
                 case RaceId.ELF:
-                    // Slender tall emerald archer with golden hair & bow glint
                     ctx.fillStyle = '#11291e';
                     ctx.fillRect(wx - 3, wy - 8 + bob, 6, 11);
-                    ctx.fillStyle = '#2ec4b6'; // cloak
+                    ctx.fillStyle = '#2ec4b6';
                     ctx.fillRect(wx - 2, wy - 3 + bob, 4, 5);
-                    ctx.fillStyle = '#f7e1c4'; // fair skin
+                    ctx.fillStyle = '#f7e1c4';
                     ctx.fillRect(wx - 2, wy - 7 + bob, 4, 4);
-                    ctx.fillStyle = '#ffd166'; // blonde hair
+                    ctx.fillStyle = '#ffd166';
                     ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
                     if (fighting) {
                         ctx.fillStyle = '#b08968';
@@ -686,14 +918,13 @@ export class Renderer {
                     break;
 
                 case RaceId.DWARF:
-                    // Short, wide, tanky miner with copper helm & big bushy auburn beard
                     ctx.fillStyle = '#14100d';
                     ctx.fillRect(wx - 4, wy - 6 + bob, 8, 9);
-                    ctx.fillStyle = '#c86d51'; // armor
+                    ctx.fillStyle = '#c86d51';
                     ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
-                    ctx.fillStyle = '#adb5bd'; // iron helm
+                    ctx.fillStyle = '#adb5bd';
                     ctx.fillRect(wx - 3, wy - 5 + bob, 6, 2);
-                    ctx.fillStyle = '#8d5524'; // bushy beard
+                    ctx.fillStyle = '#8d5524';
                     ctx.fillRect(wx - 3, wy - 3 + bob, 6, 3);
                     if (fighting) {
                         ctx.fillStyle = '#dee2e6';
@@ -703,14 +934,13 @@ export class Renderer {
                     break;
 
                 case RaceId.ORC:
-                    // Broad muscular olive-green brute, crimson war-gear & white tusks
                     ctx.fillStyle = '#14100d';
                     ctx.fillRect(wx - 4, wy - 8 + bob, 8, 11);
-                    ctx.fillStyle = '#d62828'; // war harness
+                    ctx.fillStyle = '#d62828';
                     ctx.fillRect(wx - 3, wy - 3 + bob, 6, 5);
-                    ctx.fillStyle = '#7cb518'; // green skin
+                    ctx.fillStyle = '#7cb518';
                     ctx.fillRect(wx - 3, wy - 7 + bob, 6, 4);
-                    ctx.fillStyle = '#ffffff'; // tusks
+                    ctx.fillStyle = '#ffffff';
                     ctx.fillRect(wx - 2, wy - 4 + bob, 1, 1);
                     ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
                     if (fighting) {
@@ -720,7 +950,6 @@ export class Renderer {
                     break;
 
                 case RaceId.SHEEP:
-                    // Fluffy cream cloud wool with dark face & hooves
                     ctx.fillStyle = '#222222';
                     ctx.fillRect(wx - 4, wy - 3 + bob, 8, 6);
                     ctx.fillStyle = '#f8f9fa';
@@ -730,7 +959,6 @@ export class Renderer {
                     break;
 
                 case RaceId.WOLF:
-                    // Sleek quadrupedal wolf with pointed ears & amber eye
                     ctx.fillStyle = '#1a1d20';
                     ctx.fillRect(wx - 4, wy - 4 + bob, 9, 6);
                     ctx.fillStyle = '#adb5bd';
@@ -742,7 +970,6 @@ export class Renderer {
                     break;
 
                 case RaceId.DEMON:
-                    // Tall fiery crimson demon with curved golden horns & glowing eyes
                     ctx.fillStyle = '#1a0606';
                     ctx.fillRect(wx - 4, wy - 9 + bob, 8, 12);
                     ctx.fillStyle = '#e63946';
@@ -756,7 +983,6 @@ export class Renderer {
                     break;
 
                 case RaceId.ZOMBIE:
-                    // Hunched undead with tattered cloak & outstretched arms
                     ctx.fillStyle = '#141a14';
                     ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
                     ctx.fillStyle = '#386641';
@@ -767,7 +993,6 @@ export class Renderer {
                     break;
             }
 
-            // Golden crown above Village Leader
             if (e.role === 'leader') {
                 ctx.fillStyle = '#ffd166';
                 ctx.fillRect(wx - 2, wy - 10 + bob, 5, 2);
@@ -776,13 +1001,11 @@ export class Renderer {
                 ctx.fillRect(wx + 2, wy - 11 + bob, 1, 1);
             }
 
-            // Purple infection dot
             if (e.infected) {
                 ctx.fillStyle = '#9b5de5';
                 ctx.fillRect(wx - 1, wy - 12 + bob, 3, 2);
             }
 
-            // Pixel-framed health bar when injured
             if (e.hp < e.maxHp) {
                 const ratio = Math.max(0, e.hp / e.maxHp);
                 ctx.fillStyle = '#0d0d0d';

@@ -25,6 +25,8 @@ export const DICTIONARY = Object.freeze({
         'loading.step2': 'Awakening races & wildlife...',
         'loading.step3': 'Ready! Click Enter World to begin.',
         'loading.enter': '▶ ENTER WORLD',
+        'loading.preview': 'World Preview',
+        'loading.reroll': '🎲 Random Seed',
 
         // Save / Export
         'btn.save': '💾 Save',
@@ -231,6 +233,8 @@ export const DICTIONARY = Object.freeze({
         'loading.step2': 'Đang đánh thức các chủng tộc & muông thú...',
         'loading.step3': 'Sẵn sàng! Nhấn Vào Thế Giới để bắt đầu.',
         'loading.enter': '▶ VÀO THẾ GIỚI',
+        'loading.preview': 'Xem trước thế giới',
+        'loading.reroll': '🎲 Đổi hạt giống',
 
         // Save / Export
         'btn.save': '💾 Lưu',
@@ -437,6 +441,8 @@ export const DICTIONARY = Object.freeze({
         'loading.step2': 'Risvegliando popoli e fauna...',
         'loading.step3': 'Pronto! Clicca Entra nel Mondo per iniziare.',
         'loading.enter': '▶ ENTRA NEL MONDO',
+        'loading.preview': 'Anteprima mondo',
+        'loading.reroll': '🎲 Seme casuale',
 
         // Save / Export
         'btn.save': '💾 Salva',
