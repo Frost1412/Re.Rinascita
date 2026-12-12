@@ -54,6 +54,7 @@ export class Village {
         this.expansionTimer = 0;
         this.growthTimer = 0;
         this.planTimer = 0;
+        this.festivalYear = -1; // Tracks last year this village celebrated its favored season
 
         // Place initial Town Hall & claim starter radius
         const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);

@@ -173,6 +173,7 @@ export const ICONS = Object.freeze({
     inspire: svg(`<rect x="5" y="2" width="6" height="6" fill="#72efdd"/><rect x="6" y="3" width="4" height="4" fill="#ffffff"/><rect x="6" y="8" width="4" height="4" fill="#ffd166"/><rect x="7" y="12" width="2" height="2" fill="#adb5bd"/>`),
     crown: svg(`<rect x="2" y="9" width="12" height="4" fill="#c5963e"/><rect x="3" y="5" width="2" height="4" fill="#ffd166"/><rect x="7" y="3" width="2" height="6" fill="#ffd166"/><rect x="11" y="5" width="2" height="4" fill="#ffd166"/><rect x="7" y="10" width="2" height="2" fill="#e63946"/>`),
     nuke: svg(`<rect x="4" y="2" width="8" height="4" fill="#fff3b0"/><rect x="2" y="4" width="12" height="4" fill="#ffd166"/><rect x="6" y="8" width="4" height="5" fill="#ff7b00"/><rect x="3" y="12" width="10" height="2" fill="#d9480f"/>`),
+    trophy: svg(`<rect x="4" y="2" width="8" height="6" fill="#ffd166"/><rect x="2" y="3" width="2" height="3" fill="#e9c46a"/><rect x="12" y="3" width="2" height="3" fill="#e9c46a"/><rect x="6" y="8" width="4" height="3" fill="#c5963e"/><rect x="4" y="11" width="8" height="2" fill="#ffd166"/>`),
 });
 
 export function getIcon(name) {

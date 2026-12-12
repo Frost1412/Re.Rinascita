@@ -96,6 +96,7 @@ function init() {
     const lblInspectorTitle = document.getElementById('lblInspectorTitle');
     const lblLawsTitle = document.getElementById('lblLawsTitle');
     const lblHistoryTitle = document.getElementById('lblHistoryTitle');
+    const lblRankingTitle = document.getElementById('lblRankingTitle');
     const hudHint = document.getElementById('hudHint');
 
     const speedButtons = document.querySelectorAll('[data-speed]');
@@ -109,12 +110,16 @@ function init() {
     const btnMusic = document.getElementById('btnMusic');
     const btnLaws = document.getElementById('btnLaws');
     const btnHistory = document.getElementById('btnHistory');
+    const btnRanking = document.getElementById('btnRanking');
     const btnCloseLaws = document.getElementById('btnCloseLaws');
     const btnCloseHistory = document.getElementById('btnCloseHistory');
+    const btnCloseRanking = document.getElementById('btnCloseRanking');
     const lawsModal = document.getElementById('lawsModal');
     const historyModal = document.getElementById('historyModal');
+    const rankingModal = document.getElementById('rankingModal');
     const lawsGrid = document.getElementById('lawsGrid');
     const historyList = document.getElementById('historyList');
+    const rankingList = document.getElementById('rankingList');
 
     const btnNewWorld = document.getElementById('btnNewWorld');
     const btnClearAll = document.getElementById('btnClearAll');
@@ -169,6 +174,29 @@ function init() {
             });
             lawsGrid.appendChild(row);
         }
+    };
+
+    const renderRanking = () => {
+        const list = [...engine.ai.villages].sort(
+            (a, b) => (b.techLevel - a.techLevel) || (b.techPoints - a.techPoints) || (b.population - a.population)
+        );
+        if (list.length === 0) {
+            rankingList.innerHTML = `<div class="history-empty">${t('ranking.empty')}</div>`;
+            return;
+        }
+        rankingList.innerHTML = list
+            .map((v, i) => {
+                const status = v.isAtWar() ? t('status.war') : t('status.peace');
+                return `<div class="history-item">
+                    <span class="history-year">#${i + 1}</span>
+                    <span>${getIcon(`spawn:${v.race}`)}</span>
+                    <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        <strong style="color:${v.color}">${v.name}</strong> · T${v.techLevel} (${v.population})
+                    </span>
+                    <span style="font-size:10px;opacity:.85">${status}</span>
+                </div>`;
+            })
+            .join('');
     };
 
     const renderHistory = (events = engine.world.events) => {
@@ -293,6 +321,9 @@ function init() {
 
             if (!historyModal.classList.contains('is-hidden')) {
                 renderHistory(stats.events);
+            }
+            if (!rankingModal.classList.contains('is-hidden')) {
+                renderRanking();
             }
             // Detect newly logged world events and pop up live toast cards on the right!
             if (stats.events && stats.events.length > 0) {
@@ -430,6 +461,7 @@ function init() {
         lblInspectorTitle.textContent = t('insp.title');
         lblLawsTitle.textContent = t('laws.title');
         lblHistoryTitle.textContent = t('history.title');
+        lblRankingTitle.textContent = t('ranking.title');
         hudHint.textContent = t('hud.hint');
 
         btnSave.title = t('tip.save');
@@ -438,6 +470,7 @@ function init() {
         btnImport.title = t('tip.import');
         btnLaws.title = t('tip.laws');
         btnHistory.title = t('tip.history');
+        btnRanking.title = t('tip.ranking');
 
         btnGrid.textContent = t('btn.grid');
         btnZones.textContent = t('btn.zones');
@@ -545,6 +578,23 @@ function init() {
     btnCloseHistory.addEventListener('click', () => {
         historyModal.classList.add('is-hidden');
         btnHistory.classList.remove('is-active');
+    });
+
+    btnRanking.addEventListener('click', () => {
+        engine.audio.playClick();
+        const open = rankingModal.classList.toggle('is-hidden');
+        btnRanking.classList.toggle('is-active', !open);
+        if (!open) {
+            lawsModal.classList.add('is-hidden');
+            historyModal.classList.add('is-hidden');
+            btnLaws.classList.remove('is-active');
+            btnHistory.classList.remove('is-active');
+            renderRanking();
+        }
+    });
+    btnCloseRanking.addEventListener('click', () => {
+        rankingModal.classList.add('is-hidden');
+        btnRanking.classList.remove('is-active');
     });
 
     // Speed & utility controls

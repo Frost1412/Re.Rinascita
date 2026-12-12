@@ -980,15 +980,15 @@ export class Renderer {
                     case BuildingType.HOUSE:
                         ctx.fillStyle = '#1b1613';
                         ctx.fillRect(px + 2, py + 6, 12, 8);
-                        ctx.fillStyle = arch.wall;
+                        ctx.fillStyle = v.techLevel >= 5 ? '#495057' : arch.wall;
                         ctx.fillRect(px + 3, py + 7, 10, 6);
                         ctx.fillStyle = '#1b1613';
                         ctx.fillRect(px + 1, py + 3, 14, 5);
-                        ctx.fillStyle = arch.roof;
+                        ctx.fillStyle = v.techLevel >= 6 ? '#1f4e5f' : v.techLevel >= 5 ? '#2b2d42' : arch.roof;
                         ctx.fillRect(px + 2, py + 4, 12, 3);
                         ctx.fillStyle = '#6c757d';
                         ctx.fillRect(px + 10, py + 1, 2, 3);
-                        ctx.fillStyle = winColor;
+                        ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : winColor;
                         ctx.fillRect(px + 4, py + 8, 2, 2);
                         ctx.fillStyle = '#3a2a1e';
                         ctx.fillRect(px + 8, py + 9, 2, 4);
@@ -1008,16 +1008,24 @@ export class Renderer {
                     case BuildingType.WATCHTOWER:
                         ctx.fillStyle = '#1b1613';
                         ctx.fillRect(px + 3, py + 2, 10, 13);
-                        ctx.fillStyle = def.primaryColor;
+                        ctx.fillStyle = v.techLevel >= 5 ? '#8d99ae' : def.primaryColor;
                         ctx.fillRect(px + 4, py + 3, 8, 11);
                         ctx.fillStyle = v.color;
                         ctx.fillRect(px + 3, py, 10, 4);
                         ctx.fillStyle = '#1b1d1f';
                         ctx.fillRect(px + 7, py + 6, 2, 3);
-                        ctx.fillStyle = '#f4ead2';
-                        ctx.fillRect(px + 7, py - 5, 1, 5);
-                        ctx.fillStyle = v.color;
-                        ctx.fillRect(px + 8, py - 5 + wave, 4, 2);
+                        if (v.techLevel >= 6) {
+                            // Futuristic Plasma Beacon Turret!
+                            ctx.fillStyle = '#72efdd';
+                            ctx.fillRect(px + 6, py - 5, 4, 4);
+                            ctx.fillStyle = '#caf0f8';
+                            ctx.fillRect(px + 7, py - 4, 2, 2);
+                        } else {
+                            ctx.fillStyle = '#f4ead2';
+                            ctx.fillRect(px + 7, py - 5, 1, 5);
+                            ctx.fillStyle = v.color;
+                            ctx.fillRect(px + 8, py - 5 + wave, 4, 2);
+                        }
                         break;
 
                     case BuildingType.MINE:
@@ -1063,6 +1071,8 @@ export class Renderer {
             const step = Math.sin(e.bobPhase) > 0 ? 1 : 0;
             const fighting = e.state === EntityState.DEFEND;
             const isSoldier = e.role === 'soldier' || e.role === 'leader';
+            const vTier = e.villageId !== null ? (ai.getVillage(e.villageId)?.techLevel ?? 1) : 1;
+            const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
 
             switch (e.race) {
                 case RaceId.HUMAN:
@@ -1078,7 +1088,7 @@ export class Renderer {
                     ctx.fillStyle = isSoldier ? '#ced4da' : '#6f4e37'; // Knight helm vs hair
                     ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
                     if (isSoldier || fighting) {
-                        ctx.fillStyle = '#e9ecef';
+                        ctx.fillStyle = bladeColor;
                         ctx.fillRect(wx + 3, wy - 6 + bob, 1, 5);
                         ctx.fillStyle = '#8d5524';
                         ctx.fillRect(wx - 4, wy - 2 + bob, 2, 4); // Shield

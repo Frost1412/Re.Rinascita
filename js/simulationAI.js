@@ -336,8 +336,23 @@ export class AISystem {
                 }
             }
 
-            // Natural population growth when housing & food allow (scaled by World Age)
-            if (v.growthTimer >= 7.5 / (this.world.currentAge?.growthMult ?? 1)) {
+            // Seasonal Festival bonus when the village's Town Hall is in its race's favored season!
+            const hallTile = this.world.getTile(v.centerX, v.centerY);
+            const curSeason = this.world.getEffectiveSeason(hallTile);
+            const favoredSeason = RACES[v.race]?.favoredSeason;
+            const inFestival = favoredSeason && curSeason === favoredSeason;
+            const curYear = Math.floor(this.world.tickCount / 120) + 1;
+            if (inFestival && v.festivalYear !== curYear) {
+                v.festivalYear = curYear;
+                v.addTech(6, this.world);
+                v.resources.food += 4;
+                for (const m of members) m.hp = Math.min(m.maxHp, m.hp + 12);
+                this.world.logEvent('festival', 'event.festival', `${v.name} (${curSeason})`);
+            }
+
+            // Natural population growth when housing & food allow (scaled by World Age & Festival)
+            const ageGrowth = (this.world.currentAge?.growthMult ?? 1) * (inFestival ? 1.3 : 1);
+            if (v.growthTimer >= 7.5 / ageGrowth) {
                 v.growthTimer = 0;
                 if (v.population < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
                     v.resources.food -= 4;
