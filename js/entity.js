@@ -114,12 +114,14 @@ export class Entity {
         return this.raceDef.fireImmune || this.traits.includes('fireproof');
     }
 
-    getDamage() {
-        return Math.round(this.raceDef.damage * this._traitMult('dmgMult') * (1 + (this.level - 1) * 0.14));
+    getDamage(ai = null) {
+        const techDmg = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techNode?.dmgMult ?? 1) : 1;
+        return Math.round(this.raceDef.damage * this._traitMult('dmgMult') * techDmg * (1 + (this.level - 1) * 0.14));
     }
 
-    getSpeed() {
-        return this.raceDef.speed * this._traitMult('speedMult');
+    getSpeed(ai = null) {
+        const techSpd = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techNode?.speedMult ?? 1) : 1;
+        return this.raceDef.speed * this._traitMult('speedMult') * techSpd;
     }
 
     gainXp(amount) {
@@ -373,7 +375,8 @@ export class Entity {
         // Move toward resource and harvest
         if (dist(this.x, this.y, this.target.x, this.target.y) < 1.15) {
             if (this.stateTimer <= 0) {
-                const amt = Math.max(1, Math.round(2 * this.raceDef.gatherSpeed * (1 + (village.techLevel - 1) * 0.18)));
+                const techGather = village.techNode?.gatherMult ?? 1;
+                const amt = Math.max(1, Math.round(2 * this.raceDef.gatherSpeed * techGather));
                 const rt = this.target.resourceType;
                 if (rt === 'wood') this.inventory.wood += amt;
                 else if (rt === 'stone') this.inventory.stone += amt;
@@ -467,7 +470,7 @@ export class Entity {
         const d = dist(this.x, this.y, enemy.x, enemy.y);
         if (d < 1.05) {
             if (this.attackCooldown <= 0) {
-                const killed = enemy.takeDamage(this.getDamage());
+                const killed = enemy.takeDamage(this.getDamage(ai));
                 ai.audio?.playHit();
                 if (killed) this.awardKill();
                 this.attackCooldown = 0.85;
@@ -527,7 +530,7 @@ export class Entity {
             const d = dist(this.x, this.y, target.x, target.y);
             if (d < 1.05) {
                 if (this.attackCooldown <= 0) {
-                    const killed = target.takeDamage(this.getDamage());
+                    const killed = target.takeDamage(this.getDamage(ai));
                     ai.audio?.playHit();
                     if (killed) this.awardKill();
                     if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && Math.random() < 0.55) {
@@ -649,7 +652,7 @@ export class Entity {
         const d = Math.hypot(dx, dy);
         if (d < 0.02) return;
 
-        const step = Math.min(d, this.getSpeed() * dt);
+        const step = Math.min(d, this.getSpeed(ai) * dt);
         const nx = this.x + (dx / d) * step;
         const ny = this.y + (dy / d) * step;
 

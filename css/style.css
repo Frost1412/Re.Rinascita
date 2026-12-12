@@ -486,6 +486,36 @@ body {
     color: var(--gold);
 }
 
+.era-track {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 3px;
+    margin: 5px 0 6px;
+}
+
+.era-dot {
+    text-align: center;
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 0;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.era-dot.is-done {
+    background: rgba(82, 209, 152, 0.22);
+    border-color: rgba(82, 209, 152, 0.5);
+    color: #8ce9bf;
+}
+
+.era-dot.is-current {
+    background: var(--gold-bg);
+    border-color: var(--gold);
+    color: var(--gold);
+}
+
 /* Toast Notification */
 .hud-toast {
     position: fixed;

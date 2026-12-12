@@ -891,14 +891,35 @@ export class Renderer {
                         ctx.fillRect(px + 11, py + 7, 2, 2);
                         ctx.fillStyle = '#2b1d12';
                         ctx.fillRect(px + 6, py + 9, 4, 5);
-                        // Era progression visual upgrade: Bronze/Iron/Renaissance trim & gilded finial!
+                        // 6-Stage Civilization Era visual evolution (Primitive -> Modern -> Futuristic!)
                         if (v.techLevel >= 2) {
                             ctx.fillStyle = v.techLevel >= 4 ? '#ffd166' : v.techLevel === 3 ? '#e9ecef' : '#cd7f32';
                             ctx.fillRect(px + 1, py + 4, 14, 1);
                         }
                         if (v.techLevel >= 4) {
+                            // Renaissance gilded crown finial
                             ctx.fillStyle = '#ffd166';
                             ctx.fillRect(px + 5, py - 3, 6, 2);
+                        }
+                        if (v.techLevel >= 5) {
+                            // Modern Industrial / Skyline tower extension
+                            ctx.fillStyle = '#2b2d42';
+                            ctx.fillRect(px + 4, py - 8, 8, 7);
+                            ctx.fillStyle = '#8d99ae';
+                            ctx.fillRect(px + 5, py - 7, 6, 5);
+                            ctx.fillStyle = '#ffe066';
+                            ctx.fillRect(px + 6, py - 6, 1, 1);
+                            ctx.fillRect(px + 9, py - 6, 1, 1);
+                        }
+                        if (v.techLevel >= 6) {
+                            // Futuristic Energy Spire & pulsing cyan halo!
+                            ctx.fillStyle = '#72efdd';
+                            ctx.fillRect(px + 7, py - 13, 2, 6);
+                            const pulse = Math.sin(elapsedTime * 5) > 0 ? '#caf0f8' : '#48bfe3';
+                            ctx.fillStyle = pulse;
+                            ctx.fillRect(px + 5, py - 15, 6, 2);
+                            ctx.fillStyle = 'rgba(114, 239, 221, 0.35)';
+                            ctx.fillRect(px + 3, py - 16, 10, 4);
                         }
                         ctx.fillStyle = '#f4ead2';
                         ctx.fillRect(px + 7, py - 6, 1, 5);

@@ -11,6 +11,7 @@ import { SaveManager } from './saveManager.js';
 import { I18n } from './i18n.js';
 import { TRAIT_DEFS } from './race.js';
 import { getIcon } from './icons.js';
+import { MAX_TECH_TIER, getTechName } from './techTree.js';
 
 const TAB_CATEGORIES = Object.freeze({
     terrain: ['sculpt', 'terrain', 'power'],
@@ -222,12 +223,20 @@ function init() {
 
         if (village) {
             const status = village.isAtWar() ? t('status.war') : t('status.peace');
+            const eraLabel = getTechName(village.race, village.techLevel, i18n.lang);
             const techProgress = village.nextTechCost > 0 ? ` (${village.techPoints}/${village.nextTechCost})` : ' (MAX)';
+            const trackHtml = Array.from({ length: MAX_TECH_TIER }, (_, idx) => {
+                const lvl = idx + 1;
+                const done = lvl <= village.techLevel;
+                const cur = lvl === village.techLevel;
+                return `<span class="era-dot${done ? ' is-done' : ''}${cur ? ' is-current' : ''}" title="${lvl}. ${getTechName(village.race, lvl, i18n.lang)}">${lvl}</span>`;
+            }).join('');
             sections.push(`
                 <div class="insp-section">
                     <div class="insp-section-title">${t('insp.village')}: ${village.name}</div>
                     <div class="insp-row"><span>${t('insp.kingdom')}</span><strong>${t(`race.${village.race}`)}</strong></div>
-                    <div class="insp-row"><span>${t('insp.era')}</span><strong>${t(`era.${village.eraId}`)}${techProgress}</strong></div>
+                    <div class="insp-row"><span>${t('insp.era')}</span><strong>${eraLabel}${techProgress}</strong></div>
+                    <div class="era-track">${trackHtml}</div>
                     <div class="insp-row"><span>${t('insp.pop')}</span><strong>${village.population} / ${village.maxPop}</strong></div>
                     <div class="insp-row"><span>${t('insp.resources')}</span><strong>${village.resources.wood} / ${village.resources.stone}</strong></div>
                     <div class="insp-row"><span>${t('insp.rare')}</span><strong>${village.resources.iron}/${village.resources.gold}/${village.resources.crystal}</strong></div>

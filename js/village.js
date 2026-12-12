@@ -6,6 +6,7 @@
 import { TileType } from './config.js';
 import { RACES } from './race.js';
 import { Building, BUILDING_DEFS, BuildingType } from './building.js';
+import { MAX_TECH_TIER, TECH_THRESHOLDS, getTechNode } from './techTree.js';
 
 let nextVillageId = 1;
 
@@ -114,31 +115,36 @@ export class Village {
         }
     }
 
+    get techNode() {
+        return getTechNode(this.race, this.techLevel);
+    }
+
     get eraId() {
-        return ['stone', 'bronze', 'iron', 'renaissance'][Math.min(3, Math.max(0, this.techLevel - 1))];
+        return this.techNode.id;
     }
 
     get nextTechCost() {
-        return this.techLevel >= 4 ? 0 : this.techLevel * 45;
+        return this.techLevel >= MAX_TECH_TIER ? 0 : TECH_THRESHOLDS[this.techLevel] ?? 400;
     }
 
-    /** Contributes knowledge/research points and advances Era when threshold is met. */
+    /** Contributes knowledge/research points and advances along this race's unique 6-stage tree. */
     addTech(amount, world) {
-        if (this.techLevel >= 4) return false;
+        if (this.techLevel >= MAX_TECH_TIER) return false;
         this.techPoints += amount;
         const needed = this.nextTechCost;
-        if (this.techPoints >= needed) {
+        if (needed > 0 && this.techPoints >= needed) {
             this.techPoints -= needed;
             this.techLevel++;
             this.recalcMaxPop();
-            world?.logEvent('tech', 'event.tech', `${this.name} → ${this.eraId}`);
+            const node = this.techNode;
+            world?.logEvent('tech', 'event.tech', `${this.name} → ${node.names.en}`);
             return true;
         }
         return false;
     }
 
     recalcMaxPop() {
-        let cap = 2 + (this.techLevel - 1) * 2;
+        let cap = 2 + (this.techNode.popBonus ?? 0);
         for (const b of this.buildings) {
             if (b.constructed) {
                 cap += BUILDING_DEFS[b.type].popBonus;
