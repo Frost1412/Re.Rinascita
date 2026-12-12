@@ -61,15 +61,37 @@ function init() {
     let lastEventCount = 0;
     let lastEventTopKey = '';
     const eventIconFor = (textKey) => {
-        if (textKey === 'event.war') return getIcon('event_war');
+        if (textKey === 'event.war' || textKey === 'event.coup' || textKey === 'event.rebellion') return getIcon('event_war');
         if (textKey === 'event.peace') return getIcon('event_peace');
-        if (textKey === 'event.village') return getIcon('village');
+        if (textKey === 'event.village' || textKey === 'event.boats') return getIcon('village');
         if (textKey === 'event.crabzilla') return getIcon('crabzilla');
         if (textKey === 'event.ufo') return getIcon('ufo');
-        if (textKey === 'event.blessed') return getIcon('crown');
+        if (textKey === 'event.blessed' || textKey === 'event.succession' || textKey === 'event.goldenRuler') return getIcon('crown');
+        if (textKey === 'event.rulerDied' || textKey === 'event.weakRuler') return getIcon('skeleton');
         if (textKey === 'event.nuke') return getIcon('nuke');
-        if (textKey === 'event.tech') return getIcon('inspire');
+        if (textKey === 'event.tech' || textKey === 'event.age') return getIcon('inspire');
+        if (textKey === 'event.festival' || textKey === 'event.seasonCycle') return getIcon('tab_flora');
         return getIcon('tab_blessings');
+    };
+    const eventVariantFor = (textKey) => {
+        if (
+            textKey === 'event.war' ||
+            textKey === 'event.coup' ||
+            textKey === 'event.rebellion' ||
+            textKey === 'event.rulerDied' ||
+            textKey === 'event.weakRuler' ||
+            textKey === 'event.crabzilla' ||
+            textKey === 'event.nuke'
+        ) return 'war';
+        if (
+            textKey === 'event.peace' ||
+            textKey === 'event.blessed' ||
+            textKey === 'event.goldenRuler' ||
+            textKey === 'event.succession' ||
+            textKey === 'event.festival'
+        ) return 'peace';
+        if (textKey === 'event.ufo' || textKey === 'event.tech' || textKey === 'event.boats' || textKey === 'event.age') return 'ufo';
+        return '';
     };
 
     const pushEventPopup = (iconHtml, year, title, detail, variant = '') => {
@@ -386,24 +408,23 @@ function init() {
             if (!rankingModal.classList.contains('is-hidden')) {
                 renderRanking();
             }
-            // Detect newly logged world events and pop up live toast cards on the right!
+            // Detect ALL newly logged world events (politics, succession, coup, rebellion, tech, war, peace, etc.)
             if (stats.events && stats.events.length > 0) {
-                const top = stats.events[0];
-                const topKey = `${top.year}|${top.textKey}|${top.payload}`;
+                const keyOf = (ev) => `${ev.year}|${ev.textKey}|${ev.payload}`;
+                const topKey = keyOf(stats.events[0]);
                 if (topKey !== lastEventTopKey) {
-                    lastEventTopKey = topKey;
+                    const prevIdx = lastEventTopKey
+                        ? stats.events.findIndex((ev) => keyOf(ev) === lastEventTopKey)
+                        : 0;
+                    const freshCount = prevIdx === -1 ? Math.min(3, stats.events.length) : Math.min(4, prevIdx);
                     if (lastEventCount > 0 || stats.tick > 10) {
-                        const detail = top.textKey === 'event.age' ? t(`age.${top.payload}`) : top.payload;
-                        const variant =
-                            top.textKey === 'event.war' || top.textKey === 'event.crabzilla' || top.textKey === 'event.nuke'
-                                ? 'war'
-                                : top.textKey === 'event.peace' || top.textKey === 'event.blessed'
-                                ? 'peace'
-                                : top.textKey === 'event.ufo' || top.textKey === 'event.tech'
-                                ? 'ufo'
-                                : '';
-                        pushEventPopup(eventIconFor(top.textKey), top.year, t(top.textKey), detail, variant);
+                        for (let i = freshCount - 1; i >= 0; i--) {
+                            const ev = stats.events[i];
+                            const detail = ev.textKey === 'event.age' ? t(`age.${ev.payload}`) : ev.payload;
+                            pushEventPopup(eventIconFor(ev.textKey), ev.year, t(ev.textKey), detail, eventVariantFor(ev.textKey));
+                        }
                     }
+                    lastEventTopKey = topKey;
                 }
                 lastEventCount = stats.events.length;
             }

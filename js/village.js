@@ -104,29 +104,30 @@ export class Village {
         return false;
     }
 
-    /** Gradually expands borders by claiming unowned adjacent tiles (scales with era & population). */
+    /**
+     * Expands kingdom borders dynamically with NO hard tile/radius cap:
+     * bigger, more populous empires organically swallow more territory across the continent!
+     */
     tryExpand(world) {
-        const tileCap = 120 + this.techLevel * 20;
-        const maxRad = 10.5 + this.techLevel * 1.1;
-        if (this.tiles.size >= tileCap) return;
-
         const keys = Array.from(this.tiles);
+        if (keys.length === 0) return;
+
         let claimed = 0;
-        const quota = this.population >= 10 ? 2 : 1;
-        for (let attempt = 0; attempt < 22 && claimed < quota; attempt++) {
+        const quota = Math.min(5, Math.max(1, Math.floor(this.population / 6) + (this.techLevel >= 4 ? 1 : 0)));
+        const dirs = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+        ];
+        const attempts = 24 + quota * 8;
+        for (let attempt = 0; attempt < attempts && claimed < quota; attempt++) {
             const pick = keys[Math.floor(Math.random() * keys.length)];
             const [sx, sy] = pick.split(',').map(Number);
-            const dirs = [
-                [1, 0],
-                [-1, 0],
-                [0, 1],
-                [0, -1],
-            ];
             const [dx, dy] = dirs[Math.floor(Math.random() * 4)];
-            const nx = sx + dx;
-            const ny = sy + dy;
-            if (Math.hypot(nx - this.centerX, ny - this.centerY) > maxRad) continue;
-            if (this.claimTile(world, nx, ny)) claimed++;
+            if (this.claimTile(world, sx + dx, sy + dy)) {
+                claimed++;
+            }
         }
     }
 
