@@ -1074,8 +1074,9 @@ export class Renderer {
             const vTier = e.villageId !== null ? (ai.getVillage(e.villageId)?.techLevel ?? 1) : 1;
             const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
 
-            // Visual water traversal: wooden sail boat on deep ocean or white ripple when swimming shallows
+            // Visual water traversal: wooden sail boat on deep ocean or submerged swim ripple in shallows
             const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
+            const isSwimming = Boolean(onTile && onTile.isWater() && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
             if (onTile && onTile.isWater() && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA) {
                 if (e.canSail(ai)) {
                     // Charming pixel wooden boat hull + tiny white sail!
@@ -1085,10 +1086,12 @@ export class Renderer {
                     ctx.fillRect(wx - 5, wy + 1 + bob, 10, 3);
                     ctx.fillStyle = '#f8f9fa';
                     ctx.fillRect(wx - 1, wy - 8 + bob, 4, 6);
-                } else {
-                    // Subtle swimming water ripple
-                    ctx.fillStyle = 'rgba(220, 248, 255, 0.72)';
-                    ctx.fillRect(wx - 5, wy + 2, 10, 1);
+                } else if (isSwimming) {
+                    // Animated dual swimming water ripple ring around submerged torso
+                    ctx.fillStyle = 'rgba(220, 248, 255, 0.78)';
+                    ctx.fillRect(wx - 6, wy + 1, 12, 1);
+                    ctx.fillStyle = 'rgba(148, 220, 245, 0.55)';
+                    ctx.fillRect(wx - 4, wy + 3, 8, 1);
                 }
             }
 

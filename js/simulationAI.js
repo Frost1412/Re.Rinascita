@@ -95,7 +95,15 @@ export class AISystem {
             const spot = this._findSuitableLandSpot(race);
             if (spot) {
                 for (let i = 0; i < 4; i++) {
-                    this.spawnEntity(race, spot.x + (Math.random() - 0.5) * 2.5, spot.y + (Math.random() - 0.5) * 2.5);
+                    const ox = spot.x + (Math.random() - 0.5) * 2.2;
+                    const oy = spot.y + (Math.random() - 0.5) * 2.2;
+                    const tile = this.world.getTile(Math.floor(ox), Math.floor(oy));
+                    // Always place starter citizens firmly on dry land!
+                    if (tile && tile.isLand()) {
+                        this.spawnEntity(race, ox, oy);
+                    } else {
+                        this.spawnEntity(race, spot.x + 0.5, spot.y + 0.5);
+                    }
                 }
             }
         }
@@ -161,6 +169,22 @@ export class AISystem {
             if (tile.type === TileType.SHALLOW_WATER) continue;
             if (this.entities.some((e) => e.race !== raceId && dist(e.x, e.y, tx, ty) < 16)) continue;
             return { x: tx, y: ty };
+        }
+        return null;
+    }
+
+    /** Finds the nearest dry land tile around (tx, ty) for stranded swimmers. */
+    findNearestLandTile(tx, ty, maxRadius = 10) {
+        for (let r = 1; r <= maxRadius; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const tile = this.world.getTile(tx + dx, ty + dy);
+                    if (tile && tile.isLand() && tile.type !== TileType.LAVA) {
+                        return { x: tx + dx, y: ty + dy };
+                    }
+                }
+            }
         }
         return null;
     }
@@ -564,7 +588,8 @@ export class AISystem {
                 if (knockback > 0 && d > 0.01) {
                     const nx = e.x + (dx / d) * knockback * falloff;
                     const ny = e.y + (dy / d) * knockback * falloff;
-                    if (isTileWalkable(this.world, Math.floor(nx), Math.floor(ny), e.raceDef.fireImmune)) {
+                    const destTile = this.world.getTile(Math.floor(nx), Math.floor(ny));
+                    if (destTile && isTileWalkable(this.world, Math.floor(nx), Math.floor(ny), e.isFireImmune(), e.canSail(this)) && (destTile.isLand() || e.canSail(this))) {
                         e.x = Math.max(0.2, Math.min(this.world.width - 0.2, nx));
                         e.y = Math.max(0.2, Math.min(this.world.height - 0.2, ny));
                     }

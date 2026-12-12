@@ -215,6 +215,9 @@ export class Entity {
 
         if (!this.isAlive()) return;
 
+        // Rescue stranded non-sailing units off deep ocean back to nearest dry shore
+        if (this._rescueFromWater(dt, ai)) return;
+
         // Dispatch AI behavior
         if (!def.isCivilized) {
             this._updateCreature(dt, ai);
@@ -682,13 +685,43 @@ export class Entity {
 
     _pickRandomStep(ai, cx, cy, radius) {
         const sail = this.canSail(ai);
-        for (let attempt = 0; attempt < 6; attempt++) {
+        const allowWater = this.race === RaceId.CRAB || this.race === RaceId.DRAGON || this.race === RaceId.CRABZILLA;
+
+        // First pass: always prefer DRY LAND when wandering/idling so NPCs never stroll into water for no reason!
+        for (let attempt = 0; attempt < 10; attempt++) {
             const tx = Math.floor(cx + (Math.random() - 0.5) * radius * 2);
             const ty = Math.floor(cy + (Math.random() - 0.5) * radius * 2);
+            const tile = ai.world.getTile(tx, ty);
+            if (!tile) continue;
+            if (!allowWater && tile.isWater()) continue;
             if (isTileWalkable(ai.world, tx, ty, this.isFireImmune(), sail)) {
                 this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
                 return;
             }
         }
+    }
+
+    /** If a non-sailing unit is stranded on water (e.g. terrain lowered beneath it), swim back to nearest dry land! */
+    _rescueFromWater(dt, ai) {
+        const cur = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
+        if (!cur || !cur.isWater()) return false;
+        if (this.race === RaceId.CRAB || this.race === RaceId.DRAGON || this.race === RaceId.CRABZILLA) return false;
+        // Citizens with boats are allowed to sail across deep water intentionally
+        if (this.canSail(ai) && this.path.length > 0) return false;
+
+        // Only force-rescue when idling or standing in deep ocean without a boat
+        if (cur.type === TileType.DEEP_WATER && !this.canSail(ai)) {
+            const shore = ai.findNearestLandTile(Math.floor(this.x), Math.floor(this.y), 12);
+            if (shore) {
+                const dx = shore.x + 0.5 - this.x;
+                const dy = shore.y + 0.5 - this.y;
+                const d = Math.hypot(dx, dy) || 1;
+                const step = Math.min(d, this.getSpeed(ai) * 0.65 * dt);
+                this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, this.x + (dx / d) * step));
+                this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, this.y + (dy / d) * step));
+                return true;
+            }
+        }
+        return false;
     }
 }
