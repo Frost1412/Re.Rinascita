@@ -218,11 +218,17 @@ export class Renderer {
             }
 
             case TileType.GRASS: {
-                // Sunlit lush emerald & lime meadow sweeps (rich storybook contrast!)
-                if (patch > 0.35) ctx.fillStyle = '#62bd71';
-                else if (patch > -0.1) ctx.fillStyle = '#50ac6a';
-                else if (patch > -0.45) ctx.fillStyle = '#449e63';
-                else ctx.fillStyle = '#3b8e5b';
+                // Regional Eternal Season meadow palettes!
+                if (tile.season === 'autumn') {
+                    ctx.fillStyle = patch > 0.25 ? '#9eb04d' : patch > -0.25 ? '#8aa145' : '#768c3e';
+                } else if (tile.season === 'winter') {
+                    ctx.fillStyle = patch > 0.3 ? '#d8e6ef' : patch > -0.15 ? '#c4d9e6' : '#adc6d6';
+                } else if (tile.season === 'spring') {
+                    ctx.fillStyle = patch > 0.3 ? '#6ed488' : patch > -0.15 ? '#58c27b' : '#48ad6f';
+                } else {
+                    // Summer (Top-Left): radiant golden-emerald sunlit grass
+                    ctx.fillStyle = patch > 0.3 ? '#68c46a' : patch > -0.15 ? '#54b365' : '#449e60';
+                }
                 ctx.fillRect(px, py, ts, ts);
 
                 // Subtle sunlit highlight edge where grass faces water/sand on top/left
@@ -265,8 +271,16 @@ export class Renderer {
             }
 
             case TileType.FOREST: {
-                // Lush mossy jade floor with dappled shade
-                ctx.fillStyle = patch > 0.15 ? '#2f7a52' : '#266846';
+                // Regional Eternal Season mossy woodland floor
+                if (tile.season === 'autumn') {
+                    ctx.fillStyle = patch > 0.15 ? '#6e5c32' : '#5c4a28';
+                } else if (tile.season === 'winter') {
+                    ctx.fillStyle = patch > 0.15 ? '#7c99aa' : '#688596';
+                } else if (tile.season === 'spring') {
+                    ctx.fillStyle = patch > 0.15 ? '#3b8c60' : '#317a53';
+                } else {
+                    ctx.fillStyle = patch > 0.15 ? '#2f7a52' : '#266846';
+                }
                 ctx.fillRect(px, py, ts, ts);
                 if (h1 > 0.65) {
                     ctx.fillStyle = '#3d8f61';
@@ -544,41 +558,76 @@ export class Renderer {
 
                 if (tile.type === TileType.FOREST) {
                     if (h < 0.36) continue; // Airy mossy clearings
+                    const sn = tile.season;
                     if (h < 0.43) {
                         // Mossy fallen log
                         ctx.fillStyle = '#3b2416';
                         ctx.fillRect(cx - 6, cy - 1, 12, 4);
                         ctx.fillStyle = '#6f4e37';
                         ctx.fillRect(cx - 5, cy, 10, 2);
-                        ctx.fillStyle = '#52b788';
+                        ctx.fillStyle = sn === 'winter' ? '#edf3f8' : sn === 'autumn' ? '#e9b44c' : '#52b788';
                         ctx.fillRect(cx - 3, cy - 1, 4, 2);
                     } else if (h < 0.51) {
-                        // Lush berry bush
-                        ctx.fillStyle = '#11291e';
+                        // Seasonal bush
+                        ctx.fillStyle = sn === 'winter' ? '#3b505c' : sn === 'autumn' ? '#4f2818' : '#11291e';
                         ctx.fillRect(cx - 5, cy - 4, 10, 7);
-                        ctx.fillStyle = '#2d6a4f';
+                        ctx.fillStyle = sn === 'winter' ? '#9cb5c4' : sn === 'autumn' ? '#c85a17' : '#2d6a4f';
                         ctx.fillRect(cx - 4, cy - 3, 8, 5);
-                        ctx.fillStyle = '#52b788';
+                        ctx.fillStyle = sn === 'winter' ? '#edf3f8' : sn === 'autumn' ? '#f4a261' : '#52b788';
                         ctx.fillRect(cx - 3, cy - 3, 4, 2);
-                        ctx.fillStyle = '#e63946';
-                        ctx.fillRect(cx - 2, cy - 1, 1, 1);
-                        ctx.fillRect(cx + 2, cy - 2, 1, 1);
-                    } else if (h < 0.57) {
-                        // Rare Pink Cherry Blossom Tree
-                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+                        if (sn !== 'winter') {
+                            ctx.fillStyle = '#e63946';
+                            ctx.fillRect(cx - 2, cy - 1, 1, 1);
+                            ctx.fillRect(cx + 2, cy - 2, 1, 1);
+                        }
+                    } else if (sn === 'spring' && h < 0.76) {
+                        // Eternal Spring: lush Pink Cherry Blossom grove!
+                        ctx.fillStyle = 'rgba(0,0,0,0.2)';
                         ctx.fillRect(cx - 6, cy + 2, 12, 3);
                         ctx.fillStyle = '#5c3d28';
                         ctx.fillRect(cx - 1, cy - 2, 2, 5);
                         ctx.fillStyle = '#4a2030';
                         ctx.fillRect(cx - 7, cy - 11, 14, 9);
                         ctx.fillRect(cx - 5, cy - 14, 10, 12);
-                        ctx.fillStyle = '#ff99ac';
+                        ctx.fillStyle = h > 0.63 ? '#ff8fab' : '#ffb3c6';
                         ctx.fillRect(cx - 6, cy - 10, 12, 7);
                         ctx.fillRect(cx - 4, cy - 13, 8, 10);
-                        ctx.fillStyle = '#ffe5ec';
+                        ctx.fillStyle = '#fff0f5';
                         ctx.fillRect(cx - 5, cy - 11, 5, 4);
+                    } else if (sn === 'autumn' && h < 0.85) {
+                        // Eternal Autumn: fiery Crimson, Burnt Orange & Golden Amber maples!
+                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+                        ctx.fillRect(cx - 7, cy + 2, 14, 3);
+                        ctx.fillStyle = '#4a2f1d';
+                        ctx.fillRect(cx - 2, cy - 2, 4, 5);
+                        ctx.fillStyle = '#3b150c';
+                        ctx.fillRect(cx - 7, cy - 11, 14, 9);
+                        ctx.fillRect(cx - 5, cy - 14, 10, 12);
+                        ctx.fillStyle = h > 0.72 ? '#d62828' : h > 0.61 ? '#f77f00' : '#fcbf49';
+                        ctx.fillRect(cx - 6, cy - 10, 12, 7);
+                        ctx.fillRect(cx - 4, cy - 13, 8, 10);
+                        ctx.fillStyle = h > 0.72 ? '#ff758f' : '#ffe082';
+                        ctx.fillRect(cx - 5, cy - 11, 5, 4);
+                    } else if (sn === 'winter') {
+                        // Eternal Winter: Frost-kissed Snow-capped Alpine Pines!
+                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+                        ctx.fillRect(cx - 7, cy + 2, 14, 4);
+                        ctx.fillStyle = '#4a3220';
+                        ctx.fillRect(cx - 2, cy - 2, 4, 6);
+                        ctx.fillStyle = '#1c2f3b';
+                        ctx.fillRect(cx - 7, cy - 6, 14, 6);
+                        ctx.fillRect(cx - 5, cy - 11, 10, 6);
+                        ctx.fillRect(cx - 3, cy - 16, 6, 6);
+                        ctx.fillStyle = '#3b5c6e';
+                        ctx.fillRect(cx - 6, cy - 5, 12, 4);
+                        ctx.fillRect(cx - 4, cy - 10, 8, 5);
+                        // Heavy sparkling snow blankets on every tier
+                        ctx.fillStyle = '#eef5fa';
+                        ctx.fillRect(cx - 6, cy - 6, 12, 2);
+                        ctx.fillRect(cx - 4, cy - 11, 8, 2);
+                        ctx.fillRect(cx - 2, cy - 15, 4, 3);
                     } else if (h < 0.65) {
-                        // Slender Mediterranean Cypress (signature RE.Rinascita silhouette!)
+                        // Slender Mediterranean Cypress
                         ctx.fillStyle = 'rgba(0,0,0,0.2)';
                         ctx.fillRect(cx - 3, cy + 2, 7, 3);
                         ctx.fillStyle = '#4a3220';
@@ -591,21 +640,7 @@ export class Renderer {
                         ctx.fillRect(cx - 1, cy - 17, 2, 14);
                         ctx.fillStyle = '#3f966a';
                         ctx.fillRect(cx - 2, cy - 12, 2, 7);
-                    } else if (h < 0.74) {
-                        // Golden Autumn Birch Tree
-                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-                        ctx.fillRect(cx - 6, cy + 2, 12, 3);
-                        ctx.fillStyle = '#dcd7cc';
-                        ctx.fillRect(cx - 1, cy - 2, 2, 5);
-                        ctx.fillStyle = '#3b240c';
-                        ctx.fillRect(cx - 6, cy - 11, 12, 9);
-                        ctx.fillRect(cx - 4, cy - 14, 8, 12);
-                        ctx.fillStyle = '#e9b44c';
-                        ctx.fillRect(cx - 5, cy - 10, 10, 7);
-                        ctx.fillRect(cx - 3, cy - 13, 6, 10);
-                        ctx.fillStyle = '#ffe082';
-                        ctx.fillRect(cx - 4, cy - 11, 5, 4);
-                    } else if (h < 0.87) {
+                    } else if (h < 0.85) {
                         // Tall Alpine Pine Tree
                         ctx.fillStyle = 'rgba(0,0,0,0.25)';
                         ctx.fillRect(cx - 7, cy + 2, 14, 4);
@@ -622,7 +657,7 @@ export class Renderer {
                         ctx.fillStyle = '#40996d';
                         ctx.fillRect(cx - 5, cy - 5, 5, 2);
                         ctx.fillRect(cx - 3, cy - 10, 4, 3);
-                        ctx.fillStyle = tile.temperature < 0.35 ? '#edf3f8' : '#7de0a8';
+                        ctx.fillStyle = '#7de0a8';
                         ctx.fillRect(cx - 1, cy - 14, 2, 2);
                     } else {
                         // Grand Broad Oak Tree
@@ -733,14 +768,27 @@ export class Renderer {
 
     _drawMotes(ctx, elapsedTime, nightFactor) {
         const isNight = nightFactor > 0.25;
-        ctx.fillStyle = isNight ? 'rgba(255, 240, 120, 0.85)' : 'rgba(255, 250, 210, 0.42)';
+        const ts = this.world.tileSize;
         for (let i = 0; i < this.motes.length; i++) {
             const m = this.motes[i];
             const pulse = Math.sin(elapsedTime * 2.2 + m.phase);
-            if (pulse < 0.1) continue;
+            if (pulse < 0.05) continue;
             const mx = m.x + Math.sin(elapsedTime * 0.6 + m.phase) * 14;
             const my = m.y + Math.cos(elapsedTime * 0.5 + m.phase) * 10;
-            ctx.fillRect(mx, my, isNight ? 2 : 1, isNight ? 2 : 1);
+            const tile = this.world.getTile(Math.floor(mx / ts), Math.floor(my / ts));
+            const sn = tile?.season || 'summer';
+            if (isNight) {
+                ctx.fillStyle = 'rgba(255, 240, 120, 0.85)';
+            } else if (sn === 'spring') {
+                ctx.fillStyle = 'rgba(255, 179, 198, 0.85)'; // drifting pink petals
+            } else if (sn === 'autumn') {
+                ctx.fillStyle = 'rgba(247, 127, 0, 0.8)'; // falling amber leaves
+            } else if (sn === 'winter') {
+                ctx.fillStyle = 'rgba(240, 248, 255, 0.9)'; // snowflakes
+            } else {
+                ctx.fillStyle = 'rgba(255, 250, 210, 0.45)'; // golden summer pollen
+            }
+            ctx.fillRect(mx, my, isNight || sn === 'winter' ? 2 : 1.5, isNight || sn === 'winter' ? 2 : 1.5);
         }
     }
 

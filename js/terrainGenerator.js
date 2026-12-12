@@ -65,6 +65,7 @@ export class TerrainGenerator {
                 tile.temperature = temperature;
                 tile.vegetation = vegetation;
                 tile.resource = this._pickResource(type, elev, moisture, x, y, world.seed);
+                tile.season = this._pickSeason(x, y, w, h, world.seed);
                 tile.fireDuration = 0;
                 tile.isBurning = false;
                 tile.zoneOwner = null;
@@ -73,6 +74,28 @@ export class TerrainGenerator {
 
         world.dirtyTiles.clear();
         world.needsFullRedraw = true;
+    }
+
+    /**
+     * Assigns 4 eternal fantasy seasons organically across the continent's quadrants:
+     * - Top-Left: Summer (warm sunlit meadows)
+     * - Top-Right: Autumn (crimson & golden amber maples)
+     * - Bottom-Left: Spring (cherry blossoms & vibrant flowers)
+     * - Bottom-Right: Winter (frosty snow-dusted groves)
+     */
+    _pickSeason(x, y, w, h, seed) {
+        const nx = x / w;
+        const ny = y / h;
+        // Organic sinusoidal border warp so seasonal transitions look hand-drawn, never boxy
+        const warpX = fbm2D(nx * 3.5, ny * 3.5, seed + 4099, 3, 0.5, 2.0) * 0.24 - 0.12;
+        const warpY = fbm2D(nx * 3.5, ny * 3.5, seed + 5113, 3, 0.5, 2.0) * 0.24 - 0.12;
+        const isEast = nx + warpX >= 0.5;
+        const isSouth = ny + warpY >= 0.5;
+
+        if (!isSouth && !isEast) return 'summer'; // Top-Left
+        if (!isSouth && isEast) return 'autumn';  // Top-Right
+        if (isSouth && !isEast) return 'spring';  // Bottom-Left
+        return 'winter';                          // Bottom-Right
     }
 
     /** Deterministically places diverse gatherable natural resource nodes by biome. */

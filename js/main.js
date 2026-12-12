@@ -248,6 +248,7 @@ function init() {
             <div class="insp-section">
                 <div class="insp-section-title">${t('insp.tile')} (${tile.x}, ${tile.y})</div>
                 <div class="insp-row"><span>${t('insp.biome')}</span><strong>${t(`biome.${tile.type}`)}</strong></div>
+                <div class="insp-row"><span>${t('insp.season')}</span><strong>${t(`season.${tile.season}`)}</strong></div>
                 ${tile.resource ? `<div class="insp-row"><span>${t('insp.resource')}</span><strong>${t(`res.${tile.resource}`)}</strong></div>` : ''}
                 <div class="insp-row"><span>${t('insp.tempElev')}</span><strong>${tile.temperature.toFixed(2)} / ${tile.elevation.toFixed(2)}</strong></div>
                 <div class="insp-row"><span>${t('insp.fire')}</span><strong>${tile.isBurning ? `${t('insp.fireYes')} (${tile.fireDuration})` : t('insp.fireNo')}</strong></div>

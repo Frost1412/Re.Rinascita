@@ -29,6 +29,7 @@ export class Tile {
         this.isBurning = props.isBurning ?? this.fireDuration > 0;
         this.vegetation = props.vegetation ?? 0; // Normalized [0..1]
         this.resource = props.resource ?? null; // 'iron' | 'gold' | 'crystal' | 'berry' | 'herb' | 'wheat' | null
+        this.season = props.season ?? 'summer'; // 'spring' | 'summer' | 'autumn' | 'winter'
         this.zoneOwner = props.zoneOwner ?? null; // Village ID or null
     }
 
