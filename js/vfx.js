@@ -68,6 +68,32 @@ export class ParticleSystem {
         p.shrink = shrink;
     }
 
+    /** Generic pooled radial particle burst (used for blood splatters, rising souls, footprints). */
+    spawnBurst(wx, wy, count = 4, opts = {}) {
+        const color = opts.color ?? '#ffffff';
+        const minSpeed = opts.minSpeed ?? 8;
+        const maxSpeed = opts.maxSpeed ?? 32;
+        const size = opts.size ?? 2;
+        const life = opts.life ?? 0.45;
+        const gravity = opts.gravity ?? 0;
+        const shrink = opts.shrink ?? true;
+        for (let i = 0; i < count; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = minSpeed + Math.random() * Math.max(0, maxSpeed - minSpeed);
+            this.emit(
+                wx,
+                wy,
+                Math.cos(angle) * speed,
+                Math.sin(angle) * speed,
+                size,
+                color,
+                life * (0.75 + Math.random() * 0.45),
+                gravity,
+                shrink
+            );
+        }
+    }
+
     /** Dramatic radial explosion burst with fire sparks and rising smoke. */
     spawnExplosion(wx, wy, scale = 1.0) {
         const sparkCount = Math.floor(24 * scale);
