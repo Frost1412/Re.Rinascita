@@ -707,6 +707,7 @@ function init() {
     });
 
     engine.start();
+    window.reRinascita = engine;
     window.worldBoxMini = engine;
 }
 
