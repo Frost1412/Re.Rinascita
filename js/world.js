@@ -260,6 +260,14 @@ export class World {
                 tile.vegetation = 0;
                 break;
 
+            case TileType.ASH:
+                this.lavaTiles.delete(tile);
+                this.extinguishTile(tile);
+                tile.type = TileType.ASH;
+                tile.vegetation = 0;
+                tile.moisture = 0.1;
+                break;
+
             case TileType.SNOW:
                 this.lavaTiles.delete(tile);
                 this.extinguishTile(tile);

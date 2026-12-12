@@ -152,6 +152,27 @@ export const ICONS = Object.freeze({
     ufo: svg(`<rect x="5" y="3" width="6" height="3" fill="#72efdd"/><rect x="2" y="6" width="12" height="4" fill="#adb5bd"/><rect x="4" y="5" width="8" height="1" fill="#e9ecef"/><rect x="4" y="8" width="2" height="1" fill="#ffd166"/><rect x="7" y="8" width="2" height="1" fill="#ffd166"/><rect x="10" y="8" width="2" height="1" fill="#ffd166"/><rect x="6" y="10" width="4" height="5" fill="rgba(114,239,221,0.55)"/>`),
     event_war: svg(`<rect x="3" y="3" width="2" height="2" fill="#e9ecef"/><rect x="5" y="5" width="2" height="2" fill="#e9ecef"/><rect x="7" y="7" width="2" height="2" fill="#ffd166"/><rect x="9" y="5" width="2" height="2" fill="#e9ecef"/><rect x="11" y="3" width="2" height="2" fill="#e9ecef"/><rect x="5" y="9" width="2" height="2" fill="#8d5524"/><rect x="9" y="9" width="2" height="2" fill="#8d5524"/>`),
     event_peace: svg(`<rect x="4" y="5" width="8" height="6" fill="#52d198"/><rect x="6" y="3" width="4" height="10" fill="#b7e4c7"/>`),
+    // New 6-Tab Icons
+    tab_flora: svg(`<rect x="7" y="9" width="2" height="6" fill="#2d6a4f"/><rect x="3" y="5" width="10" height="5" fill="#40916c"/><rect x="5" y="2" width="6" height="4" fill="#ffd166"/><rect x="7" y="3" width="2" height="2" fill="#fff3b0"/>`),
+    tab_realms: svg(`<rect x="2" y="9" width="12" height="4" fill="#d4a34a"/><rect x="3" y="5" width="2" height="4" fill="#ffd166"/><rect x="7" y="3" width="2" height="6" fill="#ffd166"/><rect x="11" y="5" width="2" height="4" fill="#ffd166"/><rect x="6" y="10" width="4" height="2" fill="#e63946"/>`),
+    tab_myths: svg(`<rect x="1" y="5" width="4" height="4" fill="#9b2226"/><rect x="11" y="5" width="4" height="4" fill="#9b2226"/><rect x="4" y="4" width="8" height="8" fill="#d00000"/><rect x="5" y="2" width="2" height="2" fill="#ffd166"/><rect x="9" y="2" width="2" height="2" fill="#ffd166"/><rect x="6" y="6" width="4" height="2" fill="#fff3b0"/>`),
+    // New Terrain Tiles
+    deep_water: svg(`<rect x="1" y="3" width="14" height="11" fill="#0f2838"/><rect x="2" y="5" width="12" height="2" fill="#1b4259"/><rect x="4" y="9" width="8" height="2" fill="#24668c"/>`),
+    shallow_water: svg(`<rect x="1" y="3" width="14" height="11" fill="#206c94"/><rect x="2" y="5" width="12" height="2" fill="#4cc9f0"/><rect x="5" y="9" width="6" height="2" fill="#b4e4f7"/>`),
+    ash: svg(`<rect x="1" y="5" width="14" height="9" fill="#3d3738"/><rect x="3" y="7" width="6" height="2" fill="#241f20"/><rect x="9" y="9" width="2" height="2" fill="#f45b20"/>`),
+    // Paintable Resource Icons
+    'res:gold': svg(`<rect x="3" y="6" width="10" height="7" fill="#5a3d10"/><rect x="4" y="5" width="8" height="6" fill="#ffd166"/><rect x="5" y="6" width="3" height="2" fill="#fff3b0"/>`),
+    'res:iron': svg(`<rect x="3" y="6" width="10" height="7" fill="#252a30"/><rect x="4" y="5" width="8" height="6" fill="#adb5bd"/><rect x="5" y="6" width="3" height="2" fill="#e9ecef"/>`),
+    'res:crystal': svg(`<rect x="5" y="2" width="6" height="12" fill="#134e5e"/><rect x="6" y="3" width="4" height="10" fill="#48bfe3"/><rect x="7" y="4" width="2" height="4" fill="#caf0f8"/>`),
+    'res:berry': svg(`<rect x="2" y="6" width="12" height="7" fill="#1e5c35"/><rect x="4" y="7" width="3" height="3" fill="#e63946"/><rect x="9" y="8" width="3" height="3" fill="#e63946"/><rect x="7" y="5" width="2" height="2" fill="#ff7b7b"/>`),
+    'res:herb': svg(`<rect x="7" y="8" width="2" height="6" fill="#1b4332"/><rect x="4" y="5" width="8" height="4" fill="#52b788"/><rect x="6" y="3" width="4" height="6" fill="#80ed99"/>`),
+    'res:wheat': svg(`<rect x="3" y="9" width="10" height="5" fill="#7f5539"/><rect x="4" y="4" width="2" height="7" fill="#ffd166"/><rect x="7" y="3" width="2" height="8" fill="#ffd166"/><rect x="10" y="4" width="2" height="7" fill="#ffd166"/>`),
+    // Diplomacy & Realm Powers
+    peace: svg(`<rect x="3" y="5" width="10" height="6" fill="#e9ecef"/><rect x="5" y="3" width="6" height="10" fill="#52d198"/><rect x="7" y="6" width="2" height="4" fill="#b7e4c7"/>`),
+    war: svg(`<rect x="3" y="3" width="2" height="2" fill="#f25f6a"/><rect x="5" y="5" width="2" height="2" fill="#e9ecef"/><rect x="7" y="7" width="2" height="2" fill="#ffd166"/><rect x="9" y="5" width="2" height="2" fill="#e9ecef"/><rect x="11" y="3" width="2" height="2" fill="#f25f6a"/><rect x="5" y="9" width="2" height="2" fill="#8d5524"/><rect x="9" y="9" width="2" height="2" fill="#8d5524"/>`),
+    inspire: svg(`<rect x="5" y="2" width="6" height="6" fill="#72efdd"/><rect x="6" y="3" width="4" height="4" fill="#ffffff"/><rect x="6" y="8" width="4" height="4" fill="#ffd166"/><rect x="7" y="12" width="2" height="2" fill="#adb5bd"/>`),
+    crown: svg(`<rect x="2" y="9" width="12" height="4" fill="#c5963e"/><rect x="3" y="5" width="2" height="4" fill="#ffd166"/><rect x="7" y="3" width="2" height="6" fill="#ffd166"/><rect x="11" y="5" width="2" height="4" fill="#ffd166"/><rect x="7" y="10" width="2" height="2" fill="#e63946"/>`),
+    nuke: svg(`<rect x="4" y="2" width="8" height="4" fill="#fff3b0"/><rect x="2" y="4" width="12" height="4" fill="#ffd166"/><rect x="6" y="8" width="4" height="5" fill="#ff7b00"/><rect x="3" y="12" width="10" height="2" fill="#d9480f"/>`),
 });
 
 export function getIcon(name) {

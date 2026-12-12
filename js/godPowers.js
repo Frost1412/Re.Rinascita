@@ -16,6 +16,11 @@ const TRIGGER_COOLDOWN_MS = Object.freeze({
     tnt: 220,
     crabzilla: 600,
     ufo: 600,
+    nuke: 700,
+    peace: 500,
+    war: 500,
+    inspire: 300,
+    crown: 300,
 });
 
 export class GodPowers {
@@ -37,6 +42,7 @@ export class GodPowers {
     handles(toolId) {
         return (
             toolId.startsWith('spawn:') ||
+            toolId.startsWith('res:') ||
             toolId === 'rain' ||
             toolId === 'acid' ||
             toolId === 'plague' ||
@@ -47,7 +53,12 @@ export class GodPowers {
             toolId === 'earthquake' ||
             toolId === 'tnt' ||
             toolId === 'crabzilla' ||
-            toolId === 'ufo'
+            toolId === 'ufo' ||
+            toolId === 'peace' ||
+            toolId === 'war' ||
+            toolId === 'inspire' ||
+            toolId === 'crown' ||
+            toolId === 'nuke'
         );
     }
 
@@ -81,6 +92,11 @@ export class GodPowers {
             return true;
         }
 
+        if (toolId.startsWith('res:')) {
+            const resType = toolId.slice(4);
+            return this._paintResource(tx, ty, r, resType, wx, wy);
+        }
+
         switch (toolId) {
             case 'rain':
                 return this._divineRain(tx, ty, r, wx, wy, ts);
@@ -104,6 +120,16 @@ export class GodPowers {
                 return this._crabzilla(tx, ty, wx, wy);
             case 'ufo':
                 return this._ufo(tx, ty, wx, wy);
+            case 'peace':
+                return this._forcePeace(wx, wy);
+            case 'war':
+                return this._forceWar(wx, wy);
+            case 'inspire':
+                return this._inspireVillage(tx, ty, wx, wy);
+            case 'crown':
+                return this._blessChampion(tx, ty, wx, wy);
+            case 'nuke':
+                return this._solarNova(tx, ty, wx, wy);
             default:
                 return false;
         }
@@ -420,6 +446,122 @@ export class GodPowers {
         });
         this.audio?.playHeal();
         this.world.logEvent('ufo', 'event.ufo', `(${cx},${cy})`);
+        return true;
+    }
+
+    _paintResource(cx, cy, r, resType, wx, wy) {
+        const w = this.world;
+        const rSq = (r + 0.35) * (r + 0.35);
+        let placed = 0;
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (dx * dx + dy * dy > rSq) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile || tile.isWater() || tile.type === TileType.LAVA) continue;
+                tile.resource = resType;
+                w.markDirty(tile);
+                placed++;
+            }
+        }
+        if (placed > 0) {
+            this.audio?.playPaint();
+            this.vfx.spawnHealSparkles(wx, wy, 14);
+        }
+        return placed > 0;
+    }
+
+    _forcePeace(wx, wy) {
+        for (const a of this.ai.villages) {
+            for (const b of this.ai.villages) {
+                if (a.id !== b.id) a.setRelation(b.id, 'peace');
+            }
+        }
+        this.vfx.spawnHealSparkles(wx, wy, 36);
+        this.audio?.playHeal();
+        this.world.logEvent('peace', 'event.peace', 'All Realms');
+        return true;
+    }
+
+    _forceWar(wx, wy) {
+        for (const a of this.ai.villages) {
+            for (const b of this.ai.villages) {
+                if (a.id !== b.id && a.race !== b.race) a.setRelation(b.id, 'war');
+            }
+        }
+        this.vfx.spawnExplosion(wx, wy, 0.7);
+        this.audio?.playLightning();
+        this.world.logEvent('war', 'event.war', 'All Realms');
+        return true;
+    }
+
+    _inspireVillage(cx, cy, wx, wy) {
+        const tile = this.world.getTile(cx, cy);
+        const village = tile && tile.zoneOwner !== null ? this.ai.getVillage(tile.zoneOwner) : null;
+        if (village) {
+            village.addTech(35, this.world);
+            this.vfx.spawnHealSparkles(wx, wy, 28);
+            this.audio?.playVillageFounded();
+            return true;
+        }
+        // Fallback: boost nearest village within 16 tiles
+        const near = this.ai.villages.find((v) => dist(v.centerX, v.centerY, cx, cy) <= 16);
+        if (near) {
+            near.addTech(35, this.world);
+            this.vfx.spawnHealSparkles((near.centerX + 0.5) * this.world.tileSize, (near.centerY + 0.5) * this.world.tileSize, 28);
+            this.audio?.playVillageFounded();
+            return true;
+        }
+        return false;
+    }
+
+    _blessChampion(cx, cy, wx, wy) {
+        const entity = this.ai.findNearestEntityAt(cx + 0.5, cy + 0.5, 3.0);
+        if (!entity) return false;
+        entity.infected = false;
+        if (!entity.traits.includes('veteran')) entity.traits.push('veteran');
+        if (!entity.traits.includes('strong')) entity.traits.push('strong');
+        entity.maxHp = Math.round(entity.maxHp * 1.35);
+        entity.hp = entity.maxHp;
+        entity.gainXp(25);
+        this.vfx.spawnHealSparkles(wx, wy, 18);
+        this.audio?.playHeal();
+        this.world.logEvent('crown', 'event.blessed', entity.name);
+        return true;
+    }
+
+    _solarNova(cx, cy, wx, wy) {
+        const w = this.world;
+        const r = 6;
+        this.vfx.spawnExplosion(wx, wy, 2.2);
+        this.vfx.addShake(18);
+        this.audio?.playExplosion(2.0);
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                const d = Math.hypot(dx, dy);
+                if (d > r + 0.3) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile) continue;
+                tile.resource = null;
+                w.extinguishTile(tile);
+                if (d < 2.2) {
+                    tile.type = TileType.LAVA;
+                    tile.temperature = 1;
+                    tile.moisture = 0;
+                    tile.vegetation = 0;
+                    w.lavaTiles.add(tile);
+                } else if (d < 4.5) {
+                    tile.type = TileType.ASH;
+                    tile.vegetation = 0;
+                    w.lavaTiles.delete(tile);
+                } else if (tile.isFlammable()) {
+                    w.igniteTile(tile, 65);
+                }
+                w.markDirty(tile);
+            }
+        }
+        this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, r + 2, 220, 4.5, false);
+        this.ai.damageBuildingsInRadius(cx + 0.5, cy + 0.5, r + 1.5, 9999);
+        this.world.logEvent('nuke', 'event.nuke', `(${cx},${cy})`);
         return true;
     }
 }

@@ -14,22 +14,15 @@ import { getIcon } from './icons.js';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 
 const TAB_CATEGORIES = Object.freeze({
-    terrain: ['sculpt', 'terrain', 'power'],
-    life: ['entity'],
-    disasters: ['nature', 'destroy'],
-    blessings: ['divine', 'utility'],
-});
-
-const TAB_TOOL_OVERRIDES = Object.freeze({
-    rain: 'blessings',
-    fire: 'disasters',
-    lava: 'terrain',
+    genesis: ['genesis'],
+    flora: ['flora'],
+    realms: ['realms'],
+    fauna: ['fauna'],
+    myths: ['myths'],
+    cataclysm: ['cataclysm'],
 });
 
 function toolBelongsToTab(tool, tabId) {
-    if (TAB_TOOL_OVERRIDES[tool.id]) {
-        return TAB_TOOL_OVERRIDES[tool.id] === tabId;
-    }
     return TAB_CATEGORIES[tabId]?.includes(tool.category) ?? false;
 }
 
@@ -73,6 +66,9 @@ function init() {
         if (textKey === 'event.village') return getIcon('village');
         if (textKey === 'event.crabzilla') return getIcon('crabzilla');
         if (textKey === 'event.ufo') return getIcon('ufo');
+        if (textKey === 'event.blessed') return getIcon('crown');
+        if (textKey === 'event.nuke') return getIcon('nuke');
+        if (textKey === 'event.tech') return getIcon('inspire');
         return getIcon('tab_blessings');
     };
 
@@ -305,11 +301,11 @@ function init() {
                     if (lastEventCount > 0 || stats.tick > 10) {
                         const detail = top.textKey === 'event.age' ? t(`age.${top.payload}`) : top.payload;
                         const variant =
-                            top.textKey === 'event.war' || top.textKey === 'event.crabzilla'
+                            top.textKey === 'event.war' || top.textKey === 'event.crabzilla' || top.textKey === 'event.nuke'
                                 ? 'war'
-                                : top.textKey === 'event.peace'
+                                : top.textKey === 'event.peace' || top.textKey === 'event.blessed'
                                 ? 'peace'
-                                : top.textKey === 'event.ufo'
+                                : top.textKey === 'event.ufo' || top.textKey === 'event.tech'
                                 ? 'ufo'
                                 : '';
                         pushEventPopup(eventIconFor(top.textKey), top.year, t(top.textKey), detail, variant);
@@ -327,7 +323,7 @@ function init() {
     });
 
     // Categorized toolbar builder
-    let activeTab = 'terrain';
+    let activeTab = 'genesis';
     const renderToolDock = (tabId) => {
         activeTab = tabId;
         toolDock.innerHTML = '';
@@ -454,10 +450,12 @@ function init() {
         });
 
         const tabIconMap = {
-            terrain: 'tab_terrain',
-            life: 'tab_life',
-            disasters: 'tab_disasters',
-            blessings: 'tab_blessings',
+            genesis: 'tab_terrain',
+            flora: 'tab_flora',
+            realms: 'tab_realms',
+            fauna: 'tab_life',
+            myths: 'tab_myths',
+            cataclysm: 'tab_disasters',
         };
         tabButtons.forEach((btn) => {
             const id = btn.dataset.tab;
