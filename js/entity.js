@@ -771,10 +771,10 @@ export class Entity {
                 }
             } else if (t.type === TileType.FOREST) {
                 resType = 'wood';
-                value = needWood ? 38 : 12;
+                value = needWood ? 36 : 10;
             } else if (t.type === TileType.MOUNTAIN) {
                 resType = 'stone';
-                value = needStone ? 35 : 10;
+                value = village.resources.stone < 10 ? 54 : (needStone ? 42 : 12);
             } else if (t.type === TileType.GRASS && needFood) {
                 resType = 'food';
                 value = 24;

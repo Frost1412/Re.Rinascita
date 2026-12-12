@@ -505,7 +505,13 @@ export class AISystem {
             if (monuments > 0 && Math.random() < dt * 0.16) {
                 v.stability = Math.min(100, v.stability + 1);
             }
-            if (workshops > 0 && Math.random() < dt * 0.25) {
+            const mines = v.countBuildings(BuildingType.MINE);
+            if (mines > 0 && Math.random() < dt * 0.45) {
+                v.resources.stone += 1;
+            } else if (v.resources.stone < 8 && Math.random() < dt * 0.32) {
+                v.resources.stone += 1; // Local cobblestone / quarry scavenging so flat-land villages never stall!
+            }
+            if (workshops > 0 && Math.random() < dt * 0.28) {
                 v.resources.iron += 1;
                 if (Math.random() < 0.35) v.resources.gold += 1;
             }

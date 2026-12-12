@@ -912,6 +912,30 @@ export class Renderer {
 
         for (let i = 0; i < ai.villages.length; i++) {
             const v = ai.villages[i];
+            // Draw interconnected race-styled pixel roads linking every building to the Town Hall!
+            const hallX = v.centerX * ts + 8;
+            const hallY = v.centerY * ts + 11;
+            const roadColor =
+                v.race === RaceId.ELF ? 'rgba(220, 232, 210, 0.52)' :
+                v.race === RaceId.DWARF ? 'rgba(92, 99, 108, 0.65)' :
+                v.race === RaceId.ORC ? 'rgba(138, 90, 58, 0.55)' :
+                'rgba(196, 178, 148, 0.58)';
+            ctx.strokeStyle = v.techLevel >= 6 ? 'rgba(114, 239, 221, 0.42)' : roadColor;
+            ctx.lineWidth = v.techLevel >= 4 ? 3 : 2;
+            ctx.beginPath();
+            for (let j = 0; j < v.buildings.length; j++) {
+                const b = v.buildings[j];
+                if (b.type === BuildingType.TOWN_HALL) continue;
+                const bx = b.x * ts + 8;
+                const by = b.y * ts + 11;
+                if (Math.hypot(bx - hallX, by - hallY) > ts * 14) continue;
+                // Orthogonal L-shaped village street connecting cleanly along grid
+                ctx.moveTo(hallX, hallY);
+                ctx.lineTo(bx, hallY);
+                ctx.lineTo(bx, by);
+            }
+            ctx.stroke();
+
             for (let j = 0; j < v.buildings.length; j++) {
                 const b = v.buildings[j];
                 const px = b.x * ts;
