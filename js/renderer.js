@@ -1103,268 +1103,393 @@ export class Renderer {
                 }
             }
 
-            switch (e.race) {
-                case RaceId.HUMAN:
-                    ctx.fillStyle = '#14100d';
-                    ctx.fillRect(wx - 3, wy - 7 + bob, 6, 9);
-                    // Animated 2-frame boots
-                    ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
-                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                    ctx.fillStyle = '#3a86ff';
-                    ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
-                    ctx.fillStyle = '#f2cc8f';
-                    ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
-                    ctx.fillStyle = isSoldier ? '#ced4da' : '#6f4e37'; // Knight helm vs hair
-                    ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
-                    if (isSoldier || fighting) {
-                        ctx.fillStyle = bladeColor;
-                        ctx.fillRect(wx + 3 + lunge, wy - 6 + bob, 1, 5);
-                        if (fighting && lunge > 0) {
-                            // Crisp pixel sword slash flash arc!
-                            ctx.fillStyle = 'rgba(255, 248, 210, 0.85)';
-                            ctx.fillRect(wx + 4, wy - 7 + bob, 3, 2);
-                            ctx.fillRect(wx + 5, wy - 5 + bob, 2, 2);
-                        }
-                        ctx.fillStyle = '#8d5524';
-                        ctx.fillRect(wx - 4, wy - 2 + bob, 2, 4); // Shield
-                    }
-                    break;
-
-                case RaceId.ELF:
-                    ctx.fillStyle = '#11291e';
-                    ctx.fillRect(wx - 3, wy - 8 + bob, 6, 10);
-                    ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
-                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                    ctx.fillStyle = '#2ec4b6';
-                    ctx.fillRect(wx - 2, wy - 3 + bob, 4, 5);
-                    ctx.fillStyle = '#f7e1c4';
-                    ctx.fillRect(wx - 2, wy - 7 + bob, 4, 4);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(wx - 2, wy - 8 + bob, 4, 2);
-                    if (isSoldier || fighting) {
-                        ctx.fillStyle = '#b08968';
-                        ctx.fillRect(wx + 3, wy - 6 + bob, 1, 5);
-                    }
-                    break;
-
-                case RaceId.DWARF:
-                    ctx.fillStyle = '#14100d';
-                    ctx.fillRect(wx - 4, wy - 6 + bob, 8, 8);
-                    ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
-                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                    ctx.fillStyle = '#c86d51';
-                    ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(wx - 3, wy - 5 + bob, 6, 2);
-                    ctx.fillStyle = '#ffd166'; // Helm horns
-                    ctx.fillRect(wx - 4, wy - 6 + bob, 1, 2);
-                    ctx.fillRect(wx + 3, wy - 6 + bob, 1, 2);
-                    ctx.fillStyle = '#8d5524';
-                    ctx.fillRect(wx - 3, wy - 3 + bob, 6, 3);
-                    if (isSoldier || fighting) {
-                        ctx.fillStyle = '#dee2e6';
-                        ctx.fillRect(wx + 4, wy - 5 + bob, 2, 2);
-                        ctx.fillRect(wx + 4, wy - 3 + bob, 1, 4);
-                    }
-                    break;
-
-                case RaceId.ORC:
-                    ctx.fillStyle = '#14100d';
-                    ctx.fillRect(wx - 4, wy - 8 + bob, 8, 10);
-                    ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
-                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                    ctx.fillStyle = '#d62828';
-                    ctx.fillRect(wx - 3, wy - 3 + bob, 6, 5);
-                    ctx.fillStyle = '#7cb518';
-                    ctx.fillRect(wx - 3, wy - 7 + bob, 6, 4);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(wx - 2, wy - 4 + bob, 1, 1);
-                    ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
-                    if (isSoldier || fighting) {
-                        ctx.fillStyle = '#adb5bd';
-                        ctx.fillRect(wx + 4, wy - 6 + bob, 2, 4);
-                    }
-                    break;
-
-                case RaceId.SHEEP:
-                    ctx.fillStyle = '#222222';
-                    ctx.fillRect(wx - 4, wy - 3 + bob, 8, 6);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
-                    ctx.fillStyle = '#495057';
-                    ctx.fillRect(wx + 2, wy - 2 + bob, 2, 2);
-                    break;
-
-                case RaceId.WOLF:
-                    ctx.fillStyle = '#1a1d20';
-                    ctx.fillRect(wx - 4, wy - 4 + bob, 9, 6);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(wx - 3, wy - 2 + bob, 7, 3);
-                    ctx.fillStyle = '#495057';
-                    ctx.fillRect(wx + 2, wy - 3 + bob, 2, 2);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(wx + 3, wy - 2 + bob, 1, 1);
-                    break;
-
-                case RaceId.DEMON:
-                    ctx.fillStyle = '#1a0606';
-                    ctx.fillRect(wx - 4, wy - 9 + bob, 8, 12);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(wx - 3, wy - 6 + bob, 6, 8);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(wx - 4, wy - 9 + bob, 2, 3);
-                    ctx.fillRect(wx + 2, wy - 9 + bob, 2, 3);
-                    ctx.fillStyle = '#fff3b0';
-                    ctx.fillRect(wx - 2, wy - 5 + bob, 1, 1);
-                    ctx.fillRect(wx + 1, wy - 5 + bob, 1, 1);
-                    break;
-
-                case RaceId.ZOMBIE:
-                    ctx.fillStyle = '#141a14';
-                    ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
-                    ctx.fillStyle = '#386641';
-                    ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
-                    ctx.fillStyle = '#6a994e';
-                    ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
-                    ctx.fillRect(wx + 2, wy - 2 + bob, 2, 1);
-                    break;
-
-                case RaceId.CHICKEN:
-                    ctx.fillStyle = '#18120e';
-                    ctx.fillRect(wx - 3, wy - 4 + bob, 6, 6);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(wx - 2, wy - 3 + bob, 4, 4);
-                    ctx.fillStyle = '#e63946'; // red comb
-                    ctx.fillRect(wx - 1, wy - 4 + bob, 2, 1);
-                    ctx.fillStyle = '#ffd166'; // beak
-                    ctx.fillRect(wx + 2, wy - 2 + bob, 2, 1);
-                    break;
-
-                case RaceId.BEAR:
-                    ctx.fillStyle = '#18120e';
-                    ctx.fillRect(wx - 5, wy - 6 + bob, 10, 9);
-                    ctx.fillStyle = '#6f4e37';
-                    ctx.fillRect(wx - 4, wy - 5 + bob, 8, 7);
-                    ctx.fillRect(wx - 4, wy - 6 + bob, 2, 2); // ear
-                    ctx.fillRect(wx + 2, wy - 6 + bob, 2, 2); // ear
-                    ctx.fillStyle = '#b08968'; // snout
-                    ctx.fillRect(wx - 1, wy - 3 + bob, 3, 2);
-                    break;
-
-                case RaceId.CRAB:
-                    ctx.fillStyle = '#4a0d12';
-                    ctx.fillRect(wx - 4, wy - 2 + bob, 8, 4);
-                    ctx.fillStyle = '#ff595e';
-                    ctx.fillRect(wx - 3, wy - 1 + bob, 6, 2);
-                    ctx.fillRect(wx - 4, wy - 3 + bob, 2, 2); // pincer
-                    ctx.fillRect(wx + 2, wy - 3 + bob, 2, 2); // pincer
-                    break;
-
-                case RaceId.SKELETON:
-                    ctx.fillStyle = '#18120e';
-                    ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
-                    ctx.fillStyle = '#e9ecef'; // skull & ribs
-                    ctx.fillRect(wx - 2, wy - 6 + bob, 4, 3);
-                    ctx.fillRect(wx - 1, wy - 2 + bob, 2, 4);
-                    ctx.fillStyle = '#18120e';
-                    ctx.fillRect(wx - 1, wy - 5 + bob, 1, 1);
-                    ctx.fillRect(wx + 1, wy - 5 + bob, 1, 1);
-                    break;
-
-                case RaceId.DRAGON: {
-                    const wing = Math.sin(e.bobPhase * 1.4) > 0 ? -2 : 2;
-                    // Massive shadow
-                    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-                    ctx.fillRect(wx - 8, wy + 4, 16, 4);
-                    // Flapping crimson wings
-                    ctx.fillStyle = '#6a040f';
-                    ctx.fillRect(wx - 12, wy - 9 + wing, 8, 5);
-                    ctx.fillRect(wx + 4, wy - 9 + wing, 8, 5);
-                    ctx.fillStyle = '#d00000';
-                    ctx.fillRect(wx - 11, wy - 8 + wing, 6, 3);
-                    ctx.fillRect(wx + 5, wy - 8 + wing, 6, 3);
-                    // Dragon body & head
-                    ctx.fillStyle = '#1a0606';
-                    ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
-                    ctx.fillStyle = '#d00000';
-                    ctx.fillRect(wx - 4, wy - 10 + bob, 8, 10);
-                    ctx.fillStyle = '#ff9f1c'; // glowing belly
-                    ctx.fillRect(wx - 2, wy - 5 + bob, 4, 5);
-                    ctx.fillStyle = '#ffd166'; // horns & eyes
-                    ctx.fillRect(wx - 4, wy - 12 + bob, 2, 2);
-                    ctx.fillRect(wx + 2, wy - 12 + bob, 2, 2);
-                    break;
-                }
-
-                case RaceId.GOLEM:
-                    ctx.fillStyle = '#1d2226';
-                    ctx.fillRect(wx - 7, wy - 12 + bob, 14, 15);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(wx - 6, wy - 11 + bob, 12, 13);
-                    ctx.fillStyle = '#52b788'; // moss shoulder
-                    ctx.fillRect(wx - 7, wy - 11 + bob, 4, 5);
-                    ctx.fillStyle = '#72efdd'; // glowing cyan core & eyes
-                    ctx.fillRect(wx - 3, wy - 9 + bob, 6, 2);
-                    ctx.fillRect(wx - 3, wy - 4 + bob, 6, 4);
-                    break;
-
-                case RaceId.CRABZILLA: {
-                    // COLOSSAL KAIJU CRAB BOSS with armored pincers & laser eyes!
-                    const clawBob = Math.round(Math.sin(e.bobPhase * 1.2) * 2);
-                    ctx.fillStyle = 'rgba(0,0,0,0.42)';
-                    ctx.fillRect(wx - 16, wy + 6, 32, 6);
-                    // Giant raised mechanical/chitinous pincers
-                    ctx.fillStyle = '#4a0408';
-                    ctx.fillRect(wx - 19, wy - 16 + clawBob, 10, 12);
-                    ctx.fillRect(wx + 9, wy - 16 - clawBob, 10, 12);
-                    ctx.fillStyle = '#d00000';
-                    ctx.fillRect(wx - 18, wy - 15 + clawBob, 8, 10);
-                    ctx.fillRect(wx + 10, wy - 15 - clawBob, 8, 10);
-                    ctx.fillStyle = '#ff595e';
-                    ctx.fillRect(wx - 17, wy - 14 + clawBob, 5, 4);
-                    ctx.fillRect(wx + 11, wy - 14 - clawBob, 5, 4);
-                    // Huge armored shell
-                    ctx.fillStyle = '#2d0608';
-                    ctx.fillRect(wx - 12, wy - 12 + bob, 24, 18);
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(wx - 11, wy - 11 + bob, 22, 16);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(wx - 9, wy - 9 + bob, 18, 11);
-                    // Glowing yellow laser eyes
-                    ctx.fillStyle = '#ffe066';
-                    ctx.fillRect(wx - 6, wy - 6 + bob, 4, 3);
-                    ctx.fillRect(wx + 2, wy - 6 + bob, 4, 3);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(wx - 5, wy - 5 + bob, 2, 1);
-                    ctx.fillRect(wx + 3, wy - 5 + bob, 2, 1);
-                    // Thick legs
-                    ctx.fillStyle = '#6a040f';
-                    ctx.fillRect(wx - 13, wy + 2 + step, 4, 5);
-                    ctx.fillRect(wx + 9, wy + 3 - step, 4, 5);
-                    break;
-                }
-            }
-
-            if (e.role === 'leader') {
-                ctx.fillStyle = '#ffd166';
-                ctx.fillRect(wx - 2, wy - 10 + bob, 5, 2);
-                ctx.fillRect(wx - 2, wy - 11 + bob, 1, 1);
-                ctx.fillRect(wx, wy - 11 + bob, 1, 1);
-                ctx.fillRect(wx + 2, wy - 11 + bob, 1, 1);
-            }
+            this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge);
 
             if (e.infected) {
                 ctx.fillStyle = '#9b5de5';
-                ctx.fillRect(wx - 1, wy - 12 + bob, 3, 2);
+                ctx.fillRect(wx - 1, wy - 13 + bob, 3, 2);
             }
 
             if (e.hp < e.maxHp) {
                 const ratio = Math.max(0, e.hp / e.maxHp);
                 ctx.fillStyle = '#0d0d0d';
-                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 3);
+                ctx.fillRect(wx - 5, wy - (e.role === 'leader' ? 14 : 11) + bob, 10, 3);
                 ctx.fillStyle = ratio > 0.5 ? '#52b788' : ratio > 0.25 ? '#f4a261' : '#e63946';
-                ctx.fillRect(wx - 4, wy - 9 + bob, Math.ceil(8 * ratio), 1);
+                ctx.fillRect(wx - 4, wy - (e.role === 'leader' ? 13 : 10) + bob, Math.ceil(8 * ratio), 1);
             }
+        }
+    }
+
+    /**
+     * Renders a crisp enlarged pixel-art portrait of an entity into a small UI avatar canvas (48x48).
+     */
+    renderEntityAvatar(avatarCanvas, e, ai) {
+        if (!avatarCanvas || !e) return;
+        const actx = avatarCanvas.getContext('2d');
+        const w = avatarCanvas.width;
+        const h = avatarCanvas.height;
+        actx.imageSmoothingEnabled = false;
+        actx.clearRect(0, 0, w, h);
+
+        // Subtle atmospheric backdrop matching role or infection
+        if (e.infected) {
+            actx.fillStyle = '#241333';
+        } else if (e.role === 'leader') {
+            actx.fillStyle = '#331d14';
+        } else if (e.role === 'soldier') {
+            actx.fillStyle = '#1b2430';
+        } else {
+            actx.fillStyle = '#182421';
+        }
+        actx.fillRect(0, 0, w, h);
+
+        // Soft radial highlight behind the portrait
+        actx.fillStyle = e.role === 'leader' ? 'rgba(255, 209, 102, 0.16)' : 'rgba(255, 255, 255, 0.06)';
+        actx.fillRect(6, 6, w - 12, h - 12);
+
+        // Pixelated scale factor (smaller bosses zoomed slightly out so they fit cleanly)
+        const scale = e.race === RaceId.CRABZILLA ? 1.15 : e.race === RaceId.DRAGON ? 1.85 : e.race === RaceId.GOLEM ? 2.3 : 3.2;
+        actx.save();
+        actx.translate(Math.round(w / 2), Math.round(h / 2 + (e.race === RaceId.CRABZILLA ? 6 : e.race === RaceId.CRAB ? 4 : 9)));
+        actx.scale(scale, scale);
+        this._drawSingleEntitySprite(actx, e, 0, 0, 0, 0, false, ai, 0);
+        actx.restore();
+    }
+
+    /**
+     * Draws a single entity pixel sprite with 4 visual variants per civilized race
+     * and full royal regalia (crimson-gold cape, jeweled crown, scepter) for leaders.
+     */
+    _drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge) {
+        const isSoldier = e.role === 'soldier' || e.role === 'leader';
+        const isLeader = e.role === 'leader';
+        const v = (e.variant ?? 0) % 4;
+        const vTier = e.villageId !== null ? (ai?.getVillage?.(e.villageId)?.techLevel ?? 1) : 1;
+        const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
+
+        // Flowing royal crimson-gold cape drawn behind Leaders of all civilized races
+        if (isLeader) {
+            const capeSway = step ? 1 : 0;
+            ctx.fillStyle = '#3b080e';
+            ctx.fillRect(wx - 5, wy - 4 + bob, 10, 7 + capeSway);
+            ctx.fillStyle = '#b5172e';
+            ctx.fillRect(wx - 4, wy - 3 + bob, 8, 5 + capeSway);
+            ctx.fillStyle = '#ffd166'; // golden trim hem
+            ctx.fillRect(wx - 4, wy + 1 + bob + capeSway, 8, 1);
+        }
+
+        switch (e.race) {
+            case RaceId.HUMAN: {
+                const tunics = ['#3a86ff', '#4f772d', '#8c2d4b', '#a96b3f'];
+                const hairs = ['#5c3d28', '#e9c46a', '#adb5bd', '#2d241f'];
+                ctx.fillStyle = '#14100d';
+                ctx.fillRect(wx - 3, wy - 7 + bob, 6, 9);
+                ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
+                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
+                ctx.fillStyle = isLeader ? '#9b2226' : tunics[v];
+                ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
+                if (isLeader) {
+                    ctx.fillStyle = '#ffd166'; // golden sash
+                    ctx.fillRect(wx - 1, wy - 2 + bob, 2, 3);
+                } else if (v === 3) {
+                    ctx.fillStyle = '#5c3d28'; // leather smith apron
+                    ctx.fillRect(wx - 2, wy + bob, 4, 2);
+                }
+                ctx.fillStyle = '#f2cc8f';
+                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
+                ctx.fillStyle = isSoldier && !isLeader ? '#ced4da' : hairs[v];
+                ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
+                // Variant 1 worker wears a charming wide straw sun hat
+                if (!isSoldier && v === 1) {
+                    ctx.fillStyle = '#e9c46a';
+                    ctx.fillRect(wx - 4, wy - 7 + bob, 8, 2);
+                    ctx.fillStyle = '#f4d35e';
+                    ctx.fillRect(wx - 2, wy - 8 + bob, 4, 1);
+                }
+                // Soldier red knight crest plume
+                if (isSoldier && !isLeader) {
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(wx - 1, wy - 9 + bob, 2, 2);
+                }
+                if (isSoldier || fighting) {
+                    ctx.fillStyle = isLeader ? '#ffd166' : bladeColor;
+                    ctx.fillRect(wx + 3 + lunge, wy - 6 + bob, 1, 5);
+                    if (isLeader) {
+                        ctx.fillStyle = '#e63946'; // ruby scepter gem
+                        ctx.fillRect(wx + 3 + lunge, wy - 7 + bob, 1, 1);
+                    }
+                    if (fighting && lunge > 0) {
+                        ctx.fillStyle = 'rgba(255, 248, 210, 0.85)';
+                        ctx.fillRect(wx + 4, wy - 7 + bob, 3, 2);
+                        ctx.fillRect(wx + 5, wy - 5 + bob, 2, 2);
+                    }
+                    ctx.fillStyle = isLeader ? '#ffd166' : '#8d5524';
+                    ctx.fillRect(wx - 4, wy - 2 + bob, 2, 4);
+                }
+                break;
+            }
+
+            case RaceId.ELF: {
+                const cloaks = ['#2ec4b6', '#386641', '#7b2cbf', '#6a994e'];
+                const hairs = ['#ffd166', '#8d5524', '#e9ecef', '#bc6c25'];
+                ctx.fillStyle = '#11291e';
+                ctx.fillRect(wx - 3, wy - 8 + bob, 6, 10);
+                ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
+                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
+                ctx.fillStyle = isLeader ? '#0f766e' : cloaks[v];
+                ctx.fillRect(wx - 2, wy - 3 + bob, 4, 5);
+                if (isLeader) {
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(wx - 2, wy - 3 + bob, 4, 1);
+                }
+                ctx.fillStyle = '#f7e1c4';
+                ctx.fillRect(wx - 2, wy - 7 + bob, 4, 4);
+                ctx.fillStyle = hairs[v];
+                ctx.fillRect(wx - 2, wy - 8 + bob, 4, 2);
+                // Druid hood for variant 1
+                if (!isLeader && v === 1) {
+                    ctx.fillStyle = '#2d6a4f';
+                    ctx.fillRect(wx - 3, wy - 8 + bob, 6, 2);
+                }
+                // Quiver on back for variant 3 ranger
+                if (v === 3) {
+                    ctx.fillStyle = '#7f5539';
+                    ctx.fillRect(wx - 4, wy - 4 + bob, 1, 4);
+                }
+                if (isSoldier || fighting) {
+                    ctx.fillStyle = isLeader ? '#72efdd' : '#b08968';
+                    ctx.fillRect(wx + 3 + lunge, wy - 6 + bob, 1, 5);
+                }
+                break;
+            }
+
+            case RaceId.DWARF: {
+                const tunics = ['#c86d51', '#495057', '#9b2226', '#2b4c7e'];
+                const beards = ['#8d5524', '#ced4da', '#d95d39', '#2b2d42'];
+                ctx.fillStyle = '#14100d';
+                ctx.fillRect(wx - 4, wy - 6 + bob, 8, 8);
+                ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
+                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
+                ctx.fillStyle = isLeader ? '#b5172e' : tunics[v];
+                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
+                ctx.fillStyle = v === 3 ? '#ffd166' : '#adb5bd';
+                ctx.fillRect(wx - 3, wy - 5 + bob, 6, 2);
+                // Gold horns for variants 0, 3 or leader
+                if (v === 0 || v === 3 || isLeader) {
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(wx - 4, wy - 6 + bob, 1, 2);
+                    ctx.fillRect(wx + 3, wy - 6 + bob, 1, 2);
+                }
+                // Glowing miner headlamp for variant 1
+                if (v === 1 && !isLeader) {
+                    ctx.fillStyle = '#ffe066';
+                    ctx.fillRect(wx - 1, wy - 5 + bob, 2, 1);
+                }
+                ctx.fillStyle = beards[v];
+                ctx.fillRect(wx - 3, wy - 3 + bob, 6, 3);
+                if (isSoldier || fighting) {
+                    ctx.fillStyle = isLeader ? '#ffd166' : '#dee2e6';
+                    ctx.fillRect(wx + 4 + lunge, wy - 5 + bob, 2, 2);
+                    ctx.fillRect(wx + 4 + lunge, wy - 3 + bob, 1, 4);
+                }
+                break;
+            }
+
+            case RaceId.ORC: {
+                const warpaint = ['#d62828', '#b08968', '#343a40', '#ca6702'];
+                const skins = ['#7cb518', '#5c8a14', '#94d23c', '#52b788'];
+                ctx.fillStyle = '#14100d';
+                ctx.fillRect(wx - 4, wy - 8 + bob, 8, 10);
+                ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
+                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
+                ctx.fillStyle = isLeader ? '#6a040f' : warpaint[v];
+                ctx.fillRect(wx - 3, wy - 3 + bob, 6, 5);
+                ctx.fillStyle = skins[v];
+                ctx.fillRect(wx - 3, wy - 7 + bob, 6, 4);
+                // Tusks
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx - 2, wy - 4 + bob, 1, 1);
+                ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
+                // Mohawk crest for variant 2 berserker
+                if (v === 2 && !isLeader) {
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(wx - 1, wy - 9 + bob, 2, 2);
+                }
+                // Skull pauldron for variant 1
+                if (v === 1) {
+                    ctx.fillStyle = '#e9ecef';
+                    ctx.fillRect(wx - 4, wy - 3 + bob, 2, 2);
+                }
+                if (isSoldier || fighting) {
+                    ctx.fillStyle = v === 3 ? '#72efdd' : '#adb5bd';
+                    ctx.fillRect(wx + 4 + lunge, wy - 6 + bob, 2, 4);
+                }
+                break;
+            }
+
+            case RaceId.SHEEP:
+                ctx.fillStyle = '#222222';
+                ctx.fillRect(wx - 4, wy - 3 + bob, 8, 6);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
+                ctx.fillStyle = '#495057';
+                ctx.fillRect(wx + 2, wy - 2 + bob, 2, 2);
+                break;
+
+            case RaceId.WOLF:
+                ctx.fillStyle = '#1a1d20';
+                ctx.fillRect(wx - 4, wy - 4 + bob, 9, 6);
+                ctx.fillStyle = '#adb5bd';
+                ctx.fillRect(wx - 3, wy - 2 + bob, 7, 3);
+                ctx.fillStyle = '#495057';
+                ctx.fillRect(wx + 2, wy - 3 + bob, 2, 2);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx + 3, wy - 2 + bob, 1, 1);
+                break;
+
+            case RaceId.DEMON:
+                ctx.fillStyle = '#1a0606';
+                ctx.fillRect(wx - 4, wy - 9 + bob, 8, 12);
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(wx - 3, wy - 6 + bob, 6, 8);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 4, wy - 9 + bob, 2, 3);
+                ctx.fillRect(wx + 2, wy - 9 + bob, 2, 3);
+                ctx.fillStyle = '#fff3b0';
+                ctx.fillRect(wx - 2, wy - 5 + bob, 1, 1);
+                ctx.fillRect(wx + 1, wy - 5 + bob, 1, 1);
+                break;
+
+            case RaceId.ZOMBIE:
+                ctx.fillStyle = '#141a14';
+                ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
+                ctx.fillStyle = '#386641';
+                ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
+                ctx.fillStyle = '#6a994e';
+                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
+                ctx.fillRect(wx + 2, wy - 2 + bob, 2, 1);
+                break;
+
+            case RaceId.CHICKEN:
+                ctx.fillStyle = '#18120e';
+                ctx.fillRect(wx - 3, wy - 4 + bob, 6, 6);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx - 2, wy - 3 + bob, 4, 4);
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(wx - 1, wy - 4 + bob, 2, 1);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx + 2, wy - 2 + bob, 2, 1);
+                break;
+
+            case RaceId.BEAR:
+                ctx.fillStyle = '#18120e';
+                ctx.fillRect(wx - 5, wy - 6 + bob, 10, 9);
+                ctx.fillStyle = '#6f4e37';
+                ctx.fillRect(wx - 4, wy - 5 + bob, 8, 7);
+                ctx.fillRect(wx - 4, wy - 6 + bob, 2, 2);
+                ctx.fillRect(wx + 2, wy - 6 + bob, 2, 2);
+                ctx.fillStyle = '#b08968';
+                ctx.fillRect(wx - 1, wy - 3 + bob, 3, 2);
+                break;
+
+            case RaceId.CRAB:
+                ctx.fillStyle = '#4a0d12';
+                ctx.fillRect(wx - 4, wy - 2 + bob, 8, 4);
+                ctx.fillStyle = '#ff595e';
+                ctx.fillRect(wx - 3, wy - 1 + bob, 6, 2);
+                ctx.fillRect(wx - 4, wy - 3 + bob, 2, 2);
+                ctx.fillRect(wx + 2, wy - 3 + bob, 2, 2);
+                break;
+
+            case RaceId.SKELETON:
+                ctx.fillStyle = '#18120e';
+                ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
+                ctx.fillStyle = '#e9ecef';
+                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 3);
+                ctx.fillRect(wx - 1, wy - 2 + bob, 2, 4);
+                ctx.fillStyle = '#18120e';
+                ctx.fillRect(wx - 1, wy - 5 + bob, 1, 1);
+                ctx.fillRect(wx + 1, wy - 5 + bob, 1, 1);
+                break;
+
+            case RaceId.DRAGON: {
+                const wing = Math.sin(e.bobPhase * 1.4) > 0 ? -2 : 2;
+                ctx.fillStyle = 'rgba(0,0,0,0.3)';
+                ctx.fillRect(wx - 8, wy + 4, 16, 4);
+                ctx.fillStyle = '#6a040f';
+                ctx.fillRect(wx - 12, wy - 9 + wing, 8, 5);
+                ctx.fillRect(wx + 4, wy - 9 + wing, 8, 5);
+                ctx.fillStyle = '#d00000';
+                ctx.fillRect(wx - 11, wy - 8 + wing, 6, 3);
+                ctx.fillRect(wx + 5, wy - 8 + wing, 6, 3);
+                ctx.fillStyle = '#1a0606';
+                ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
+                ctx.fillStyle = '#d00000';
+                ctx.fillRect(wx - 4, wy - 10 + bob, 8, 10);
+                ctx.fillStyle = '#ff9f1c';
+                ctx.fillRect(wx - 2, wy - 5 + bob, 4, 5);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 4, wy - 12 + bob, 2, 2);
+                ctx.fillRect(wx + 2, wy - 12 + bob, 2, 2);
+                break;
+            }
+
+            case RaceId.GOLEM:
+                ctx.fillStyle = '#1d2226';
+                ctx.fillRect(wx - 7, wy - 12 + bob, 14, 15);
+                ctx.fillStyle = '#6c757d';
+                ctx.fillRect(wx - 6, wy - 11 + bob, 12, 13);
+                ctx.fillStyle = '#52b788';
+                ctx.fillRect(wx - 7, wy - 11 + bob, 4, 5);
+                ctx.fillStyle = '#72efdd';
+                ctx.fillRect(wx - 3, wy - 9 + bob, 6, 2);
+                ctx.fillRect(wx - 3, wy - 4 + bob, 6, 4);
+                break;
+
+            case RaceId.CRABZILLA: {
+                const clawBob = Math.round(Math.sin(e.bobPhase * 1.2) * 2);
+                ctx.fillStyle = 'rgba(0,0,0,0.42)';
+                ctx.fillRect(wx - 16, wy + 6, 32, 6);
+                ctx.fillStyle = '#4a0408';
+                ctx.fillRect(wx - 19, wy - 16 + clawBob, 10, 12);
+                ctx.fillRect(wx + 9, wy - 16 - clawBob, 10, 12);
+                ctx.fillStyle = '#d00000';
+                ctx.fillRect(wx - 18, wy - 15 + clawBob, 8, 10);
+                ctx.fillRect(wx + 10, wy - 15 - clawBob, 8, 10);
+                ctx.fillStyle = '#ff595e';
+                ctx.fillRect(wx - 17, wy - 14 + clawBob, 5, 4);
+                ctx.fillRect(wx + 11, wy - 14 - clawBob, 5, 4);
+                ctx.fillStyle = '#2d0608';
+                ctx.fillRect(wx - 12, wy - 12 + bob, 24, 18);
+                ctx.fillStyle = '#9b2226';
+                ctx.fillRect(wx - 11, wy - 11 + bob, 22, 16);
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(wx - 9, wy - 9 + bob, 18, 11);
+                ctx.fillStyle = '#ffe066';
+                ctx.fillRect(wx - 6, wy - 6 + bob, 4, 3);
+                ctx.fillRect(wx + 2, wy - 6 + bob, 4, 3);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx - 5, wy - 5 + bob, 2, 1);
+                ctx.fillRect(wx + 3, wy - 5 + bob, 2, 1);
+                ctx.fillStyle = '#6a040f';
+                ctx.fillRect(wx - 13, wy + 2 + step, 4, 5);
+                ctx.fillRect(wx + 9, wy + 3 - step, 4, 5);
+                break;
+            }
+        }
+
+        // Tall jeweled royal crown on top of Leaders
+        if (isLeader) {
+            ctx.fillStyle = '#78500a';
+            ctx.fillRect(wx - 3, wy - 10 + bob, 6, 3);
+            ctx.fillStyle = '#ffd166';
+            ctx.fillRect(wx - 3, wy - 10 + bob, 6, 2);
+            ctx.fillRect(wx - 3, wy - 12 + bob, 1, 2);
+            ctx.fillRect(wx, wy - 13 + bob, 1, 3);
+            ctx.fillRect(wx + 2, wy - 12 + bob, 1, 2);
+            // Center ruby gem
+            ctx.fillStyle = '#e63946';
+            ctx.fillRect(wx, wy - 10 + bob, 1, 1);
         }
     }
 

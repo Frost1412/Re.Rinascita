@@ -221,6 +221,31 @@ export class Engine {
         return this.followTarget;
     }
 
+    /** Smoothly lerps camera position & close-up zoom onto the pinned entity/village. */
+    _updateFollowCamera(dt) {
+        if (!this.followTarget || (!this.inspectedEntity && !this.inspectedTile)) return;
+        let tx = null;
+        let ty = null;
+        let targetZoom = this.camera.zoom;
+
+        if (this.inspectedEntity && this.inspectedEntity.isAlive()) {
+            tx = this.inspectedEntity.x * this.world.tileSize;
+            ty = this.inspectedEntity.y * this.world.tileSize;
+            targetZoom = 2.6; // Close-up cinematic portrait zoom!
+        } else if (this.inspectedTile) {
+            tx = (this.inspectedTile.x + 0.5) * this.world.tileSize;
+            ty = (this.inspectedTile.y + 0.5) * this.world.tileSize;
+            targetZoom = Math.max(this.camera.zoom, 1.5);
+        }
+        if (tx !== null && ty !== null) {
+            const lerpAmt = Math.min(1, dt * 6);
+            this.camera.x += (tx - this.camera.x) * lerpAmt;
+            this.camera.y += (ty - this.camera.y) * lerpAmt;
+            this.camera.zoom += (targetZoom - this.camera.zoom) * Math.min(1, dt * 4.5);
+            this.camera.clamp();
+        }
+    }
+
     /** Sets the brush radius in tiles. */
     setBrushSize(radius) {
         this.brushSize = radius;
@@ -277,24 +302,8 @@ export class Engine {
         // Smooth keyboard camera panning independent of pause/time-scale
         this.input.updateCameraKeyboardPan(dt);
 
-        // Smooth camera tracking when following a targeted NPC or Village
-        if (this.followTarget && (this.inspectedEntity || this.inspectedTile)) {
-            let tx = null;
-            let ty = null;
-            if (this.inspectedEntity && this.inspectedEntity.isAlive()) {
-                tx = this.inspectedEntity.x * this.world.tileSize;
-                ty = this.inspectedEntity.y * this.world.tileSize;
-            } else if (this.inspectedTile) {
-                tx = (this.inspectedTile.x + 0.5) * this.world.tileSize;
-                ty = (this.inspectedTile.y + 0.5) * this.world.tileSize;
-            }
-            if (tx !== null && ty !== null) {
-                const lerpAmt = Math.min(1, dt * 6);
-                this.camera.x += (tx - this.camera.x) * lerpAmt;
-                this.camera.y += (ty - this.camera.y) * lerpAmt;
-                this.camera.clamp();
-            }
-        }
+        // Smooth camera tracking & close-up zoom when following a targeted NPC or Village
+        this._updateFollowCamera(dt);
 
         // Fixed-timestep simulation ticks scaled by time speed
         if (this.speed > 0) {

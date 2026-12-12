@@ -70,6 +70,7 @@ export class SaveManager {
             level: e.level,
             xp: e.xp,
             role: e.role,
+            variant: e.variant ?? 0,
             traits: [...e.traits],
             infected: e.infected,
             villageId: e.villageId,
@@ -214,6 +215,7 @@ export class SaveManager {
                 e.level = se.level ?? 1;
                 e.xp = se.xp ?? 0;
                 e.role = se.role ?? e.role;
+                e.variant = se.variant ?? 0;
                 if (Array.isArray(se.traits)) e.traits = [...se.traits];
                 e.infected = Boolean(se.infected);
                 if (se.inventory) e.inventory = { ...e.inventory, ...se.inventory };

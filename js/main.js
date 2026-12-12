@@ -224,7 +224,9 @@ function init() {
         const building = engine.ai.getBuildingAt(tile.x, tile.y);
         const sections = [];
 
+        let avatarEntity = null;
         if (entity && entity.isAlive()) {
+            avatarEntity = entity;
             const entVillage = entity.villageId !== null ? engine.ai.getVillage(entity.villageId) : null;
             const stateLabel = t(`state.${entity.state}`);
             const status = entity.infected ? `${stateLabel} (${t('status.infected')})` : stateLabel;
@@ -232,17 +234,52 @@ function init() {
                 ? `<div class="trait-pills">${entity.traits.map((id) => `<span class="trait-pill">${TRAIT_DEFS[id]?.icon ?? ''} ${t(`trait.${id}`)}</span>`).join('')}</div>`
                 : '';
 
+            const hpPct = Math.max(0, Math.min(100, (entity.hp / Math.max(1, entity.maxHp)) * 100));
+            const xpNeed = Math.max(1, entity.level * 25);
+            const xpPct = Math.max(0, Math.min(100, (entity.xp / xpNeed) * 100));
+            const hungerVal = Math.max(0, Math.min(100, Math.round(entity.hunger ?? 100)));
+            const dmgVal = typeof entity.getDamage === 'function' ? entity.getDamage(engine.ai) : 0;
+            const spdVal = typeof entity.getSpeed === 'function' ? entity.getSpeed(engine.ai).toFixed(2) : '0.00';
+
             sections.push(`
-                <div class="insp-section">
-                    <div class="insp-section-title">${t('insp.entity')}: ${entity.name}</div>
-                    <div class="insp-row"><span>${t('insp.race')}</span><strong>${t(`race.${entity.race}`)}</strong></div>
-                    <div class="insp-row"><span>${t('insp.role')}</span><strong>${entity.role === 'leader' ? '👑 ' : ''}${t(`role.${entity.role}`)}</strong></div>
-                    <div class="insp-row"><span>${t('insp.level')}</span><strong>Lv.${entity.level} (${entity.xp} XP)</strong></div>
-                    <div class="insp-row"><span>${t('insp.age')}</span><strong>${Math.floor(entity.age)} / ${Math.floor(entity.maxAge)}</strong></div>
-                    <div class="insp-row"><span>${t('insp.hp')}</span><strong>${Math.ceil(entity.hp)} / ${entity.maxHp}</strong></div>
-                    <div class="insp-row"><span>${t('insp.kills')}</span><strong>${entity.kills}</strong></div>
+                <div class="char-sheet">
+                    <div class="char-sheet-head">
+                        <div class="char-avatar-wrap${entity.role === 'leader' ? ' is-leader' : ''}">
+                            <canvas id="inspAvatar" width="48" height="48" class="char-avatar"></canvas>
+                        </div>
+                        <div class="char-identity">
+                            <div class="char-name">${entity.name}</div>
+                            <div class="char-sub">${t(`race.${entity.race}`)}${entVillage ? ` · ${entVillage.name}` : ` · ${t('insp.wild')}`}</div>
+                            <div class="char-badge-row">
+                                <span class="char-lv-badge">Lv.${entity.level}</span>
+                                <span class="char-role-badge">${entity.role === 'leader' ? '👑 ' : ''}${t(`role.${entity.role}`)}</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="char-bars">
+                        <div class="stat-bar-row">
+                            <span class="stat-bar-label">HP</span>
+                            <div class="stat-bar-track"><div class="stat-bar-fill stat-bar-hp" style="width:${hpPct.toFixed(1)}%"></div></div>
+                            <span class="stat-bar-val">${Math.ceil(entity.hp)}/${entity.maxHp}</span>
+                        </div>
+                        <div class="stat-bar-row">
+                            <span class="stat-bar-label">XP</span>
+                            <div class="stat-bar-track"><div class="stat-bar-fill stat-bar-xp" style="width:${xpPct.toFixed(1)}%"></div></div>
+                            <span class="stat-bar-val">${entity.xp}/${xpNeed}</span>
+                        </div>
+                        <div class="stat-bar-row">
+                            <span class="stat-bar-label">FD</span>
+                            <div class="stat-bar-track"><div class="stat-bar-fill stat-bar-hunger" style="width:${hungerVal}%"></div></div>
+                            <span class="stat-bar-val">${hungerVal}%</span>
+                        </div>
+                    </div>
+                    <div class="char-grid">
+                        <div class="char-stat-box"><span>${t('insp.age')}</span><strong>${Math.floor(entity.age)}</strong></div>
+                        <div class="char-stat-box"><span>DMG</span><strong>${dmgVal}</strong></div>
+                        <div class="char-stat-box"><span>SPD</span><strong>${spdVal}</strong></div>
+                        <div class="char-stat-box"><span>${t('insp.kills')}</span><strong>${entity.kills}</strong></div>
+                    </div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
-                    <div class="insp-row"><span>${t('insp.villageLabel')}</span><strong>${entVillage ? entVillage.name : t('insp.wild')}</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
                     ${traitHtml}
                 </div>
@@ -289,6 +326,12 @@ function init() {
         `);
 
         inspectorBody.innerHTML = sections.join('');
+        if (avatarEntity) {
+            const avatarCanvas = document.getElementById('inspAvatar');
+            if (avatarCanvas) {
+                engine.renderer.renderEntityAvatar(avatarCanvas, avatarEntity, engine.ai);
+            }
+        }
         inspectorCard.classList.remove('is-hidden');
     };
 

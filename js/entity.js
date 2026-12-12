@@ -51,6 +51,7 @@ export class Entity {
         this.level = 1;
         this.xp = 0;
         this.role = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'soldier' | 'worker' | 'wild'
+        this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.traits = [];
         // Grant innate species traits first
         if (Array.isArray(def.innateTraits)) {
