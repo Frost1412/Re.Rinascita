@@ -50,6 +50,7 @@ export class SimulationRules {
         const snapshot = Array.from(world.burningTiles);
         const wx = world.wind.x;
         const wy = world.wind.y;
+        const fireMult = world.currentAge?.fireMult ?? 1.0;
 
         for (let i = 0; i < snapshot.length; i++) {
             const tile = snapshot[i];
@@ -62,8 +63,8 @@ export class SimulationRules {
             tile.temperature = Math.min(1, tile.temperature + 0.02);
             tile.moisture = Math.max(0, tile.moisture - 0.015);
 
-            // Attempt to spread to orthogonal flammable neighbors biased by wind
-            if (tile.fireDuration > 8 && Math.random() < 0.08) {
+            // Attempt to spread to orthogonal flammable neighbors biased by wind (respects World Law)
+            if (world.laws.fireSpread && tile.fireDuration > 8 && Math.random() < 0.08 * fireMult) {
                 const dir = ORTHO_DIRS[Math.floor(Math.random() * 4)];
                 const neighbor = world.getTile(tile.x + dir.dx, tile.y + dir.dy);
 

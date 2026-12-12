@@ -262,18 +262,39 @@ export class AISystem {
 
             if (v.expansionTimer >= 4.0) {
                 v.expansionTimer = 0;
-                v.tryExpand(this.world);
+                if (this.world.laws.expansion) v.tryExpand(this.world);
             }
 
             if (v.planTimer >= 5.5) {
                 v.planTimer = 0;
-                v.tryPlanBuilding(this.world);
+                if (this.world.laws.expansion) v.tryPlanBuilding(this.world);
             }
 
-            // Natural population growth when housing & food allow
-            if (v.growthTimer >= 8.0) {
+            // Assign roles organically (1 Leader, ~25% Soldiers, rest Workers)
+            let hasLeader = false;
+            const members = this.entities.filter((e) => e.villageId === v.id && e.isAlive());
+            for (const m of members) {
+                if (m.role === 'leader') hasLeader = true;
+            }
+            if (!hasLeader && members.length > 0) {
+                // Crown highest-level / highest-kill citizen as Leader
+                members.sort((a, b) => (b.level - a.level) || (b.kills - a.kills));
+                members[0].role = 'leader';
+            }
+            const targetSoldiers = Math.max(1, Math.floor(members.length * 0.25));
+            let soldierCount = members.filter((m) => m.role === 'soldier').length;
+            for (const m of members) {
+                if (soldierCount >= targetSoldiers) break;
+                if (m.role === 'worker') {
+                    m.role = 'soldier';
+                    soldierCount++;
+                }
+            }
+
+            // Natural population growth when housing & food allow (scaled by World Age)
+            if (v.growthTimer >= 7.5 / (this.world.currentAge?.growthMult ?? 1)) {
                 v.growthTimer = 0;
-                if (v.population < v.maxPop && v.resources.food >= 10 && this.entities.length < this.maxEntities) {
+                if (v.population < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
                     v.resources.food -= 4;
                     this.spawnEntity(v.race, v.centerX + 0.5, v.centerY + 0.5, v.id);
                 }
@@ -346,13 +367,15 @@ export class AISystem {
                     member.villageId = village.id;
                 }
                 this.audio?.playVillageFounded();
+                this.world.logEvent('🏰', 'event.village', `${village.name} (${village.race})`);
                 break; // Found at most 1 village per check cycle
             }
         }
     }
 
     _updateDiplomacy() {
-        if (this.villages.length < 2) return;
+        if (!this.world.laws.diplomacy || this.villages.length < 2) return;
+        const aggMult = this.world.currentAge?.aggMult ?? 1.0;
         for (let i = 0; i < this.villages.length; i++) {
             for (let j = i + 1; j < this.villages.length; j++) {
                 const a = this.villages[i];
@@ -365,17 +388,32 @@ export class AISystem {
 
                 const agg = (RACES[a.race].aggression + RACES[b.race].aggression) * 0.5;
                 if (a.isAtWarWith(b.id)) {
-                    // Small chance to broker peace
                     if (Math.random() < 0.14) {
                         a.setRelation(b.id, 'peace');
                         b.setRelation(a.id, 'peace');
+                        this.world.logEvent('☮', 'event.peace', `${a.name} ↔ ${b.name}`);
                     }
-                } else if (Math.random() < agg * 0.22) {
+                } else if (Math.random() < agg * 0.22 * aggMult) {
                     a.setRelation(b.id, 'war');
                     b.setRelation(a.id, 'war');
+                    this.world.logEvent('⚔', 'event.war', `${a.name} vs ${b.name}`);
                 }
             }
         }
+    }
+
+    findNearestSameRace(entity, maxRange) {
+        let best = null;
+        let bestDist = maxRange;
+        this._forEntitiesInRadius(entity.x, entity.y, maxRange, (other) => {
+            if (other.id === entity.id || !other.isAlive() || other.race !== entity.race) return;
+            const d = dist(entity.x, entity.y, other.x, other.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = other;
+            }
+        });
+        return best;
     }
 
     // =========================================================================

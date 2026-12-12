@@ -7,6 +7,7 @@
 import { CONFIG, TileType } from './config.js';
 import { TerrainGenerator } from './terrainGenerator.js';
 import { SimulationRules } from './simulationRules.js';
+import { WORLD_AGES } from './race.js';
 
 /**
  * Represents a single cell in the world grid.
@@ -80,6 +81,23 @@ export class World {
         /** Normalized wind direction vector influencing fire spread */
         const windAngle = Math.random() * Math.PI * 2;
         this.wind = { x: Math.cos(windAngle), y: Math.sin(windAngle) };
+
+        /** WorldBox-style World Laws toggleable at runtime */
+        this.laws = {
+            diplomacy: true,
+            hunger: true,
+            aging: true,
+            fireSpread: true,
+            expansion: true,
+            plagueSpread: true,
+        };
+
+        /** WorldBox-style rotating Historical Ages */
+        this.ageIndex = 0;
+        this.ageTimer = 0;
+
+        /** Compact History Chronicle log (most recent first) */
+        this.events = [];
 
         this.tickCount = 0;
 
@@ -346,11 +364,29 @@ export class World {
         return changed;
     }
 
+    /** Current world age definition object. */
+    get currentAge() {
+        return WORLD_AGES[this.ageIndex % WORLD_AGES.length];
+    }
+
+    /** Logs a chronicle event (kept capped at 24 entries). */
+    logEvent(icon, textKey, payload = '') {
+        const year = Math.floor(this.tickCount / 120) + 1;
+        this.events.unshift({ year, icon, textKey, payload });
+        if (this.events.length > 24) this.events.pop();
+    }
+
     /**
      * Advances the world simulation by one fixed tick.
      */
     step() {
         this.tickCount++;
+        this.ageTimer++;
+        if (this.ageTimer >= 480) {
+            this.ageTimer = 0;
+            this.ageIndex = (this.ageIndex + 1) % WORLD_AGES.length;
+            this.logEvent(this.currentAge.icon, 'event.age', this.currentAge.id);
+        }
         this.simulation.step(this);
     }
 }

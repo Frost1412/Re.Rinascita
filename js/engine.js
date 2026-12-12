@@ -320,6 +320,7 @@ export class Engine {
             fps: this.fps,
             tick: this.world.tickCount,
             year: Math.floor(this.world.tickCount / 120) + 1,
+            age: this.world.currentAge,
             speed: this.speed,
             zoom: this.camera.zoom,
             seed: this.world.seed,
@@ -329,6 +330,7 @@ export class Engine {
             entities: this.ai.entities.length,
             popByRace: this.ai.getPopulationByRace(),
             villages: this.ai.villages.length,
+            events: this.world.events,
             hoverTile: tile,
         });
     }

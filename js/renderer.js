@@ -424,9 +424,14 @@ export class Renderer {
 
         ctx.restore();
 
-        // 8. Subtle screen-space Day/Night atmospheric tint
+        // 8. Subtle screen-space World Age + Day/Night atmospheric tint
+        const ageTint = this.world.currentAge?.tint;
+        if (ageTint) {
+            ctx.fillStyle = ageTint;
+            ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
+        }
         if (nightFactor > 0.02) {
-            ctx.fillStyle = `rgba(12, 24, 52, ${(nightFactor * 0.26).toFixed(3)})`;
+            ctx.fillStyle = `rgba(12, 24, 52, ${(nightFactor * 0.24).toFixed(3)})`;
             ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
         }
     }
@@ -745,6 +750,15 @@ export class Renderer {
                     ctx.fillStyle = '#e9ecef';
                     ctx.fillRect(wx + 3, wy - 5 + bob, 1, 4);
                 }
+            }
+
+            // Golden crown above Village Leader!
+            if (e.role === 'leader') {
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 2, wy - 9 + bob, 4, 2);
+                ctx.fillRect(wx - 2, wy - 10 + bob, 1, 1);
+                ctx.fillRect(wx, wy - 10 + bob, 1, 1);
+                ctx.fillRect(wx + 1, wy - 10 + bob, 1, 1);
             }
 
             // Infection indicator

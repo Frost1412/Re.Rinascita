@@ -1,13 +1,14 @@
 /**
- * Race, animal, and monster definitions for WorldBox Mini.
- * Balanced around WorldBox traits:
+ * Race, animal, monster, and Unit Trait definitions for RE.Rinascita.
+ * Modeled after WorldBox's core sandbox design:
  * - Humans: balanced all-rounders
  * - Elves: fast, forest-friendly
  * - Dwarves: sturdy mountain miners
  * - Orcs: aggressive, high HP raiders
- * - Sheep: peaceful grazers
- * - Wolves: pack predators hunting sheep & humans
+ * - Sheep: peaceful herding grazers
+ * - Wolves: pack predators hunting sheep & weak units
  * - Demons: fire-immune destroyers attacking everyone
+ * - Zombies: contagious undead
  */
 
 import { TileType } from './config.js';
@@ -22,6 +23,26 @@ export const RaceId = Object.freeze({
     DEMON: 'demon',
     ZOMBIE: 'zombie',
 });
+
+export const TRAIT_DEFS = Object.freeze({
+    strong: { id: 'strong', icon: '💪', dmgMult: 1.3 },
+    giant: { id: 'giant', icon: '🛡', hpMult: 1.4 },
+    fast: { id: 'fast', icon: '⚡', speedMult: 1.25 },
+    wise: { id: 'wise', icon: '📖', workMult: 1.3 },
+    regen: { id: 'regen', icon: '💚', regenRate: 2.2 },
+    fireproof: { id: 'fireproof', icon: '🔥', fireImmune: true },
+    veteran: { id: 'veteran', icon: '🎖', hpMult: 1.25, dmgMult: 1.25 },
+});
+
+export const RANDOM_TRAIT_POOL = Object.freeze(['strong', 'giant', 'fast', 'wise', 'regen', 'fireproof']);
+
+export const WORLD_AGES = Object.freeze([
+    { id: 'hope', icon: '☀', tint: null, fireMult: 0.9, growthMult: 1.15, aggMult: 0.85 },
+    { id: 'sun', icon: '🌞', tint: 'rgba(255, 190, 90, 0.07)', fireMult: 1.45, growthMult: 0.95, aggMult: 1.05 },
+    { id: 'wonder', icon: '✨', tint: 'rgba(130, 210, 255, 0.06)', fireMult: 0.8, growthMult: 1.35, aggMult: 0.75 },
+    { id: 'chaos', icon: '🌑', tint: 'rgba(160, 28, 36, 0.12)', fireMult: 1.5, growthMult: 0.9, aggMult: 1.85 },
+    { id: 'tears', icon: '🌧', tint: 'rgba(65, 115, 175, 0.11)', fireMult: 0.35, growthMult: 1.1, aggMult: 0.9 },
+]);
 
 export const RACES = Object.freeze({
     [RaceId.HUMAN]: {

@@ -10,7 +10,7 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId } from './race.js';
+import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL } from './race.js';
 import { BuildingType } from './building.js';
 import { dist, findPath, isTileWalkable } from './pathfinding.js';
 
@@ -48,11 +48,21 @@ export class Entity {
         this.race = raceId;
         this.name = generateEntityName(raceId);
         this.kills = 0;
+        this.level = 1;
+        this.xp = 0;
+        this.role = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'soldier' | 'worker' | 'wild'
+        this.traits = [];
+        if (Math.random() < 0.55) {
+            this.traits.push(RANDOM_TRAIT_POOL[Math.floor(Math.random() * RANDOM_TRAIT_POOL.length)]);
+        }
+        if (def.fireImmune && !this.traits.includes('fireproof')) {
+            this.traits.push('fireproof');
+        }
         this.x = x;
         this.y = y;
 
-        this.maxHp = def.maxHp;
-        this.hp = def.maxHp;
+        this.maxHp = Math.round(def.maxHp * this._traitMult('hpMult'));
+        this.hp = this.maxHp;
         this.age = 0;
         this.maxAge = def.maxAge * (0.85 + Math.random() * 0.3);
         this.hunger = 0; // [0..100] (100 = starving)
@@ -80,6 +90,48 @@ export class Entity {
         return RACES[this.race];
     }
 
+    _traitMult(key) {
+        let m = 1;
+        for (let i = 0; i < this.traits.length; i++) {
+            const tr = TRAIT_DEFS[this.traits[i]];
+            if (tr && tr[key]) m *= tr[key];
+        }
+        return m;
+    }
+
+    isFireImmune() {
+        return this.raceDef.fireImmune || this.traits.includes('fireproof');
+    }
+
+    getDamage() {
+        return Math.round(this.raceDef.damage * this._traitMult('dmgMult') * (1 + (this.level - 1) * 0.14));
+    }
+
+    getSpeed() {
+        return this.raceDef.speed * this._traitMult('speedMult');
+    }
+
+    gainXp(amount) {
+        this.xp += amount;
+        const needed = this.level * 25;
+        if (this.xp >= needed && this.level < 10) {
+            this.xp -= needed;
+            this.level++;
+            this.maxHp = Math.round(this.maxHp + 14);
+            this.hp = Math.min(this.maxHp, this.hp + 20);
+        }
+    }
+
+    awardKill() {
+        this.kills++;
+        this.gainXp(18);
+        if (this.kills >= 2 && !this.traits.includes('veteran')) {
+            this.traits.push('veteran');
+            this.maxHp = Math.round(this.maxHp * 1.25);
+            this.hp = this.maxHp;
+        }
+    }
+
     isAlive() {
         return !this.dead && this.hp > 0;
     }
@@ -104,10 +156,17 @@ export class Entity {
         const world = ai.world;
         const def = this.raceDef;
 
-        this.age += dt * 0.25;
-        if (this.age >= this.maxAge) {
-            this.dead = true;
-            return;
+        if (world.laws.aging) {
+            this.age += dt * 0.25;
+            if (this.age >= this.maxAge) {
+                this.dead = true;
+                return;
+            }
+        }
+
+        // Passive regeneration trait
+        if (this.traits.includes('regen') && this.hp < this.maxHp) {
+            this.hp = Math.min(this.maxHp, this.hp + 2.2 * dt);
         }
 
         this.bobPhase += dt * (this.path.length > 0 ? 10 : 3);
@@ -117,7 +176,7 @@ export class Entity {
 
         // Hazard check: standing in fire/lava damages non-immune entities
         const tile = world.getTile(Math.floor(this.x), Math.floor(this.y));
-        if (tile && !def.fireImmune) {
+        if (tile && !this.isFireImmune()) {
             if (tile.type === TileType.LAVA) {
                 this.takeDamage(35 * dt);
             } else if (tile.isBurning) {
@@ -125,18 +184,18 @@ export class Entity {
             }
         }
 
-        // Hunger progression
-        if (def.isCivilized) {
+        // Hunger progression (respects World Law)
+        if (def.isCivilized && world.laws.hunger) {
             this.hunger = Math.min(100, this.hunger + dt * 1.45);
             if (this.hunger >= 95) {
                 this.takeDamage(2.5 * dt);
             }
         }
 
-        // Plague / Zombie infection progression
+        // Plague / Zombie infection progression (respects World Law)
         if (this.infected && this.race !== RaceId.ZOMBIE && this.race !== RaceId.DEMON) {
             this.takeDamage(4.2 * dt);
-            if (Math.random() < 0.04) {
+            if (world.laws.plagueSpread && Math.random() < 0.05) {
                 ai.trySpreadInfection(this, 1.8);
             }
         }
@@ -157,14 +216,20 @@ export class Entity {
     _updateCitizenFSM(dt, ai) {
         const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
 
-        // Always react to nearby threats first
-        const threat = ai.findNearestEnemyFor(this, 6.5);
-        if (threat) {
-            this.state = EntityState.DEFEND;
-            this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
-        } else if (this.state === EntityState.DEFEND && (!this.target || this.stateTimer <= 0)) {
-            this.state = EntityState.IDLE;
-            this.target = null;
+        // Self-preservation: badly hurt workers flee home to heal instead of fighting to death
+        if (this.role === 'worker' && this.hp < this.maxHp * 0.35 && village) {
+            this.state = EntityState.REST;
+        } else {
+            // Soldiers & leaders actively intercept threats further out
+            const detectRange = this.role === 'soldier' || this.role === 'leader' ? 8.5 : 5.5;
+            const threat = ai.findNearestEnemyFor(this, detectRange);
+            if (threat) {
+                this.state = EntityState.DEFEND;
+                this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
+            } else if (this.state === EntityState.DEFEND && (!this.target || this.stateTimer <= 0)) {
+                this.state = EntityState.IDLE;
+                this.target = null;
+            }
         }
 
         // If hungry or badly injured, prioritize REST / EAT
@@ -364,9 +429,9 @@ export class Entity {
         const d = dist(this.x, this.y, enemy.x, enemy.y);
         if (d < 1.05) {
             if (this.attackCooldown <= 0) {
-                const killed = enemy.takeDamage(this.raceDef.damage);
+                const killed = enemy.takeDamage(this.getDamage());
                 ai.audio?.playHit();
-                if (killed) this.kills++;
+                if (killed) this.awardKill();
                 this.attackCooldown = 0.85;
             }
         } else {
@@ -380,20 +445,43 @@ export class Entity {
     _updateCreature(dt, ai) {
         if (this.race === RaceId.SHEEP) {
             // Flee nearby predators
-            const predator = ai.findNearestPredator(this, 4.5);
+            const predator = ai.findNearestPredator(this, 5.0);
             if (predator) {
                 const dx = this.x - predator.x;
                 const dy = this.y - predator.y;
                 const len = Math.hypot(dx, dy) || 1;
-                this._stepDirect(dt, ai, this.x + (dx / len) * 2, this.y + (dy / len) * 2);
+                this._stepDirect(dt, ai, this.x + (dx / len) * 2.5, this.y + (dy / len) * 2.5);
                 return;
+            }
+            // Gentle grazing restores HP on grass
+            const t = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
+            if (t && t.type === TileType.GRASS && this.hp < this.maxHp) {
+                this.hp = Math.min(this.maxHp, this.hp + dt * 2.5);
             }
             this._followPath(dt, ai);
             if (this.stateTimer <= 0) {
-                this._pickRandomStep(ai, this.x, this.y, 3);
+                // Soft herding toward nearest sheep friend
+                const mate = ai.findNearestSameRace(this, 8);
+                if (mate && dist(this.x, this.y, mate.x, mate.y) > 2.2) {
+                    this.path = [{ x: mate.x, y: mate.y }];
+                } else {
+                    this._pickRandomStep(ai, this.x, this.y, 3);
+                }
                 this.stateTimer = 2.0 + Math.random() * 2.5;
             }
             return;
+        }
+
+        // Injured wolves retreat briefly from danger
+        if (this.race === RaceId.WOLF && this.hp < this.maxHp * 0.25) {
+            const threat = ai.findNearestEnemyFor(this, 5.0);
+            if (threat) {
+                const dx = this.x - threat.x;
+                const dy = this.y - threat.y;
+                const len = Math.hypot(dx, dy) || 1;
+                this._stepDirect(dt, ai, this.x + (dx / len) * 2, this.y + (dy / len) * 2);
+                return;
+            }
         }
 
         // Wolf, Demon, & Zombie seek prey / enemies
@@ -403,9 +491,9 @@ export class Entity {
             const d = dist(this.x, this.y, target.x, target.y);
             if (d < 1.05) {
                 if (this.attackCooldown <= 0) {
-                    const killed = target.takeDamage(this.raceDef.damage);
+                    const killed = target.takeDamage(this.getDamage());
                     ai.audio?.playHit();
-                    if (killed) this.kills++;
+                    if (killed) this.awardKill();
                     if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && Math.random() < 0.55) {
                         target.infected = true;
                     }
@@ -503,11 +591,11 @@ export class Entity {
         const d = Math.hypot(dx, dy);
         if (d < 0.02) return;
 
-        const step = Math.min(d, this.raceDef.speed * dt);
+        const step = Math.min(d, this.getSpeed() * dt);
         const nx = this.x + (dx / d) * step;
         const ny = this.y + (dy / d) * step;
 
-        if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.raceDef.fireImmune)) {
+        if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune())) {
             this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, nx));
             this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, ny));
         } else {

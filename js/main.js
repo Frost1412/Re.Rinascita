@@ -1,14 +1,15 @@
 /**
  * Application entry point for RE.Rinascita:
- * Initializes Engine, trilingual i18n (VI / EN / IT), Loading Screen,
- * retro categorized toolbar, Entity/Village/Tile inspector, audio toggles,
- * and Save/Load/Export/Import controls.
+ * Wires clean WorldBox-inspired floating HUD, World Laws modal, History Chronicle,
+ * Entity/Village/Tile Inspector (with Traits, Roles & Leveling), trilingual i18n
+ * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
 import { CONFIG, TOOLS, WORLD_PRESETS } from './config.js';
 import { Engine } from './engine.js';
 import { SaveManager } from './saveManager.js';
 import { I18n } from './i18n.js';
+import { TRAIT_DEFS } from './race.js';
 
 const TAB_CATEGORIES = Object.freeze({
     terrain: ['sculpt', 'terrain', 'power'],
@@ -30,6 +31,8 @@ function toolBelongsToTab(tool, tabId) {
     return TAB_CATEGORIES[tabId]?.includes(tool.category) ?? false;
 }
 
+const LAW_KEYS = ['diplomacy', 'hunger', 'aging', 'fireSpread', 'expansion', 'plagueSpread'];
+
 function init() {
     const i18n = new I18n();
     const t = (key) => i18n.t(key);
@@ -44,6 +47,9 @@ function init() {
     const elPop = document.getElementById('statPop');
     const elVillages = document.getElementById('statVillages');
     const elFires = document.getElementById('statFires');
+    const elAgeIcon = document.getElementById('statAgeIcon');
+    const elAgeName = document.getElementById('statAgeName');
+    const elAgeBadge = document.getElementById('statAgeBadge');
     const elPopHuman = document.getElementById('popHuman');
     const elPopElf = document.getElementById('popElf');
     const elPopDwarf = document.getElementById('popDwarf');
@@ -51,21 +57,30 @@ function init() {
     const elToast = document.getElementById('hudToast');
 
     const lblYear = document.getElementById('lblYear');
-    const lblPop = document.getElementById('lblPop');
-    const lblVillages = document.getElementById('lblVillages');
-    const lblFires = document.getElementById('lblFires');
     const lblBrush = document.getElementById('lblBrush');
     const lblInspectorTitle = document.getElementById('lblInspectorTitle');
+    const lblLawsTitle = document.getElementById('lblLawsTitle');
+    const lblHistoryTitle = document.getElementById('lblHistoryTitle');
     const hudHint = document.getElementById('hudHint');
 
     const speedButtons = document.querySelectorAll('[data-speed]');
-    const tabButtons = document.querySelectorAll('.tab-btn');
+    const tabButtons = document.querySelectorAll('.dock-tab');
     const langButtons = document.querySelectorAll('[data-lang]');
+
     const btnGrid = document.getElementById('btnGrid');
     const btnZones = document.getElementById('btnZones');
     const btnFit = document.getElementById('btnFit');
     const btnSound = document.getElementById('btnSound');
     const btnMusic = document.getElementById('btnMusic');
+    const btnLaws = document.getElementById('btnLaws');
+    const btnHistory = document.getElementById('btnHistory');
+    const btnCloseLaws = document.getElementById('btnCloseLaws');
+    const btnCloseHistory = document.getElementById('btnCloseHistory');
+    const lawsModal = document.getElementById('lawsModal');
+    const historyModal = document.getElementById('historyModal');
+    const lawsGrid = document.getElementById('lawsGrid');
+    const historyList = document.getElementById('historyList');
+
     const btnNewWorld = document.getElementById('btnNewWorld');
     const btnClearAll = document.getElementById('btnClearAll');
     const btnSave = document.getElementById('btnSave');
@@ -100,6 +115,36 @@ function init() {
         });
     };
 
+    const renderLaws = () => {
+        lawsGrid.innerHTML = '';
+        for (const key of LAW_KEYS) {
+            const on = Boolean(engine.world.laws[key]);
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = `law-toggle${on ? ' is-on' : ''}`;
+            row.innerHTML = `<span>${t(`laws.${key}`)}</span><span class="law-switch"></span>`;
+            row.addEventListener('click', () => {
+                engine.world.laws[key] = !engine.world.laws[key];
+                engine.audio.playClick();
+                renderLaws();
+            });
+            lawsGrid.appendChild(row);
+        }
+    };
+
+    const renderHistory = (events = engine.world.events) => {
+        if (!events || events.length === 0) {
+            historyList.innerHTML = `<div class="history-empty">${t('history.empty')}</div>`;
+            return;
+        }
+        historyList.innerHTML = events
+            .map((ev) => {
+                const detail = ev.textKey === 'event.age' ? t(`age.${ev.payload}`) : ev.payload;
+                return `<div class="history-item"><span>${ev.icon}</span><span class="history-year">Y${ev.year}</span><span>${t(ev.textKey)}${detail ? `: ${detail}` : ''}</span></div>`;
+            })
+            .join('');
+    };
+
     const renderInspector = (tile, entity = engine.inspectedEntity) => {
         if (!tile) {
             inspectorCard.classList.add('is-hidden');
@@ -113,16 +158,23 @@ function init() {
             const entVillage = entity.villageId !== null ? engine.ai.getVillage(entity.villageId) : null;
             const stateLabel = t(`state.${entity.state}`);
             const status = entity.infected ? `${stateLabel} (${t('status.infected')})` : stateLabel;
+            const traitHtml = entity.traits.length
+                ? `<div class="trait-pills">${entity.traits.map((id) => `<span class="trait-pill">${TRAIT_DEFS[id]?.icon ?? ''} ${t(`trait.${id}`)}</span>`).join('')}</div>`
+                : '';
+
             sections.push(`
                 <div class="insp-section">
                     <div class="insp-section-title">${t('insp.entity')}: ${entity.name}</div>
                     <div class="insp-row"><span>${t('insp.race')}</span><strong>${t(`race.${entity.race}`)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.role')}</span><strong>${entity.role === 'leader' ? '👑 ' : ''}${t(`role.${entity.role}`)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.level')}</span><strong>Lv.${entity.level} (${entity.xp} XP)</strong></div>
                     <div class="insp-row"><span>${t('insp.age')}</span><strong>${Math.floor(entity.age)} / ${Math.floor(entity.maxAge)}</strong></div>
                     <div class="insp-row"><span>${t('insp.hp')}</span><strong>${Math.ceil(entity.hp)} / ${entity.maxHp}</strong></div>
                     <div class="insp-row"><span>${t('insp.kills')}</span><strong>${entity.kills}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.villageLabel')}</span><strong>${entVillage ? entVillage.name : t('insp.wild')}</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
+                    ${traitHtml}
                 </div>
             `);
         }
@@ -166,6 +218,12 @@ function init() {
             elVillages.textContent = stats.villages ?? 0;
             elFires.textContent = stats.fires ?? 0;
 
+            if (stats.age) {
+                elAgeIcon.textContent = stats.age.icon;
+                elAgeName.textContent = t(`age.${stats.age.id}`);
+                elAgeBadge.title = t(`age.${stats.age.id}`);
+            }
+
             if (stats.popByRace) {
                 elPopHuman.textContent = stats.popByRace.human;
                 elPopElf.textContent = stats.popByRace.elf;
@@ -174,13 +232,16 @@ function init() {
             }
 
             if (stats.hoverTile) {
-                elCoords.textContent = `${stats.hoverTile.x}, ${stats.hoverTile.y}`;
+                elCoords.textContent = `${stats.hoverTile.x},${stats.hoverTile.y}`;
                 elBiome.textContent = t(`biome.${stats.hoverTile.type}`);
             } else {
-                elCoords.textContent = '--, --';
+                elCoords.textContent = '--,--';
                 elBiome.textContent = '--';
             }
 
+            if (!historyModal.classList.contains('is-hidden')) {
+                renderHistory(stats.events);
+            }
             if (engine.inspectedTile) {
                 renderInspector(engine.inspectedTile, engine.inspectedEntity);
             }
@@ -245,66 +306,51 @@ function init() {
         btnMusic.title = muted ? t('tip.bgmOff') : t('tip.bgmOn');
     };
 
-    /** Updates every visible UI string immediately without resetting simulation state. */
     const applyTranslations = () => {
         document.documentElement.lang = i18n.lang;
 
-        // Language pill active state across Loading Screen & HUD
         langButtons.forEach((btn) => {
             btn.classList.toggle('is-active', btn.dataset.lang === i18n.lang);
         });
 
-        // Loading screen
         loadingText.textContent = t(currentLoaderKey);
         btnEnterWorld.textContent = t('loading.enter');
 
-        // Save / Export
-        btnSave.textContent = t('btn.save');
-        btnSave.title = t('tip.save');
-        btnLoad.textContent = t('btn.load');
-        btnLoad.title = t('tip.load');
-        btnExport.textContent = t('btn.export');
-        btnExport.title = t('tip.export');
-        btnImport.textContent = t('btn.import');
-        btnImport.title = t('tip.import');
-
-        // Stats labels
-        lblYear.textContent = t('stat.year');
-        lblPop.textContent = t('stat.pop');
-        lblVillages.textContent = t('stat.villages');
-        lblFires.textContent = t('stat.fires');
+        lblYear.textContent = t('stat.year').slice(0, 1);
         lblBrush.textContent = t('label.brush');
         lblInspectorTitle.textContent = t('insp.title');
+        lblLawsTitle.textContent = t('laws.title');
+        lblHistoryTitle.textContent = t('history.title');
         hudHint.textContent = t('hud.hint');
 
-        // Controls
+        btnSave.title = t('tip.save');
+        btnLoad.title = t('tip.load');
+        btnExport.title = t('tip.export');
+        btnImport.title = t('tip.import');
+        btnLaws.title = t('tip.laws');
+        btnHistory.title = t('tip.history');
+
         btnGrid.textContent = t('btn.grid');
-        btnGrid.title = t('tip.grid');
         btnZones.textContent = t('btn.zones');
-        btnZones.title = t('tip.zones');
         btnFit.textContent = t('btn.fit');
-        btnFit.title = t('tip.fit');
         btnNewWorld.textContent = t('btn.newWorld');
-        btnNewWorld.title = t('tip.newWorld');
         btnClearAll.textContent = t('btn.clearAll');
-        btnClearAll.title = t('tip.clearAll');
         presetSelect.title = t('tip.preset');
 
-        // Speed tooltips
         speedButtons.forEach((btn) => {
             const s = Number(btn.dataset.speed);
             btn.title = s === 0 ? t('tip.pause') : s === 1 ? t('tip.speed1') : s === 2 ? t('tip.speed2') : t('tip.speed5');
         });
 
-        // Toolbar tabs
         const tabIcons = { terrain: '⛰', life: '🧑', disasters: '☄', blessings: '✨' };
         tabButtons.forEach((btn) => {
             const id = btn.dataset.tab;
-            btn.innerHTML = `<span>${tabIcons[id]}</span> ${t(`tab.${id}`)}`;
-            btn.title = t(`tab.${id}`);
+            btn.innerHTML = `${tabIcons[id]} ${t(`tab.${id}`)}`;
         });
 
         populatePresets();
+        renderLaws();
+        renderHistory();
         renderToolDock(activeTab);
         updateSoundBtn();
         updateMusicBtn();
@@ -314,18 +360,15 @@ function init() {
         }
     };
 
-    // Language switch click handlers (Loading + In-Game)
     langButtons.forEach((btn) => {
         btn.addEventListener('click', () => {
-            const lang = btn.dataset.lang;
-            if (i18n.setLang(lang)) {
+            if (i18n.setLang(btn.dataset.lang)) {
                 engine.audio.playClick();
                 applyTranslations();
             }
         });
     });
 
-    // Tab buttons
     tabButtons.forEach((btn) => {
         btn.addEventListener('click', () => {
             engine.audio.playClick();
@@ -334,14 +377,16 @@ function init() {
         });
     });
 
-    // Brush size buttons (1x1, 3x3, 5x5, 7x7)
+    // Visual circular dot brush size selector (1, 3, 5, 7)
+    const dotSizes = { 1: 5, 3: 9, 5: 13, 7: 17 };
     CONFIG.BRUSH_SIZES.forEach((size) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'brush-btn';
         btn.dataset.size = String(size);
-        btn.textContent = `${size}×${size}`;
         btn.title = `${size}×${size}`;
+        const d = dotSizes[size] ?? 10;
+        btn.innerHTML = `<span class="brush-dot" style="width:${d}px;height:${d}px"></span>`;
         btn.addEventListener('click', () => {
             engine.audio.playClick();
             engine.setBrushSize(size);
@@ -353,6 +398,37 @@ function init() {
             btn.classList.add('is-active');
         }
         brushGroup.appendChild(btn);
+    });
+
+    // Modal toggles
+    btnLaws.addEventListener('click', () => {
+        engine.audio.playClick();
+        const open = lawsModal.classList.toggle('is-hidden');
+        btnLaws.classList.toggle('is-active', !open);
+        if (!open) {
+            historyModal.classList.add('is-hidden');
+            btnHistory.classList.remove('is-active');
+            renderLaws();
+        }
+    });
+    btnCloseLaws.addEventListener('click', () => {
+        lawsModal.classList.add('is-hidden');
+        btnLaws.classList.remove('is-active');
+    });
+
+    btnHistory.addEventListener('click', () => {
+        engine.audio.playClick();
+        const open = historyModal.classList.toggle('is-hidden');
+        btnHistory.classList.toggle('is-active', !open);
+        if (!open) {
+            lawsModal.classList.add('is-hidden');
+            btnLaws.classList.remove('is-active');
+            renderHistory();
+        }
+    });
+    btnCloseHistory.addEventListener('click', () => {
+        historyModal.classList.add('is-hidden');
+        btnHistory.classList.remove('is-active');
     });
 
     // Speed & utility controls
@@ -460,7 +536,6 @@ function init() {
         renderInspector(null);
     });
 
-    // Initial translation pass
     applyTranslations();
 
     // Loading screen sequence with Enter World trigger to unlock Web Audio & Lo-Fi BGM
