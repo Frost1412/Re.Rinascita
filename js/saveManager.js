@@ -22,12 +22,14 @@ export class SaveManager {
 
         const types = new Array(w.width * w.height);
         const elev = new Array(w.width * w.height);
+        const resources = [];
         let idx = 0;
         for (let y = 0; y < w.height; y++) {
             for (let x = 0; x < w.width; x++) {
                 const t = w.tiles[y][x];
                 types[idx] = TYPE_TO_IDX.get(t.type) ?? 0;
                 elev[idx] = Math.round(t.elevation * 100);
+                if (t.resource) resources.push([idx, t.resource]);
                 idx++;
             }
         }
@@ -39,6 +41,8 @@ export class SaveManager {
             color: v.color,
             centerX: v.centerX,
             centerY: v.centerY,
+            techLevel: v.techLevel,
+            techPoints: v.techPoints,
             resources: { ...v.resources },
             tiles: Array.from(v.tiles),
             diplomacy: Array.from(v.diplomacy.entries()),
@@ -58,16 +62,21 @@ export class SaveManager {
             x: Number(e.x.toFixed(2)),
             y: Number(e.y.toFixed(2)),
             hp: Math.round(e.hp),
+            maxHp: e.maxHp,
             age: Number(e.age.toFixed(2)),
             hunger: Math.round(e.hunger),
             kills: e.kills,
+            level: e.level,
+            xp: e.xp,
+            role: e.role,
+            traits: [...e.traits],
             infected: e.infected,
             villageId: e.villageId,
             inventory: { ...e.inventory },
         }));
 
         return {
-            version: 1,
+            version: 2,
             savedAt: new Date().toISOString(),
             world: {
                 width: w.width,
@@ -75,8 +84,11 @@ export class SaveManager {
                 seed: w.seed,
                 preset: w.preset,
                 tickCount: w.tickCount,
+                ageIndex: w.ageIndex,
+                laws: { ...w.laws },
                 types,
                 elev,
+                resources,
             },
             villages,
             entities,
@@ -100,6 +112,8 @@ export class SaveManager {
         w.seed = sw.seed ?? w.seed;
         w.preset = sw.preset ?? 'continents';
         w.tickCount = sw.tickCount ?? 0;
+        if (typeof sw.ageIndex === 'number') w.ageIndex = sw.ageIndex;
+        if (sw.laws) w.laws = { ...w.laws, ...sw.laws };
         w.burningTiles.clear();
         w.lavaTiles.clear();
 
@@ -110,6 +124,7 @@ export class SaveManager {
                 const typeName = TYPE_LIST[sw.types[idx]] ?? TileType.DEEP_WATER;
                 t.type = typeName;
                 t.elevation = (sw.elev?.[idx] ?? 50) / 100;
+                t.resource = null;
                 t.fireDuration = 0;
                 t.isBurning = false;
                 t.zoneOwner = null;
@@ -117,6 +132,14 @@ export class SaveManager {
                 t.vegetation = typeName === TileType.FOREST ? 0.9 : typeName === TileType.GRASS ? 0.45 : 0;
                 if (typeName === TileType.LAVA) w.lavaTiles.add(t);
                 idx++;
+            }
+        }
+        if (Array.isArray(sw.resources)) {
+            for (const [rIdx, resType] of sw.resources) {
+                const ry = Math.floor(rIdx / w.width);
+                const rx = rIdx % w.width;
+                const rt = w.getTile(rx, ry);
+                if (rt) rt.resource = resType;
             }
         }
 
@@ -131,7 +154,9 @@ export class SaveManager {
                 v.buildings = [];
                 v.name = sv.name || v.name;
                 v.color = sv.color || v.color;
-                v.resources = { ...sv.resources };
+                v.techLevel = sv.techLevel ?? 1;
+                v.techPoints = sv.techPoints ?? 0;
+                v.resources = { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, ...sv.resources };
                 idMap.set(sv.id, v.id);
 
                 if (Array.isArray(sv.tiles)) {
@@ -175,12 +200,17 @@ export class SaveManager {
                 const mappedVillageId = se.villageId !== null ? (idMap.get(se.villageId) ?? null) : null;
                 const e = new Entity(se.race, se.x, se.y, mappedVillageId);
                 e.name = se.name || e.name;
+                e.maxHp = se.maxHp ?? e.maxHp;
                 e.hp = se.hp ?? e.maxHp;
                 e.age = se.age ?? 0;
                 e.hunger = se.hunger ?? 0;
                 e.kills = se.kills ?? 0;
+                e.level = se.level ?? 1;
+                e.xp = se.xp ?? 0;
+                e.role = se.role ?? e.role;
+                if (Array.isArray(se.traits)) e.traits = [...se.traits];
                 e.infected = Boolean(se.infected);
-                if (se.inventory) e.inventory = { ...se.inventory };
+                if (se.inventory) e.inventory = { ...e.inventory, ...se.inventory };
                 ai.entities.push(e);
                 ai.entityMap.set(e.id, e);
             }

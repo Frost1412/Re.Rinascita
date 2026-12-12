@@ -1,0 +1,247 @@
+/**
+ * Comprehensive Unit & System Test Suite for RE.Rinascita.
+ * Run with: node tests/runTests.mjs
+ */
+
+import assert from 'node:assert/strict';
+import { CONFIG, TileType, TOOLS, WORLD_PRESETS } from '../js/config.js';
+import { SeededRandom, fbm2D } from '../js/noise.js';
+import { World } from '../js/world.js';
+import { Camera } from '../js/camera.js';
+import { findPath, isTileWalkable } from '../js/pathfinding.js';
+import { RaceId, RACES } from '../js/race.js';
+import { TECH_TREES, MAX_TECH_TIER, getTechName } from '../js/techTree.js';
+import { ICONS } from '../js/icons.js';
+import { DICTIONARY, I18n } from '../js/i18n.js';
+import { AISystem } from '../js/simulationAI.js';
+import { AudioEngine } from '../js/audio.js';
+import { ParticleSystem } from '../js/vfx.js';
+import { GodPowers } from '../js/godPowers.js';
+import { SaveManager } from '../js/saveManager.js';
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+    try {
+        fn();
+        passed++;
+        console.log(`  PASS  ${name}`);
+    } catch (err) {
+        failed++;
+        console.error(`  FAIL  ${name}\n        ${err.message}`);
+    }
+}
+
+console.log('\n=== UNIT TESTS ===');
+
+test('Noise determinism (SeededRandom & fbm2D)', () => {
+    const a = new SeededRandom(42);
+    const b = new SeededRandom(42);
+    assert.equal(a.next(), b.next());
+    assert.equal(fbm2D(1.5, 2.5, 99), fbm2D(1.5, 2.5, 99));
+});
+
+test('All 4 world presets generate valid grids & resources', () => {
+    const w = new World(60, 60, 16);
+    for (const p of WORLD_PRESETS) {
+        w.generate(p.id, 123);
+        assert.equal(w.preset, p.id);
+        let resCount = 0;
+        for (let y = 0; y < w.height; y++) {
+            for (let x = 0; x < w.width; x++) {
+                const t = w.tiles[y][x];
+                assert.ok(t.elevation >= 0 && t.elevation <= 1);
+                if (t.resource) resCount++;
+            }
+        }
+        assert.ok(resCount > 10, `${p.id} should contain resource nodes`);
+    }
+});
+
+test('Lava vs Water cools into Mountain/Stone', () => {
+    const w = new World(20, 20, 16);
+    const t = w.getTile(10, 10);
+    t.type = TileType.SHALLOW_WATER;
+    w.applyToolToTile(10, 10, TileType.LAVA);
+    assert.equal(t.type, TileType.MOUNTAIN);
+});
+
+test('Fire propagation & burnout converts to Ash', () => {
+    const w = new World(20, 20, 16);
+    const t = w.getTile(10, 10);
+    t.type = TileType.FOREST;
+    w.igniteTile(t, 2);
+    assert.equal(t.isBurning, true);
+    w.step();
+    w.step();
+    assert.equal(t.isBurning, false);
+    assert.equal(t.type, TileType.ASH);
+});
+
+test('Camera round-trip transforms & clamping', () => {
+    const cam = new Camera(1920, 1920, 16);
+    cam.setViewport(1280, 720);
+    cam.fitToWorld();
+    const worldPt = cam.screenToWorld(640, 360);
+    const screenPt = cam.worldToScreen(worldPt.x, worldPt.y);
+    assert.ok(Math.abs(screenPt.x - 640) < 0.01);
+    assert.ok(Math.abs(screenPt.y - 360) < 0.01);
+    cam.zoomAt(999, 640, 360);
+    assert.ok(cam.zoom <= cam.maxZoom);
+});
+
+test('Pathfinding respects Deep Ocean & Lava vs fireImmune', () => {
+    const w = new World(20, 20, 16);
+    w.getTile(5, 5).type = TileType.DEEP_WATER;
+    w.getTile(6, 5).type = TileType.LAVA;
+    w.getTile(7, 5).type = TileType.GRASS;
+    assert.equal(isTileWalkable(w, 5, 5, false), false);
+    assert.equal(isTileWalkable(w, 6, 5, false), false);
+    assert.equal(isTileWalkable(w, 6, 5, true), true);
+    assert.equal(isTileWalkable(w, 7, 5, false), true);
+    const path = findPath(w, 7.5, 5.5, 8.5, 5.5, false);
+    assert.ok(path.length > 0);
+});
+
+test('All 15 races defined & 4 civilized races have 6 unique tech tiers', () => {
+    const ids = Object.values(RaceId);
+    assert.equal(ids.length, 15);
+    for (const id of ids) assert.ok(RACES[id], `Missing race def: ${id}`);
+    for (const civ of ['human', 'elf', 'dwarf', 'orc']) {
+        assert.ok(RACES[civ].innateTraits.length > 0);
+        assert.equal(TECH_TREES[civ].length, MAX_TECH_TIER);
+        assert.ok(getTechName(civ, 6, 'vi').length > 0);
+        assert.ok(getTechName(civ, 6, 'it').length > 0);
+    }
+});
+
+test('All 49 tools have bespoke SVG icons & 100% VI/EN/IT parity', () => {
+    assert.equal(TOOLS.length, 49);
+    for (const tool of TOOLS) {
+        assert.ok(ICONS[tool.id], `Missing SVG icon for tool: ${tool.id}`);
+        assert.ok(DICTIONARY.en[`tool.${tool.id}`], `Missing en label for tool: ${tool.id}`);
+    }
+    const enKeys = Object.keys(DICTIONARY.en);
+    const viMissing = enKeys.filter((k) => !(k in DICTIONARY.vi));
+    const itMissing = enKeys.filter((k) => !(k in DICTIONARY.it));
+    assert.deepEqual(viMissing, []);
+    assert.deepEqual(itMissing, []);
+    const i18n = new I18n();
+    assert.equal(i18n.t('missing.key.check'), 'missing.key.check');
+});
+
+test('ParticleSystem object pool recycles cleanly with zero leak', () => {
+    const vfx = new ParticleSystem(120);
+    vfx.spawnExplosion(100, 100, 1.5);
+    assert.ok(vfx.activeCount > 0);
+    for (let i = 0; i < 60; i++) vfx.update(0.05);
+    assert.equal(vfx.activeCount, 0);
+});
+
+console.log('\n=== SYSTEM & INTEGRATION TESTS ===');
+
+test('Full ecosystem simulation (villages, roles, tech eras, ages)', () => {
+    const w = new World(90, 90, 16);
+    w.generate('continents', 777);
+    const ai = new AISystem(w, new AudioEngine());
+    ai.seedStarterWorld();
+    assert.ok(ai.entities.length >= 16);
+
+    for (let i = 0; i < 600; i++) {
+        w.step();
+        ai.step(0.05);
+    }
+    assert.ok(ai.villages.length >= 2, 'Villages should auto-found');
+    assert.ok(w.events.length >= 2, 'Chronicle events should log');
+    assert.ok(ai.villages.some((v) => v.techLevel >= 1 && v.techPoints >= 0));
+});
+
+test('SaveManager v2 round-trip preserves resources, tech, traits, roles, age, laws', () => {
+    const w = new World(40, 40, 16);
+    w.generate('continents', 555);
+    w.ageIndex = 3;
+    w.laws.hunger = false;
+    w.getTile(20, 20).resource = 'crystal';
+
+    const ai = new AISystem(w, new AudioEngine());
+    ai.seedStarterWorld();
+    for (let i = 0; i < 120; i++) {
+        w.step();
+        ai.step(0.05);
+    }
+    if (ai.villages[0]) {
+        ai.villages[0].techLevel = 5;
+        ai.villages[0].techPoints = 123;
+    }
+    if (ai.entities[0]) {
+        ai.entities[0].level = 4;
+        ai.entities[0].traits = ['veteran', 'strong'];
+        ai.entities[0].role = 'leader';
+    }
+
+    const fakeEngine = { world: w, ai, camera: { fitToWorld() {} } };
+    const snap = SaveManager.serialize(fakeEngine);
+    assert.equal(snap.version, 2);
+
+    // Mutate and restore
+    w.ageIndex = 0;
+    w.laws.hunger = true;
+    w.getTile(20, 20).resource = null;
+    SaveManager.deserialize(fakeEngine, snap);
+
+    assert.equal(w.ageIndex, 3);
+    assert.equal(w.laws.hunger, false);
+    assert.equal(w.getTile(20, 20).resource, 'crystal');
+    if (ai.villages[0]) {
+        assert.equal(ai.villages[0].techLevel, 5);
+        assert.equal(ai.villages[0].techPoints, 123);
+    }
+    if (ai.entities[0]) {
+        assert.equal(ai.entities[0].level, 4);
+        assert.equal(ai.entities[0].role, 'leader');
+        assert.deepEqual(ai.entities[0].traits, ['veteran', 'strong']);
+    }
+});
+
+test('GodPowers execute cleanly without throwing', () => {
+    const w = new World(60, 60, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const vfx = new ParticleSystem(300);
+    const gp = new GodPowers(w, ai, vfx, new AudioEngine());
+    ai.seedStarterWorld();
+
+    const powers = [
+        'res:gold', 'res:iron', 'res:crystal', 'res:berry', 'res:herb', 'res:wheat',
+        'rain', 'acid', 'plague', 'heal', 'lightning', 'meteor', 'earthquake', 'tnt',
+        'crabzilla', 'ufo', 'peace', 'war', 'inspire', 'crown', 'nuke', 'eraser',
+    ];
+    for (const p of powers) {
+        assert.ok(gp.handles(p), `GodPowers should handle ${p}`);
+        gp._lastTriggerAt.clear(); // Bypass realtime cooldown in unit test
+        gp.apply(p, 30, 30, 3);
+    }
+    for (let i = 0; i < 40; i++) vfx.update(0.05);
+});
+
+test('Performance benchmark: 200 entities x 100 ticks stays well under 16.67ms/tick', () => {
+    const w = new World(120, 120, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const vfx = new ParticleSystem(600);
+    const races = ['human', 'elf', 'dwarf', 'orc', 'sheep', 'wolf'];
+    for (let i = 0; i < 400 && ai.entities.length < 200; i++) {
+        ai.spawnEntity(races[i % races.length], 20 + Math.random() * 80, 20 + Math.random() * 80);
+    }
+    const t0 = performance.now();
+    for (let i = 0; i < 100; i++) {
+        w.step();
+        ai.step(0.05);
+        vfx.update(0.05);
+    }
+    const avgMs = (performance.now() - t0) / 100;
+    console.log(`        (avg ${avgMs.toFixed(3)} ms/tick for ${ai.entities.length} entities)`);
+    assert.ok(avgMs < 8.0, `Expected <8ms/tick, got ${avgMs.toFixed(3)}ms`);
+});
+
+console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
+if (failed > 0) process.exit(1);

@@ -17,8 +17,8 @@ export class Camera {
         this.tileSize = tileSize;
 
         // Viewport size in CSS pixels
-        this.viewWidth = window.innerWidth;
-        this.viewHeight = window.innerHeight;
+        this.viewWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        this.viewHeight = typeof window !== 'undefined' ? window.innerHeight : 720;
 
         // Camera center in world pixel coordinates
         this.x = worldPixelWidth * 0.5;
