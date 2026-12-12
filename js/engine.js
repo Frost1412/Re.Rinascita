@@ -31,6 +31,7 @@ export class Engine {
         this.onInspectTile = options.onInspectTile ?? null;
         this.onSpeedChange = options.onSpeedChange ?? null;
         this.onGridChange = options.onGridChange ?? null;
+        this.onFollowChange = options.onFollowChange ?? null;
 
         this.world = new World(
             options.worldWidth ?? CONFIG.WORLD_WIDTH,
@@ -63,6 +64,7 @@ export class Engine {
         this.brushSize = CONFIG.BRUSH_SIZES[1]; // Default 3x3 round brush
         this.inspectedTile = null;
         this.inspectedEntity = null;
+        this.hoveredEntity = null;
         this.followTarget = false; // Smoothly track inspected entity or village when enabled
 
         // FPS & telemetry
@@ -79,7 +81,12 @@ export class Engine {
             onResetCamera: () => this.camera.fitToWorld(),
             onCancelInspect: () => this.setTool('inspect'),
             onPanMode: () => this.setTool('pan'),
-            onManualPan: () => { this.followTarget = false; },
+            onManualPan: () => {
+                if (this.followTarget) {
+                    this.followTarget = false;
+                    this.onFollowChange?.(false);
+                }
+            },
         });
 
         this._boundResize = () => this.handleResize();
@@ -149,6 +156,7 @@ export class Engine {
         this.ai.seedStarterWorld();
         this.inspectedTile = null;
         this.inspectedEntity = null;
+        this.hoveredEntity = null;
         this.followTarget = false; // Smoothly track inspected entity or village when enabled
         this.onInspectTile?.(null);
         this.camera.fitToWorld();
@@ -177,6 +185,7 @@ export class Engine {
         this.world.needsFullRedraw = true;
         this.inspectedTile = null;
         this.inspectedEntity = null;
+        this.hoveredEntity = null;
         this.followTarget = false; // Smoothly track inspected entity or village when enabled
         this.onInspectTile?.(null);
         this._emitStats();
@@ -218,6 +227,7 @@ export class Engine {
     /** Toggles live camera tracking on the currently targeted entity or village. */
     toggleFollowTarget() {
         this.followTarget = !this.followTarget;
+        this.onFollowChange?.(this.followTarget);
         return this.followTarget;
     }
 
@@ -268,9 +278,21 @@ export class Engine {
 
         if (this.activeTool === 'inspect') {
             const tile = this.world.getTile(tileX, tileY);
-            const entity = this.ai.findNearestEntityAt(tileX + 0.5, tileY + 0.5, 1.8);
+            const pt = this.camera.screenToWorld(this.input.mouseScreen.x, this.input.mouseScreen.y);
+            const wx = pt.x / this.world.tileSize;
+            const wy = pt.y / this.world.tileSize;
+            const entity = this.hoveredEntity && this.hoveredEntity.isAlive()
+                ? this.hoveredEntity
+                : this.ai.findNearestEntityAt(wx, wy, 1.8);
             this.inspectedTile = tile;
             this.inspectedEntity = entity;
+            if (entity && entity.isAlive()) {
+                this.followTarget = true; // Auto-zoom & lock onto clicked character!
+                this.onFollowChange?.(true);
+            } else {
+                this.followTarget = false;
+                this.onFollowChange?.(false);
+            }
             this.onInspectTile?.(tile, entity);
             return;
         }
@@ -326,11 +348,29 @@ export class Engine {
         this.vfx.update(dt);
         this.audio.updateAmbience(dt, this.world, this.ai);
 
+        // Detect hovered entity under cursor for crisp pixel outline highlight
+        if (this.input.isPointerInside && !this.input.isPanning) {
+            const worldPt = this.camera.screenToWorld(this.input.mouseScreen.x, this.input.mouseScreen.y);
+            this.hoveredEntity = this.ai.findNearestEntityAt(
+                worldPt.x / this.world.tileSize,
+                worldPt.y / this.world.tileSize,
+                1.25
+            );
+            if (this.activeTool === 'inspect') {
+                this.canvas.style.cursor = this.hoveredEntity ? 'pointer' : 'crosshair';
+            }
+        } else {
+            this.hoveredEntity = null;
+        }
+
         // Render frame at display refresh rate (60fps target)
         this.renderer.render(
             this.elapsedTime,
             {
                 hoverTile: this.input.isPointerInside ? this.input.hoverTile : null,
+                hoveredEntity: this.hoveredEntity,
+                inspectedEntity: this.inspectedEntity,
+                followTarget: this.followTarget,
                 brushSize: this.brushSize,
                 activeTool: this.activeTool,
             },

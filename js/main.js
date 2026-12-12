@@ -398,6 +398,10 @@ function init() {
             }
         },
         onInspectTile: renderInspector,
+        onFollowChange: (active) => {
+            btnFollow.classList.toggle('is-active', active);
+            btnFollow.textContent = active ? t('btn.following') : t('btn.follow');
+        },
         onSpeedChange: updateSpeedUI,
         onGridChange: (showGrid) => btnGrid.classList.toggle('is-active', showGrid),
     });

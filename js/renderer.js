@@ -493,7 +493,7 @@ export class Renderer {
                 this._drawVillageBorders(ctx, ai);
             }
             this._drawBuildings(ctx, ai, elapsedTime, nightFactor);
-            this._drawEntities(ctx, ai, elapsedTime);
+            this._drawEntities(ctx, ai, elapsedTime, uiState);
         }
 
         // 5. Drifting cloud shadows & tiny ambient gliding birds
@@ -1505,7 +1505,7 @@ export class Renderer {
         }
     }
 
-    _drawEntities(ctx, ai, elapsedTime = 0) {
+    _drawEntities(ctx, ai, elapsedTime = 0, uiState = {}) {
         const ts = this.world.tileSize;
         const bounds = this.camera.getVisibleBounds();
         const visible = [];
@@ -1522,6 +1522,9 @@ export class Renderer {
             ctx.fillRect(wx - 4, wy + 2, 8, 2);
         }
 
+        const hovered = uiState?.hoveredEntity ?? null;
+        const focused = uiState?.followTarget ? uiState?.inspectedEntity ?? null : null;
+
         for (let i = 0; i < visible.length; i++) {
             const e = visible[i];
             const wx = Math.round(e.x * ts);
@@ -1530,36 +1533,158 @@ export class Renderer {
             const step = Math.sin(e.bobPhase) > 0 ? 1 : 0;
             const fighting = e.state === EntityState.DEFEND;
             const lunge = fighting && Math.sin(elapsedTime * 14 + e.id) > 0.35 ? 2 : 0;
-            const isSoldier = e.role === 'soldier' || e.role === 'leader';
-            const vTier = e.villageId !== null ? (ai.getVillage(e.villageId)?.techLevel ?? 1) : 1;
-            const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
-
-            // Visual water traversal: wooden sail boat on deep ocean or submerged swim ripple in shallows
+            const swingPhase = Math.sin(elapsedTime * 11 + e.id);
+            const swingUp = swingPhase > 0;
             const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
             const isSwimming = Boolean(onTile && onTile.isWater() && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
-            if (onTile && onTile.isWater() && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA) {
-                if (e.canSail(ai)) {
-                    // Charming pixel wooden boat hull + tiny white sail!
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(wx - 6, wy + 1 + bob, 12, 4);
-                    ctx.fillStyle = '#8d5524';
-                    ctx.fillRect(wx - 5, wy + 1 + bob, 10, 3);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(wx - 1, wy - 8 + bob, 4, 6);
-                } else if (isSwimming) {
-                    // Animated dual swimming water ripple ring around submerged torso
-                    ctx.fillStyle = 'rgba(220, 248, 255, 0.78)';
-                    ctx.fillRect(wx - 6, wy + 1, 12, 1);
-                    ctx.fillStyle = 'rgba(148, 220, 245, 0.55)';
-                    ctx.fillRect(wx - 4, wy + 3, 8, 1);
+            const isSailing = Boolean(onTile && onTile.isWater() && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+
+            // Hover / Locked Focus highlight box behind sprite
+            const isHovered = hovered && e.id === hovered.id;
+            const isFocused = focused && e.id === focused.id;
+            if (isHovered || isFocused) {
+                const pad = e.race === RaceId.CRABZILLA ? 18 : e.race === RaceId.DRAGON ? 13 : e.race === RaceId.GOLEM ? 10 : 7;
+                const top = e.race === RaceId.CRABZILLA ? 18 : e.race === RaceId.DRAGON ? 14 : 11;
+                const pulse = Math.sin(elapsedTime * 7) > 0;
+                ctx.fillStyle = isFocused ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.16)';
+                ctx.fillRect(wx - pad, wy - top, pad * 2, top + 6);
+                // Crisp pixel corner brackets
+                ctx.fillStyle = isFocused ? (pulse ? '#72efdd' : '#ffd166') : (pulse ? '#ffffff' : '#ffd166');
+                // Top-left
+                ctx.fillRect(wx - pad, wy - top, 4, 1);
+                ctx.fillRect(wx - pad, wy - top, 1, 4);
+                // Top-right
+                ctx.fillRect(wx + pad - 4, wy - top, 4, 1);
+                ctx.fillRect(wx + pad - 1, wy - top, 1, 4);
+                // Bottom-left
+                ctx.fillRect(wx - pad, wy + 5, 4, 1);
+                ctx.fillRect(wx - pad, wy + 2, 1, 4);
+                // Bottom-right
+                ctx.fillRect(wx + pad - 4, wy + 5, 4, 1);
+                ctx.fillRect(wx + pad - 1, wy + 2, 1, 4);
+            }
+
+            // Visual water traversal: upgraded wooden sailing boat + wake foam OR swimming ripples
+            if (isSailing) {
+                const village = e.villageId !== null ? ai.getVillage(e.villageId) : null;
+                const flagColor = village?.color ?? '#ffd166';
+                const sailSwell = Math.sin(elapsedTime * 4 + e.id) > 0 ? 1 : 0;
+                // Trailing white V-shaped wake foam behind boat
+                ctx.fillStyle = 'rgba(232, 249, 255, 0.55)';
+                ctx.fillRect(wx - 9 - sailSwell, wy + 3 + bob, 3, 1);
+                ctx.fillRect(wx + 6 + sailSwell, wy + 3 + bob, 3, 1);
+                ctx.fillRect(wx - 7, wy + 5 + bob, 14, 1);
+                // Boat hull
+                ctx.fillStyle = '#3b2416';
+                ctx.fillRect(wx - 7, wy + bob, 14, 5);
+                ctx.fillStyle = '#8d5524';
+                ctx.fillRect(wx - 6, wy + 1 + bob, 12, 3);
+                ctx.fillStyle = '#b07d4f';
+                ctx.fillRect(wx - 5, wy + 1 + bob, 10, 1);
+                // Mast + billowing sail + kingdom pennant
+                ctx.fillStyle = '#4a3222';
+                ctx.fillRect(wx - 1, wy - 10 + bob, 1, 11);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx, wy - 9 + bob, 4 + sailSwell, 6);
+                ctx.fillStyle = '#dee2e6';
+                ctx.fillRect(wx + 3 + sailSwell, wy - 8 + bob, 1, 4);
+                ctx.fillStyle = flagColor;
+                ctx.fillRect(wx - 4, wy - 10 + bob, 3, 2);
+            } else if (isSwimming) {
+                const rip = Math.sin(elapsedTime * 6 + e.id) > 0 ? 1 : 0;
+                ctx.fillStyle = 'rgba(220, 248, 255, 0.85)';
+                ctx.fillRect(wx - 6 - rip, wy + 1, 12 + rip * 2, 1);
+                ctx.fillStyle = 'rgba(148, 220, 245, 0.6)';
+                ctx.fillRect(wx - 4, wy + 3, 8, 1);
+                if (rip) {
+                    ctx.fillStyle = '#e8f9ff';
+                    ctx.fillRect(wx - 7, wy - 1, 1, 1);
+                    ctx.fillRect(wx + 6, wy - 1, 1, 1);
                 }
             }
 
             this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge);
 
+            // Dynamic NPC activity animations (chopping trees, mining, harvesting, building, fighting, sleeping!)
+            if (e.state === EntityState.GATHER && !isSailing) {
+                if (onTile?.type === TileType.FOREST) {
+                    // Lumberjack axe chop + flying wood chips
+                    ctx.fillStyle = '#8d5524';
+                    ctx.fillRect(wx + 3, wy - (swingUp ? 7 : 3) + bob, 1, 4);
+                    ctx.fillStyle = '#dee2e6';
+                    ctx.fillRect(wx + 4, wy - (swingUp ? 7 : 2) + bob, 2, 2);
+                    if (!swingUp) {
+                        ctx.fillStyle = '#b07d4f';
+                        ctx.fillRect(wx + 6, wy - 4 + bob, 1, 1);
+                        ctx.fillStyle = '#52b788';
+                        ctx.fillRect(wx + 7, wy - 2 + bob, 1, 1);
+                    }
+                } else if (onTile?.type === TileType.MOUNTAIN || onTile?.resource === 'iron' || onTile?.resource === 'gold' || onTile?.resource === 'crystal') {
+                    // Miner pickaxe swing + bright stone/ore sparks
+                    ctx.fillStyle = '#7f5539';
+                    ctx.fillRect(wx + 3, wy - (swingUp ? 8 : 3) + bob, 1, 5);
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(wx + 2, wy - (swingUp ? 8 : 2) + bob, 4, 1);
+                    if (!swingUp) {
+                        ctx.fillStyle = '#ffe066';
+                        ctx.fillRect(wx + 6, wy - 3 + bob, 2, 1);
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(wx + 7, wy - 5 + bob, 1, 1);
+                    }
+                } else {
+                    // Farm / herb harvesting sickle + golden wheat flecks
+                    ctx.fillStyle = '#dee2e6';
+                    ctx.fillRect(wx + 3, wy - (swingUp ? 4 : 1) + bob, 2, 2);
+                    if (!swingUp) {
+                        ctx.fillStyle = '#e9c46a';
+                        ctx.fillRect(wx + 5, wy - 2 + bob, 2, 1);
+                    }
+                }
+            } else if (e.state === EntityState.BUILD && !isSailing) {
+                // Carpenter hammer pounding + construction dust puffs
+                ctx.fillStyle = '#7f5539';
+                ctx.fillRect(wx + 3, wy - (swingUp ? 7 : 3) + bob, 1, 4);
+                ctx.fillStyle = '#ced4da';
+                ctx.fillRect(wx + 3, wy - (swingUp ? 8 : 2) + bob, 3, 2);
+                if (!swingUp) {
+                    ctx.fillStyle = 'rgba(255, 243, 176, 0.9)';
+                    ctx.fillRect(wx + 5, wy - 1 + bob, 2, 2);
+                    ctx.fillStyle = 'rgba(235, 235, 235, 0.7)';
+                    ctx.fillRect(wx + 7, wy - 3 + bob, 1, 1);
+                }
+            } else if (fighting && !isSailing) {
+                // Combat slash flash & red tension marker above fighters
+                if (lunge > 0) {
+                    ctx.fillStyle = 'rgba(255, 248, 210, 0.92)';
+                    ctx.fillRect(wx + 4, wy - 7 + bob, 3, 2);
+                    ctx.fillRect(wx + 5, wy - 5 + bob, 2, 2);
+                }
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(wx - 1, wy - 12 + bob, 1, 3);
+                ctx.fillRect(wx + 1, wy - 12 + bob, 1, 3);
+            } else if (e.state === EntityState.REST) {
+                // Gentle floating pixel 'z' sleep bubble
+                const zOff = Math.floor((elapsedTime * 5 + e.id) % 6);
+                ctx.fillStyle = 'rgba(220, 240, 255, 0.85)';
+                ctx.fillRect(wx + 3, wy - 9 - zOff, 2, 1);
+                ctx.fillRect(wx + 4, wy - 8 - zOff, 1, 1);
+                ctx.fillRect(wx + 3, wy - 7 - zOff, 2, 1);
+            }
+
             if (e.infected) {
                 ctx.fillStyle = '#9b5de5';
                 ctx.fillRect(wx - 1, wy - 13 + bob, 3, 2);
+            }
+
+            // Floating compact name tag on hover or camera lock
+            if (isHovered || isFocused) {
+                ctx.font = '700 9px Inter, ui-sans-serif, sans-serif';
+                ctx.textAlign = 'center';
+                const tag = isFocused ? `⌖ ${e.name}` : e.name;
+                ctx.fillStyle = 'rgba(0,0,0,0.82)';
+                ctx.fillText(tag, wx + 1, wy - 14 + bob);
+                ctx.fillStyle = isFocused ? '#72efdd' : '#ffd166';
+                ctx.fillText(tag, wx, wy - 15 + bob);
             }
 
             if (e.hp < e.maxHp) {
