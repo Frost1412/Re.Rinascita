@@ -903,6 +903,7 @@ export class Renderer {
         const bounds = this.camera.getVisibleBounds();
         const wave = Math.sin(elapsedTime * 6) > 0 ? 1 : 0;
         const winColor = nightFactor > 0.2 ? '#ffe066' : '#3a2a1e';
+        const flicker = Math.sin(elapsedTime * 11) > 0 ? 1 : 0;
 
         for (let i = 0; i < ai.villages.length; i++) {
             const v = ai.villages[i];
@@ -919,136 +920,587 @@ export class Renderer {
                 ctx.save();
                 if (!b.constructed) ctx.globalAlpha = 0.58;
 
-                ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+                // Soft ground contact shadow
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
                 ctx.fillRect(px + 1, py + 13, 14, 3);
 
-                switch (b.type) {
-                    case BuildingType.TOWN_HALL:
-                        ctx.fillStyle = '#1b1613';
-                        ctx.fillRect(px, py + 4, 16, 11);
-                        ctx.fillStyle = arch.wall;
-                        ctx.fillRect(px + 1, py + 5, 14, 9);
-                        ctx.fillStyle = '#1b1613';
-                        ctx.fillRect(px - 1, py + 1, 18, 5);
-                        ctx.fillStyle = arch.roof;
-                        ctx.fillRect(px, py + 2, 16, 3);
-                        ctx.fillRect(px + 3, py - 1, 10, 3);
-                        // Orc tribal roof spikes
-                        if (v.race === RaceId.ORC) {
-                            ctx.fillStyle = '#f8f9fa';
-                            ctx.fillRect(px + 2, py - 3, 1, 2);
-                            ctx.fillRect(px + 13, py - 3, 1, 2);
-                        }
-                        ctx.fillStyle = winColor;
-                        ctx.fillRect(px + 3, py + 7, 2, 2);
-                        ctx.fillRect(px + 11, py + 7, 2, 2);
-                        ctx.fillStyle = '#2b1d12';
-                        ctx.fillRect(px + 6, py + 9, 4, 5);
-                        // 6-Stage Civilization Era visual evolution (Primitive -> Modern -> Futuristic!)
-                        if (v.techLevel >= 2) {
-                            ctx.fillStyle = v.techLevel >= 4 ? '#ffd166' : v.techLevel === 3 ? '#e9ecef' : '#cd7f32';
-                            ctx.fillRect(px + 1, py + 4, 14, 1);
-                        }
-                        if (v.techLevel >= 4) {
-                            // Renaissance gilded crown finial
-                            ctx.fillStyle = '#ffd166';
-                            ctx.fillRect(px + 5, py - 3, 6, 2);
-                        }
-                        if (v.techLevel >= 5) {
-                            // Modern Industrial / Skyline tower extension
-                            ctx.fillStyle = '#2b2d42';
-                            ctx.fillRect(px + 4, py - 8, 8, 7);
-                            ctx.fillStyle = '#8d99ae';
-                            ctx.fillRect(px + 5, py - 7, 6, 5);
-                            ctx.fillStyle = '#ffe066';
-                            ctx.fillRect(px + 6, py - 6, 1, 1);
-                            ctx.fillRect(px + 9, py - 6, 1, 1);
-                        }
-                        if (v.techLevel >= 6) {
-                            // Futuristic Energy Spire & pulsing cyan halo!
-                            ctx.fillStyle = '#72efdd';
-                            ctx.fillRect(px + 7, py - 13, 2, 6);
-                            const pulse = Math.sin(elapsedTime * 5) > 0 ? '#caf0f8' : '#48bfe3';
-                            ctx.fillStyle = pulse;
-                            ctx.fillRect(px + 5, py - 15, 6, 2);
-                            ctx.fillStyle = 'rgba(114, 239, 221, 0.35)';
-                            ctx.fillRect(px + 3, py - 16, 10, 4);
-                        }
-                        ctx.fillStyle = '#f4ead2';
-                        ctx.fillRect(px + 7, py - 6, 1, 5);
-                        ctx.fillStyle = v.color;
-                        ctx.fillRect(px + 8, py - 6 + wave, 4, 2);
-                        break;
-
-                    case BuildingType.HOUSE:
-                        ctx.fillStyle = '#1b1613';
-                        ctx.fillRect(px + 2, py + 6, 12, 8);
-                        ctx.fillStyle = v.techLevel >= 5 ? '#495057' : arch.wall;
-                        ctx.fillRect(px + 3, py + 7, 10, 6);
-                        ctx.fillStyle = '#1b1613';
-                        ctx.fillRect(px + 1, py + 3, 14, 5);
-                        ctx.fillStyle = v.techLevel >= 6 ? '#1f4e5f' : v.techLevel >= 5 ? '#2b2d42' : arch.roof;
-                        ctx.fillRect(px + 2, py + 4, 12, 3);
-                        ctx.fillStyle = '#6c757d';
-                        ctx.fillRect(px + 10, py + 1, 2, 3);
-                        ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : winColor;
-                        ctx.fillRect(px + 4, py + 8, 2, 2);
-                        ctx.fillStyle = '#3a2a1e';
-                        ctx.fillRect(px + 8, py + 9, 2, 4);
-                        // Gentle rising pixel chimney smoke puff
-                        const puff = (elapsedTime * 7 + b.x * 3 + b.y) % 10;
-                        ctx.fillStyle = `rgba(235, 240, 245, ${(0.55 - puff * 0.05).toFixed(2)})`;
-                        ctx.fillRect(px + 10 + Math.sin(elapsedTime * 2 + b.x) * 1.5, py - Math.floor(puff), 2, 2);
-                        break;
-
-                    case BuildingType.FARM:
-                        ctx.fillStyle = '#5c3d28';
-                        ctx.fillRect(px + 1, py + 2, 14, 12);
-                        ctx.fillStyle = '#7f5539';
-                        ctx.fillRect(px + 2, py + 3, 12, 10);
-                        ctx.fillStyle = '#e9c46a';
-                        ctx.fillRect(px + 2, py + 4, 12, 2);
-                        ctx.fillRect(px + 2, py + 8, 12, 2);
-                        ctx.fillRect(px + 2, py + 11, 12, 2);
-                        break;
-
-                    case BuildingType.WATCHTOWER:
-                        ctx.fillStyle = '#1b1613';
-                        ctx.fillRect(px + 3, py + 2, 10, 13);
-                        ctx.fillStyle = v.techLevel >= 5 ? '#8d99ae' : def.primaryColor;
-                        ctx.fillRect(px + 4, py + 3, 8, 11);
-                        ctx.fillStyle = v.color;
-                        ctx.fillRect(px + 3, py, 10, 4);
-                        ctx.fillStyle = '#1b1d1f';
-                        ctx.fillRect(px + 7, py + 6, 2, 3);
-                        if (v.techLevel >= 6) {
-                            // Futuristic Plasma Beacon Turret!
-                            ctx.fillStyle = '#72efdd';
-                            ctx.fillRect(px + 6, py - 5, 4, 4);
-                            ctx.fillStyle = '#caf0f8';
-                            ctx.fillRect(px + 7, py - 4, 2, 2);
-                        } else {
-                            ctx.fillStyle = '#f4ead2';
-                            ctx.fillRect(px + 7, py - 5, 1, 5);
-                            ctx.fillStyle = v.color;
-                            ctx.fillRect(px + 8, py - 5 + wave, 4, 2);
-                        }
-                        break;
-
-                    case BuildingType.MINE:
-                        ctx.fillStyle = '#25292d';
-                        ctx.fillRect(px + 1, py + 3, 14, 12);
-                        ctx.fillStyle = def.primaryColor;
-                        ctx.fillRect(px + 2, py + 4, 12, 10);
-                        ctx.fillStyle = '#14171a';
-                        ctx.fillRect(px + 5, py + 8, 6, 6);
-                        ctx.fillStyle = '#b08968';
-                        ctx.fillRect(px + 4, py + 7, 8, 2);
-                        ctx.fillStyle = '#ffd166';
-                        ctx.fillRect(px + 10, py + 9, 2, 2);
-                        break;
-                }
+                this._drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime);
                 ctx.restore();
+            }
+        }
+    }
+
+    /**
+     * Distinct architectural silhouettes for all 4 civilized races (Human, Elf, Dwarf, Orc)
+     * across all 8 building types (Town Hall, House, Farm, Watchtower, Mine, Temple, Barracks, Market).
+     */
+    _drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime) {
+        const race = v.race;
+        const puff = (elapsedTime * 7 + b.x * 3 + b.y) % 10;
+
+        switch (b.type) {
+            case BuildingType.TOWN_HALL: {
+                if (race === RaceId.ELF) {
+                    // Graceful Elven Great-Tree Palace & Ivory Archways
+                    ctx.fillStyle = '#5c4033';
+                    ctx.fillRect(px + 5, py + 6, 6, 9);
+                    ctx.fillStyle = '#f4f1de';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#0f3d2e';
+                    ctx.fillRect(px + 6, py + 9, 4, 5);
+                    ctx.fillStyle = '#72efdd'; // glowing moon-window
+                    ctx.fillRect(px + 3, py + 7, 2, 2);
+                    ctx.fillRect(px + 11, py + 7, 2, 2);
+                    // Cascading emerald leaf canopy roof
+                    ctx.fillStyle = '#144532';
+                    ctx.fillRect(px - 1, py, 18, 6);
+                    ctx.fillStyle = '#2d9b72';
+                    ctx.fillRect(px, py + 1, 16, 4);
+                    ctx.fillRect(px + 2, py - 2, 12, 4);
+                    ctx.fillStyle = '#74d6a8';
+                    ctx.fillRect(px + 3, py - 1, 6, 2);
+                    // Golden spire
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 7, py - 6, 2, 5);
+                    ctx.fillStyle = '#caf0f8';
+                    ctx.fillRect(px + 7, py - 7, 2, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Massive Dwarven Mountain Citadel & Molten Vault Gate
+                    ctx.fillStyle = '#1f2328';
+                    ctx.fillRect(px - 1, py + 2, 18, 13);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px, py + 3, 16, 11);
+                    ctx.fillStyle = '#adb5bd'; // carved buttresses
+                    ctx.fillRect(px, py + 3, 3, 11);
+                    ctx.fillRect(px + 13, py + 3, 3, 11);
+                    // Crenellated iron roof
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px - 1, py, 5, 4);
+                    ctx.fillRect(px + 6, py - 1, 4, 5);
+                    ctx.fillRect(px + 12, py, 5, 4);
+                    // Gold-rimmed grand gate with magma glow
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 5, py + 8, 6, 6);
+                    ctx.fillStyle = '#1a1210';
+                    ctx.fillRect(px + 6, py + 9, 4, 5);
+                    ctx.fillStyle = '#ff9f1c';
+                    ctx.fillRect(px + 3, py + 6, 2, 2);
+                    ctx.fillRect(px + 11, py + 6, 2, 2);
+                    // Twin forge chimney smoke
+                    ctx.fillStyle = `rgba(210, 215, 220, ${(0.55 - puff * 0.05).toFixed(2)})`;
+                    ctx.fillRect(px + 1, py - 2 - Math.floor(puff), 2, 2);
+                } else if (race === RaceId.ORC) {
+                    // Jagged Orc Warlord Skull Fortress with Curved Tusks
+                    ctx.fillStyle = '#1b110d';
+                    ctx.fillRect(px, py + 4, 16, 11);
+                    ctx.fillStyle = '#6b4226';
+                    ctx.fillRect(px + 1, py + 5, 14, 9);
+                    // Spiked hide roof
+                    ctx.fillStyle = '#3b0a0e';
+                    ctx.fillRect(px - 1, py + 1, 18, 5);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(px + 1, py + 2, 14, 3);
+                    ctx.fillRect(px + 4, py - 1, 8, 3);
+                    // Giant white ivory tusks framing roof
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px - 1, py - 2, 2, 5);
+                    ctx.fillRect(px + 15, py - 2, 2, 5);
+                    ctx.fillRect(px + 1, py - 3, 1, 2);
+                    ctx.fillRect(px + 14, py - 3, 1, 2);
+                    // War skull emblem & dark gate
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 6, py + 2, 4, 3);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 7, py + 3, 1, 1);
+                    ctx.fillRect(px + 9, py + 3, 1, 1);
+                    ctx.fillStyle = '#1a0f0a';
+                    ctx.fillRect(px + 5, py + 9, 6, 5);
+                    ctx.fillStyle = flicker ? '#ff9f1c' : '#e63946';
+                    ctx.fillRect(px + 2, py + 10, 2, 2);
+                    ctx.fillRect(px + 12, py + 10, 2, 2);
+                } else {
+                    // Human European Stone Keep & Pitched Roof
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px, py + 4, 16, 11);
+                    ctx.fillStyle = arch.wall;
+                    ctx.fillRect(px + 1, py + 5, 14, 9);
+                    // Twin corner turrets
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(px, py + 2, 3, 12);
+                    ctx.fillRect(px + 13, py + 2, 3, 12);
+                    // Pitched terracotta/royal roof
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 2, py, 12, 5);
+                    ctx.fillStyle = arch.roof;
+                    ctx.fillRect(px + 3, py + 1, 10, 3);
+                    ctx.fillRect(px + 5, py - 1, 6, 2);
+                    // Windows & arched oak door
+                    ctx.fillStyle = winColor;
+                    ctx.fillRect(px + 4, py + 7, 2, 2);
+                    ctx.fillRect(px + 10, py + 7, 2, 2);
+                    ctx.fillStyle = '#4a3222';
+                    ctx.fillRect(px + 6, py + 9, 4, 5);
+                }
+
+                // 6-Stage Civilization Era upgrades layered on top of every race's Town Hall
+                if (v.techLevel >= 2) {
+                    ctx.fillStyle = v.techLevel >= 4 ? '#ffd166' : v.techLevel === 3 ? '#e9ecef' : '#cd7f32';
+                    ctx.fillRect(px + 1, py + 4, 14, 1);
+                }
+                if (v.techLevel >= 4) {
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 5, py - 3, 6, 2);
+                }
+                if (v.techLevel >= 5) {
+                    ctx.fillStyle = '#2b2d42';
+                    ctx.fillRect(px + 4, py - 8, 8, 7);
+                    ctx.fillStyle = '#8d99ae';
+                    ctx.fillRect(px + 5, py - 7, 6, 5);
+                    ctx.fillStyle = '#ffe066';
+                    ctx.fillRect(px + 6, py - 6, 1, 1);
+                    ctx.fillRect(px + 9, py - 6, 1, 1);
+                }
+                if (v.techLevel >= 6) {
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(px + 7, py - 13, 2, 6);
+                    ctx.fillStyle = Math.sin(elapsedTime * 5) > 0 ? '#caf0f8' : '#48bfe3';
+                    ctx.fillRect(px + 5, py - 15, 6, 2);
+                    ctx.fillStyle = 'rgba(114, 239, 221, 0.35)';
+                    ctx.fillRect(px + 3, py - 16, 10, 4);
+                }
+                // Kingdom flag banner
+                ctx.fillStyle = '#f4ead2';
+                ctx.fillRect(px + 7, py - 6, 1, 5);
+                ctx.fillStyle = v.color;
+                ctx.fillRect(px + 8, py - 6 + wave, 4, 2);
+                break;
+            }
+
+            case BuildingType.HOUSE: {
+                if (race === RaceId.ELF) {
+                    // Rounded Living Treehouse / Leaf Dome
+                    ctx.fillStyle = '#11291e';
+                    ctx.fillRect(px + 3, py + 7, 10, 7);
+                    ctx.fillStyle = v.techLevel >= 5 ? '#cad2c5' : '#f4f1de';
+                    ctx.fillRect(px + 4, py + 8, 8, 5);
+                    // Dome leaf roof
+                    ctx.fillStyle = '#144532';
+                    ctx.fillRect(px + 1, py + 2, 14, 6);
+                    ctx.fillStyle = v.techLevel >= 6 ? '#0f766e' : '#2d9b72';
+                    ctx.fillRect(px + 2, py + 3, 12, 4);
+                    ctx.fillRect(px + 4, py + 1, 8, 2);
+                    ctx.fillStyle = '#74d6a8';
+                    ctx.fillRect(px + 4, py + 2, 4, 2);
+                    // Round warm doorway & glowing lantern
+                    ctx.fillStyle = '#3a2a1e';
+                    ctx.fillRect(px + 7, py + 9, 2, 4);
+                    ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : '#ffd166';
+                    ctx.fillRect(px + 11, py + 7, 2, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Low Wide Stone Hearth Bunker
+                    ctx.fillStyle = '#1f2328';
+                    ctx.fillRect(px + 1, py + 5, 14, 9);
+                    ctx.fillStyle = v.techLevel >= 5 ? '#495057' : '#8d99ae';
+                    ctx.fillRect(px + 2, py + 6, 12, 7);
+                    // Curved stone dome roof
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px + 2, py + 4, 12, 3);
+                    ctx.fillRect(px + 4, py + 3, 8, 1);
+                    // Riveted bronze door & amber hearth glow
+                    ctx.fillStyle = '#cd7f32';
+                    ctx.fillRect(px + 6, py + 9, 4, 4);
+                    ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : '#ff9f1c';
+                    ctx.fillRect(px + 3, py + 8, 2, 2);
+                    // Iron chimney + smoke
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px + 11, py + 1, 2, 4);
+                    ctx.fillStyle = `rgba(220, 224, 230, ${(0.55 - puff * 0.05).toFixed(2)})`;
+                    ctx.fillRect(px + 11 + Math.sin(elapsedTime * 2 + b.x) * 1.5, py - Math.floor(puff), 2, 2);
+                } else if (race === RaceId.ORC) {
+                    // Spiked Hide War Tent / Teepee
+                    ctx.fillStyle = '#1b110d';
+                    ctx.fillRect(px + 2, py + 11, 12, 3);
+                    // Crossed bone poles at apex
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 6, py + 1, 1, 3);
+                    ctx.fillRect(px + 9, py + 1, 1, 3);
+                    // Triangular hide tent
+                    ctx.fillStyle = '#5c1418';
+                    ctx.fillRect(px + 2, py + 9, 12, 4);
+                    ctx.fillRect(px + 4, py + 6, 8, 3);
+                    ctx.fillRect(px + 6, py + 3, 4, 3);
+                    ctx.fillStyle = '#a4242b';
+                    ctx.fillRect(px + 3, py + 9, 10, 3);
+                    ctx.fillRect(px + 5, py + 6, 6, 3);
+                    // Dark tent flap
+                    ctx.fillStyle = '#1a0f0a';
+                    ctx.fillRect(px + 7, py + 9, 2, 4);
+                    // Small campfire ember outside
+                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946';
+                    ctx.fillRect(px + 13, py + 11, 2, 2);
+                } else {
+                    // Human Classic Timber Cottage
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 2, py + 6, 12, 8);
+                    ctx.fillStyle = v.techLevel >= 5 ? '#495057' : arch.wall;
+                    ctx.fillRect(px + 3, py + 7, 10, 6);
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 1, py + 3, 14, 5);
+                    ctx.fillStyle = v.techLevel >= 6 ? '#1f4e5f' : v.techLevel >= 5 ? '#2b2d42' : arch.roof;
+                    ctx.fillRect(px + 2, py + 4, 12, 3);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 10, py + 1, 2, 3);
+                    ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : winColor;
+                    ctx.fillRect(px + 4, py + 8, 2, 2);
+                    ctx.fillStyle = '#3a2a1e';
+                    ctx.fillRect(px + 8, py + 9, 2, 4);
+                    ctx.fillStyle = `rgba(235, 240, 245, ${(0.55 - puff * 0.05).toFixed(2)})`;
+                    ctx.fillRect(px + 10 + Math.sin(elapsedTime * 2 + b.x) * 1.5, py - Math.floor(puff), 2, 2);
+                }
+                break;
+            }
+
+            case BuildingType.FARM: {
+                if (race === RaceId.ELF) {
+                    // Lush Enchanted Herb & Blossom Garden
+                    ctx.fillStyle = '#1e4620';
+                    ctx.fillRect(px + 1, py + 2, 14, 12);
+                    ctx.fillStyle = '#38763d';
+                    ctx.fillRect(px + 2, py + 3, 12, 10);
+                    ctx.fillStyle = '#ff8fab'; // pink blossoms
+                    ctx.fillRect(px + 3, py + 4, 2, 2);
+                    ctx.fillRect(px + 10, py + 5, 2, 2);
+                    ctx.fillStyle = '#72efdd'; // glowing moon-herbs
+                    ctx.fillRect(px + 7, py + 8, 2, 2);
+                    ctx.fillRect(px + 3, py + 10, 2, 2);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 11, py + 10, 2, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Subterranean Glowing Mushroom Terrace
+                    ctx.fillStyle = '#25292e';
+                    ctx.fillRect(px + 1, py + 2, 14, 12);
+                    ctx.fillStyle = '#3b424c';
+                    ctx.fillRect(px + 2, py + 3, 12, 10);
+                    // Glowing blue, amber & violet cave mushrooms
+                    ctx.fillStyle = '#48bfe3';
+                    ctx.fillRect(px + 3, py + 5, 4, 2);
+                    ctx.fillRect(px + 4, py + 7, 2, 2);
+                    ctx.fillStyle = '#f4a261';
+                    ctx.fillRect(px + 9, py + 4, 4, 2);
+                    ctx.fillRect(px + 10, py + 6, 2, 2);
+                    ctx.fillStyle = '#c77dff';
+                    ctx.fillRect(px + 6, py + 9, 4, 2);
+                    ctx.fillRect(px + 7, py + 11, 2, 2);
+                } else if (race === RaceId.ORC) {
+                    // Boar Pen & Crimson Root Patch
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px + 1, py + 2, 14, 12);
+                    ctx.fillStyle = '#5c3a21';
+                    ctx.fillRect(px + 2, py + 3, 12, 10);
+                    // Timber corner fence posts
+                    ctx.fillStyle = '#8d5524';
+                    ctx.fillRect(px + 1, py + 1, 2, 4);
+                    ctx.fillRect(px + 13, py + 1, 2, 4);
+                    ctx.fillRect(px + 1, py + 11, 2, 4);
+                    ctx.fillRect(px + 13, py + 11, 2, 4);
+                    // Crimson root crops / mud trough
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(px + 4, py + 5, 3, 2);
+                    ctx.fillRect(px + 9, py + 9, 3, 2);
+                    ctx.fillStyle = '#6a994e';
+                    ctx.fillRect(px + 4, py + 4, 2, 1);
+                    ctx.fillRect(px + 10, py + 8, 2, 1);
+                } else {
+                    // Human Golden Wheat Rows + Tiny Fence
+                    ctx.fillStyle = '#5c3d28';
+                    ctx.fillRect(px + 1, py + 2, 14, 12);
+                    ctx.fillStyle = '#7f5539';
+                    ctx.fillRect(px + 2, py + 3, 12, 10);
+                    ctx.fillStyle = '#e9c46a';
+                    ctx.fillRect(px + 2, py + 4, 12, 2);
+                    ctx.fillRect(px + 2, py + 8, 12, 2);
+                    ctx.fillRect(px + 2, py + 11, 12, 2);
+                    ctx.fillStyle = '#d4a373';
+                    ctx.fillRect(px + 1, py + 2, 1, 12);
+                }
+                break;
+            }
+
+            case BuildingType.WATCHTOWER: {
+                if (race === RaceId.ELF) {
+                    // Slender Ivory Spire Lookout with Emerald Beacon
+                    ctx.fillStyle = '#11291e';
+                    ctx.fillRect(px + 5, py + 2, 6, 13);
+                    ctx.fillStyle = '#f4f1de';
+                    ctx.fillRect(px + 6, py + 3, 4, 11);
+                    ctx.fillStyle = '#2d9b72';
+                    ctx.fillRect(px + 4, py, 8, 4);
+                    ctx.fillRect(px + 5, py - 2, 6, 2);
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(px + 7, py - 5, 2, 3);
+                } else if (race === RaceId.DWARF) {
+                    // Squat Armored Iron Cannon Bastion
+                    ctx.fillStyle = '#1f2328';
+                    ctx.fillRect(px + 2, py + 4, 12, 11);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 3, py + 5, 10, 9);
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px + 2, py + 2, 12, 4);
+                    // Cannon barrel protruding side
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px + 11, py + 5, 5, 3);
+                    ctx.fillStyle = '#f4a261';
+                    ctx.fillRect(px + 6, py + 8, 4, 2);
+                } else if (race === RaceId.ORC) {
+                    // Jagged Timber & Bone Guard Scaffold
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px + 4, py + 5, 2, 10);
+                    ctx.fillRect(px + 10, py + 5, 2, 10);
+                    ctx.fillStyle = '#6b4226';
+                    ctx.fillRect(px + 2, py + 2, 12, 5);
+                    ctx.fillStyle = '#f8f9fa'; // bone spikes
+                    ctx.fillRect(px + 2, py, 1, 3);
+                    ctx.fillRect(px + 13, py, 1, 3);
+                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946'; // signal fire basket
+                    ctx.fillRect(px + 6, py - 1, 4, 3);
+                } else {
+                    // Human Stone Guard Tower
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 3, py + 2, 10, 13);
+                    ctx.fillStyle = v.techLevel >= 5 ? '#8d99ae' : '#adb5bd';
+                    ctx.fillRect(px + 4, py + 3, 8, 11);
+                    ctx.fillStyle = v.color;
+                    ctx.fillRect(px + 3, py, 10, 4);
+                    ctx.fillStyle = '#1b1d1f';
+                    ctx.fillRect(px + 7, py + 6, 2, 3);
+                    ctx.fillStyle = '#f4ead2';
+                    ctx.fillRect(px + 7, py - 5, 1, 5);
+                    ctx.fillStyle = v.color;
+                    ctx.fillRect(px + 8, py - 5 + wave, 4, 2);
+                }
+                if (v.techLevel >= 6) {
+                    // Futuristic Plasma Beacon Turret!
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(px + 6, py - 6, 4, 4);
+                    ctx.fillStyle = '#caf0f8';
+                    ctx.fillRect(px + 7, py - 5, 2, 2);
+                }
+                break;
+            }
+
+            case BuildingType.MINE: {
+                if (race === RaceId.ELF) {
+                    // Starlight Crystal Grotto
+                    ctx.fillStyle = '#3b4a46';
+                    ctx.fillRect(px + 2, py + 3, 12, 12);
+                    ctx.fillStyle = '#f4f1de';
+                    ctx.fillRect(px + 3, py + 4, 10, 10);
+                    ctx.fillStyle = '#132a25';
+                    ctx.fillRect(px + 5, py + 7, 6, 7);
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(px + 2, py + 9, 3, 4);
+                    ctx.fillRect(px + 11, py + 8, 3, 5);
+                    ctx.fillStyle = '#caf0f8';
+                    ctx.fillRect(px + 3, py + 9, 1, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Monumental Runic Deep-Mine Gate with Gold Ore
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px, py + 2, 16, 13);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 1, py + 3, 14, 11);
+                    ctx.fillStyle = '#f4a261'; // rune pillars
+                    ctx.fillRect(px + 3, py + 5, 2, 9);
+                    ctx.fillRect(px + 11, py + 5, 2, 9);
+                    ctx.fillStyle = '#14171a';
+                    ctx.fillRect(px + 5, py + 7, 6, 7);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 10, py + 11, 3, 2);
+                    ctx.fillRect(px + 2, py + 11, 2, 2);
+                } else if (race === RaceId.ORC) {
+                    // Crude Timber Excavation Pit
+                    ctx.fillStyle = '#2d241f';
+                    ctx.fillRect(px + 1, py + 4, 14, 11);
+                    ctx.fillStyle = '#4a4e69';
+                    ctx.fillRect(px + 3, py + 6, 10, 8);
+                    ctx.fillStyle = '#14100d';
+                    ctx.fillRect(px + 5, py + 8, 6, 6);
+                    ctx.fillStyle = '#8d5524';
+                    ctx.fillRect(px + 2, py + 2, 2, 11);
+                    ctx.fillRect(px + 2, py + 3, 10, 2);
+                } else {
+                    // Human Timber Quarry Shaft
+                    ctx.fillStyle = '#25292d';
+                    ctx.fillRect(px + 1, py + 3, 14, 12);
+                    ctx.fillStyle = '#6c757d';
+                    ctx.fillRect(px + 2, py + 4, 12, 10);
+                    ctx.fillStyle = '#14171a';
+                    ctx.fillRect(px + 5, py + 8, 6, 6);
+                    ctx.fillStyle = '#b08968';
+                    ctx.fillRect(px + 4, py + 7, 8, 2);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 10, py + 9, 2, 2);
+                }
+                break;
+            }
+
+            case BuildingType.TEMPLE: {
+                if (race === RaceId.ELF) {
+                    // Sacred Moonwell Spirit Shrine
+                    ctx.fillStyle = '#e9ecef';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#48bfe3';
+                    ctx.fillRect(px + 4, py + 7, 8, 5);
+                    ctx.fillStyle = Math.sin(elapsedTime * 4) > 0 ? '#caf0f8' : '#72efdd';
+                    ctx.fillRect(px + 5, py + 8, 6, 3);
+                    // Pink blossom arch above
+                    ctx.fillStyle = '#ff8fab';
+                    ctx.fillRect(px + 2, py + 1, 12, 3);
+                    ctx.fillRect(px + 4, py - 1, 8, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Runic Ancestor Obelisk & Forge Altar
+                    ctx.fillStyle = '#1f2328';
+                    ctx.fillRect(px + 4, py + 1, 8, 13);
+                    ctx.fillStyle = '#495057';
+                    ctx.fillRect(px + 5, py + 2, 6, 11);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 7, py + 4, 2, 7);
+                    ctx.fillStyle = '#ff9f1c';
+                    ctx.fillRect(px + 2, py + 10, 2, 3);
+                    ctx.fillRect(px + 12, py + 10, 2, 3);
+                } else if (race === RaceId.ORC) {
+                    // Blood Totem & Skull Altar
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px + 6, py + 1, 4, 13);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(px + 3, py + 4, 10, 3);
+                    ctx.fillStyle = '#f8f9fa'; // skull top
+                    ctx.fillRect(px + 6, py - 1, 4, 3);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 7, py, 1, 1);
+                    ctx.fillRect(px + 9, py, 1, 1);
+                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946';
+                    ctx.fillRect(px + 2, py + 11, 3, 2);
+                    ctx.fillRect(px + 11, py + 11, 3, 2);
+                } else {
+                    // Human White-Gold Cathedral Chapel
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 2, py + 4, 12, 11);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 3, py + 5, 10, 9);
+                    ctx.fillStyle = '#3a86ff'; // stained glass rose window
+                    ctx.fillRect(px + 6, py + 6, 4, 4);
+                    ctx.fillStyle = '#ffd166'; // golden bell steeple cross
+                    ctx.fillRect(px + 7, py - 3, 2, 6);
+                    ctx.fillRect(px + 5, py - 1, 6, 2);
+                }
+                break;
+            }
+
+            case BuildingType.BARRACKS: {
+                if (race === RaceId.ELF) {
+                    // Archer Canopy Pavilion with Target Post
+                    ctx.fillStyle = '#2d6a4f';
+                    ctx.fillRect(px + 1, py + 2, 14, 5);
+                    ctx.fillStyle = '#52b788';
+                    ctx.fillRect(px + 2, py + 3, 12, 3);
+                    ctx.fillStyle = '#f4f1de';
+                    ctx.fillRect(px + 3, py + 7, 2, 7);
+                    ctx.fillRect(px + 11, py + 7, 2, 7);
+                    // Bullseye target
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 6, py + 8, 4, 4);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 7, py + 9, 2, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Great Steam Forge & Armory
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px + 1, py + 4, 14, 11);
+                    ctx.fillStyle = '#495057';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    // Glowing lava furnace mouth
+                    ctx.fillStyle = flicker ? '#ffd166' : '#ff6d00';
+                    ctx.fillRect(px + 5, py + 9, 6, 4);
+                    // Twin chimneys
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px + 2, py + 1, 3, 4);
+                    ctx.fillRect(px + 11, py + 1, 3, 4);
+                    ctx.fillStyle = `rgba(220, 224, 230, ${(0.55 - puff * 0.05).toFixed(2)})`;
+                    ctx.fillRect(px + 2, py - Math.floor(puff), 2, 2);
+                } else if (race === RaceId.ORC) {
+                    // Spiked Fight Pit / War Arena
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px + 1, py + 4, 14, 10);
+                    ctx.fillStyle = '#8a5a32';
+                    ctx.fillRect(px + 2, py + 5, 12, 8);
+                    ctx.fillStyle = '#f8f9fa'; // perimeter bone spikes
+                    ctx.fillRect(px + 2, py + 2, 2, 2);
+                    ctx.fillRect(px + 7, py + 2, 2, 2);
+                    ctx.fillRect(px + 12, py + 2, 2, 2);
+                    ctx.fillStyle = '#e63946'; // blood-stained ring center
+                    ctx.fillRect(px + 5, py + 8, 6, 3);
+                } else {
+                    // Human Stone Knight Garrison
+                    ctx.fillStyle = '#1b1613';
+                    ctx.fillRect(px + 1, py + 4, 14, 11);
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(px + 2, py + 5, 12, 9);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(px + 1, py + 2, 14, 3);
+                    ctx.fillStyle = '#4a3222';
+                    ctx.fillRect(px + 6, py + 9, 4, 5);
+                    ctx.fillStyle = '#ffd166'; // crossed sword emblem
+                    ctx.fillRect(px + 6, py + 6, 4, 2);
+                }
+                break;
+            }
+
+            case BuildingType.MARKET: {
+                if (race === RaceId.ELF) {
+                    // Lantern Herbal Bazaar with Turquoise Silk Canopy
+                    ctx.fillStyle = '#2ec4b6';
+                    ctx.fillRect(px + 1, py + 4, 14, 4);
+                    ctx.fillStyle = '#cbf3f0';
+                    ctx.fillRect(px + 3, py + 4, 3, 4);
+                    ctx.fillRect(px + 9, py + 4, 3, 4);
+                    ctx.fillStyle = '#7f5539';
+                    ctx.fillRect(px + 2, py + 8, 2, 6);
+                    ctx.fillRect(px + 12, py + 8, 2, 6);
+                    ctx.fillStyle = '#ffd166'; // hanging warm lantern
+                    ctx.fillRect(px + 7, py + 8, 2, 2);
+                } else if (race === RaceId.DWARF) {
+                    // Iron-Banded Treasure Vault / Ore Exchange
+                    ctx.fillStyle = '#343a40';
+                    ctx.fillRect(px + 2, py + 4, 12, 10);
+                    ctx.fillStyle = '#8d99ae';
+                    ctx.fillRect(px + 3, py + 5, 10, 8);
+                    ctx.fillStyle = '#ffd166'; // gold ingot stacks
+                    ctx.fillRect(px + 4, py + 10, 3, 2);
+                    ctx.fillRect(px + 9, py + 10, 3, 2);
+                    ctx.fillRect(px + 6, py + 8, 4, 2);
+                } else if (race === RaceId.ORC) {
+                    // Raider Loot Camp with Barrels & Banner
+                    ctx.fillStyle = '#5c3d28';
+                    ctx.fillRect(px + 2, py + 8, 5, 5);
+                    ctx.fillRect(px + 9, py + 9, 4, 4);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(px + 2, py + 4, 12, 3);
+                    ctx.fillStyle = '#ffd166'; // stolen gold chest
+                    ctx.fillRect(px + 6, py + 10, 3, 3);
+                } else {
+                    // Human Red-and-Cream Striped Guild Market Stall
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 1, py + 4, 14, 4);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(px + 3, py + 4, 2, 4);
+                    ctx.fillRect(px + 7, py + 4, 2, 4);
+                    ctx.fillRect(px + 11, py + 4, 2, 4);
+                    ctx.fillStyle = '#7f5539';
+                    ctx.fillRect(px + 2, py + 8, 12, 5);
+                    ctx.fillStyle = '#e9c46a';
+                    ctx.fillRect(px + 4, py + 9, 3, 2);
+                    ctx.fillRect(px + 9, py + 9, 3, 2);
+                }
+                break;
             }
         }
     }

@@ -9,6 +9,9 @@ export const BuildingType = Object.freeze({
     FARM: 'farm',
     WATCHTOWER: 'watchtower',
     MINE: 'mine',
+    TEMPLE: 'temple',
+    BARRACKS: 'barracks',
+    MARKET: 'market',
 });
 
 export const BUILDING_DEFS = Object.freeze({
@@ -63,6 +66,36 @@ export const BUILDING_DEFS = Object.freeze({
         buildWork: 35,
         primaryColor: '#6c757d',
         roofColor: '#343a40',
+    },
+    [BuildingType.TEMPLE]: {
+        type: BuildingType.TEMPLE,
+        label: 'Temple',
+        maxHp: 210,
+        popBonus: 1,
+        cost: { wood: 10, stone: 12 },
+        buildWork: 42,
+        primaryColor: '#f8f9fa',
+        roofColor: '#ffd166',
+    },
+    [BuildingType.BARRACKS]: {
+        type: BuildingType.BARRACKS,
+        label: 'Barracks',
+        maxHp: 240,
+        popBonus: 2,
+        cost: { wood: 14, stone: 8 },
+        buildWork: 40,
+        primaryColor: '#8d99ae',
+        roofColor: '#9b2226',
+    },
+    [BuildingType.MARKET]: {
+        type: BuildingType.MARKET,
+        label: 'Market',
+        maxHp: 130,
+        popBonus: 1,
+        cost: { wood: 12, stone: 4 },
+        buildWork: 30,
+        primaryColor: '#e9c46a',
+        roofColor: '#e63946',
     },
 });
 

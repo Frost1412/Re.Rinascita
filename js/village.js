@@ -214,34 +214,49 @@ export class Village {
         const farms = this.countBuildings(BuildingType.FARM);
         const towers = this.countBuildings(BuildingType.WATCHTOWER);
         const mines = this.countBuildings(BuildingType.MINE);
+        const temples = this.countBuildings(BuildingType.TEMPLE);
+        const barracks = this.countBuildings(BuildingType.BARRACKS);
+        const markets = this.countBuildings(BuildingType.MARKET);
         const style = RACES[this.race]?.buildStyle || 'balanced';
 
         let desired = null;
         if (style === 'nature') {
-            // Elves prioritize lush Farms & Homes, almost no Mines
+            // Elves prioritize lush Farms, Moonwell Shrines, Archer Pavilions & Treehouses
             if (farms < Math.max(2, Math.floor(this.population / 3))) desired = BuildingType.FARM;
             else if (this.population >= this.maxPop - 1 && houses < 9) desired = BuildingType.HOUSE;
-            else if (towers < 1 && this.population >= 6) desired = BuildingType.WATCHTOWER;
-            else if (houses < 7) desired = BuildingType.HOUSE;
+            else if (temples < 1 && this.population >= 4) desired = BuildingType.TEMPLE;
+            else if (markets < 1 && this.population >= 6) desired = BuildingType.MARKET;
+            else if (barracks < 1 && this.population >= 7) desired = BuildingType.BARRACKS;
+            else if (towers < 2 && this.population >= 6) desired = BuildingType.WATCHTOWER;
+            else if (houses < 8) desired = BuildingType.HOUSE;
         } else if (style === 'industry') {
-            // Dwarves rush Mines & Watchtowers, building fortified stone citadels
+            // Dwarves rush Mines, Steam Forges (Barracks), Vault Markets & Bastions
             if (mines < 3 && this.resources.wood >= 10) desired = BuildingType.MINE;
+            else if (barracks < 1 && this.population >= 4) desired = BuildingType.BARRACKS;
             else if (towers < 3 && this.population >= 4) desired = BuildingType.WATCHTOWER;
+            else if (markets < 1 && this.population >= 5) desired = BuildingType.MARKET;
+            else if (temples < 1 && this.population >= 7) desired = BuildingType.TEMPLE;
             else if (farms < 1) desired = BuildingType.FARM;
             else if (houses < 7) desired = BuildingType.HOUSE;
         } else if (style === 'war') {
-            // Orcs rush Watchtowers & War Huts rapidly for raiding
+            // Orcs rush Watchtowers, Fight Pits (Barracks), Blood Totems & Raider Camps
             if (towers < 3 && this.population >= 3) desired = BuildingType.WATCHTOWER;
+            else if (barracks < 2 && this.population >= 4) desired = BuildingType.BARRACKS;
+            else if (temples < 1 && this.population >= 5) desired = BuildingType.TEMPLE;
             else if (houses < 8 && this.population >= this.maxPop - 2) desired = BuildingType.HOUSE;
+            else if (markets < 1 && this.population >= 6) desired = BuildingType.MARKET;
             else if (farms < 1) desired = BuildingType.FARM;
             else if (mines < 1) desired = BuildingType.MINE;
         } else {
-            // Humans: balanced progression
+            // Humans: balanced progression with Guild Markets, Cathedrals & Knight Garrisons
             if (farms < Math.max(1, Math.floor(this.population / 4))) desired = BuildingType.FARM;
             else if (this.population >= this.maxPop - 1 && houses < 8) desired = BuildingType.HOUSE;
+            else if (markets < 1 && this.population >= 4) desired = BuildingType.MARKET;
             else if (mines < 2 && this.resources.wood >= 10) desired = BuildingType.MINE;
+            else if (barracks < 1 && this.population >= 5) desired = BuildingType.BARRACKS;
+            else if (temples < 1 && this.population >= 6) desired = BuildingType.TEMPLE;
             else if (towers < 2 && this.population >= 5) desired = BuildingType.WATCHTOWER;
-            else if (houses < 6) desired = BuildingType.HOUSE;
+            else if (houses < 7) desired = BuildingType.HOUSE;
         }
 
         if (!desired) return;

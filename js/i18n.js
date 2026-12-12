@@ -177,6 +177,9 @@ export const DICTIONARY = Object.freeze({
         'building.farm': 'Farm',
         'building.watchtower': 'Watchtower',
         'building.mine': 'Mine',
+        'building.temple': 'Temple',
+        'building.barracks': 'Barracks',
+        'building.market': 'Market',
 
         // Entity States
         'state.idle': 'Idle',
@@ -456,6 +459,9 @@ export const DICTIONARY = Object.freeze({
         'building.farm': 'Nông Trại',
         'building.watchtower': 'Tháp Canh',
         'building.mine': 'Mỏ Đá',
+        'building.temple': 'Đền Thờ',
+        'building.barracks': 'Doanh Trại',
+        'building.market': 'Khu Chợ',
 
         // Entity States
         'state.idle': 'Nhàn rỗi',
@@ -735,6 +741,9 @@ export const DICTIONARY = Object.freeze({
         'building.farm': 'Fattoria',
         'building.watchtower': 'Torre di guardia',
         'building.mine': 'Miniera',
+        'building.temple': 'Tempio',
+        'building.barracks': 'Caserma',
+        'building.market': 'Mercato',
 
         // Entity States
         'state.idle': 'In attesa',
