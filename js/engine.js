@@ -11,6 +11,7 @@ import { Renderer } from './renderer.js';
 import { AISystem } from './simulationAI.js';
 import { ParticleSystem } from './vfx.js';
 import { GodPowers } from './godPowers.js';
+import { AudioEngine } from './audio.js';
 
 export class Engine {
     /**
@@ -39,7 +40,8 @@ export class Engine {
         this.ai = new AISystem(this.world);
         this.ai.seedStarterWorld();
         this.vfx = new ParticleSystem();
-        this.godPowers = new GodPowers(this.world, this.ai, this.vfx);
+        this.audio = new AudioEngine();
+        this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
         this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
         this.renderer = new Renderer(this.canvas, this.world, this.camera);
 
@@ -236,7 +238,14 @@ export class Engine {
             return;
         }
 
-        this.world.applyBrush(tileX, tileY, this.brushSize, this.activeTool);
+        const changed = this.world.applyBrush(tileX, tileY, this.brushSize, this.activeTool);
+        if (changed > 0) {
+            if (this.activeTool === 'fire' || this.activeTool === 'lava') {
+                this.audio.playFire();
+            } else {
+                this.audio.playPaint();
+            }
+        }
     }
 
     _loop(timestamp) {

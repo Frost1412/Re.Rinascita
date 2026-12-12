@@ -1,4 +1,4 @@
-name: Deploy WorldBox Mini to GitHub Pages
+name: Deploy RE.Rinascita to GitHub Pages
 
 on:
   push:

@@ -21,11 +21,13 @@ export class GodPowers {
      * @param {import('./world.js').World} world
      * @param {import('./simulationAI.js').AISystem} ai
      * @param {import('./vfx.js').ParticleSystem} vfx
+     * @param {import('./audio.js').AudioEngine} [audio=null]
      */
-    constructor(world, ai, vfx) {
+    constructor(world, ai, vfx, audio = null) {
         this.world = world;
         this.ai = ai;
         this.vfx = vfx;
+        this.audio = audio;
         this._lastTriggerAt = new Map();
     }
 
@@ -71,6 +73,7 @@ export class GodPowers {
         if (toolId.startsWith('spawn:')) {
             const raceId = toolId.slice(6);
             this.ai.spawnEntity(raceId, tx + 0.5 + (Math.random() - 0.5) * 0.4, ty + 0.5 + (Math.random() - 0.5) * 0.4);
+            this.audio?.playSpawn();
             return true;
         }
 
@@ -132,6 +135,7 @@ export class GodPowers {
         }
 
         this.vfx.spawnRainDrops(wx, wy, (r + 0.6) * ts, false);
+        this.audio?.playRain(false);
         return true;
     }
 
@@ -158,6 +162,7 @@ export class GodPowers {
 
         this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, r + 0.8, 12, 0, true);
         this.vfx.spawnRainDrops(wx, wy, (r + 0.6) * ts, true);
+        this.audio?.playRain(true);
         return true;
     }
 
@@ -171,6 +176,7 @@ export class GodPowers {
             }
         }
         this.vfx.spawnPlagueSpores(wx, wy, (r + 0.6) * ts);
+        this.audio?.playPlague();
         return true;
     }
 
@@ -198,6 +204,7 @@ export class GodPowers {
         }
 
         this.vfx.spawnHealSparkles(wx, wy, (r + 0.6) * ts);
+        this.audio?.playHeal();
         return true;
     }
 
@@ -229,6 +236,7 @@ export class GodPowers {
     _lightningStrike(cx, cy, wx, wy) {
         const w = this.world;
         this.vfx.spawnLightningBolt(wx, wy);
+        this.audio?.playLightning();
 
         for (let dy = -2; dy <= 2; dy++) {
             for (let dx = -2; dx <= 2; dx++) {
@@ -257,7 +265,9 @@ export class GodPowers {
     }
 
     _meteor(cx, cy, wx, wy) {
+        this.audio?.playFire();
         this.vfx.spawnMeteor(wx, wy, () => {
+            this.audio?.playExplosion(1.6);
             const w = this.world;
             for (let dy = -4; dy <= 4; dy++) {
                 for (let dx = -4; dx <= 4; dx++) {
@@ -297,6 +307,7 @@ export class GodPowers {
     _earthquake(cx, cy, r, wx, wy) {
         const w = this.world;
         this.vfx.addShake(11);
+        this.audio?.playEarthquake();
 
         for (let dy = -r; dy <= r; dy++) {
             for (let dx = -r; dx <= r; dx++) {
@@ -344,6 +355,7 @@ export class GodPowers {
         const w = this.world;
         this.vfx.spawnExplosion(wx, wy, 1.35);
         this.vfx.addShake(10);
+        this.audio?.playExplosion(1.2);
 
         for (let dy = -r; dy <= r; dy++) {
             for (let dx = -r; dx <= r; dx++) {

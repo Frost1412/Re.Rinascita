@@ -86,7 +86,7 @@ export class SaveManager {
     /** Restores a serialized object back into the running Engine. */
     static deserialize(engine, data) {
         if (!data || !data.world || !Array.isArray(data.world.types)) {
-            throw new Error('Invalid WorldBox Mini save format.');
+            throw new Error('Invalid RE.Rinascita save format.');
         }
 
         const w = engine.world;
@@ -210,7 +210,7 @@ export class SaveManager {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `worldbox-mini-${engine.world.preset}-${engine.world.seed}.json`;
+        a.download = `re-rinascita-${engine.world.preset}-${engine.world.seed}.json`;
         document.body.appendChild(a);
         a.click();
         a.remove();

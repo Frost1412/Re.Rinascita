@@ -49,6 +49,7 @@ function init() {
     const btnGrid = document.getElementById('btnGrid');
     const btnZones = document.getElementById('btnZones');
     const btnFit = document.getElementById('btnFit');
+    const btnSound = document.getElementById('btnSound');
     const btnNewWorld = document.getElementById('btnNewWorld');
     const btnClearAll = document.getElementById('btnClearAll');
     const btnSave = document.getElementById('btnSave');
@@ -182,6 +183,7 @@ function init() {
                 <span class="tool-label">${tool.label}</span>
             `;
             btn.addEventListener('click', () => {
+                engine.audio.playClick();
                 engine.setTool(tool.id);
                 toolDock.querySelectorAll('.tool-btn').forEach((b) => {
                     b.classList.toggle('is-active', b.dataset.tool === tool.id);
@@ -196,6 +198,7 @@ function init() {
 
     tabButtons.forEach((btn) => {
         btn.addEventListener('click', () => {
+            engine.audio.playClick();
             tabButtons.forEach((b) => b.classList.toggle('is-active', b === btn));
             renderToolDock(btn.dataset.tab);
         });
@@ -242,7 +245,29 @@ function init() {
         engine.toggleZones();
         btnZones.classList.toggle('is-active', engine.renderer.showZones);
     });
-    btnFit.addEventListener('click', () => engine.camera.fitToWorld());
+    btnFit.addEventListener('click', () => {
+        engine.audio.playClick();
+        engine.camera.fitToWorld();
+    });
+
+    const updateSoundBtn = () => {
+        const muted = engine.audio.muted;
+        btnSound.textContent = muted ? '🔇' : '🔊';
+        btnSound.classList.toggle('is-active', !muted);
+        btnSound.title = muted ? 'Unmute Sound (M)' : 'Mute Sound (M)';
+    };
+    updateSoundBtn();
+    btnSound.addEventListener('click', () => {
+        engine.audio.toggleMute();
+        updateSoundBtn();
+    });
+    window.addEventListener('keydown', (e) => {
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        if (e.key.toLowerCase() === 'm' && !e.repeat) {
+            engine.audio.toggleMute();
+            updateSoundBtn();
+        }
+    });
     btnNewWorld.addEventListener('click', () => {
         engine.regenerateWorld(presetSelect.value);
         showToast('New World Generated!');

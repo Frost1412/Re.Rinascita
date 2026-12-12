@@ -1,4 +1,4 @@
-# WorldBox Mini — Pixel-Art God Simulator
+# RE.Rinascita — Pixel-Art God Simulator
 
 A lightweight, zero-dependency, client-side **HTML5 2D Canvas** God Simulator inspired by WorldBox. Built in vanilla ES6+ JavaScript, HTML5, and CSS — ready to run statically on **GitHub Pages**.
 

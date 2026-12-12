@@ -3,19 +3,19 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>WorldBox Mini — Pixel-Art God Simulator</title>
+    <title>RE.Rinascita — Pixel-Art God Simulator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="./css/style.css" />
 </head>
 <body>
-    <canvas id="worldCanvas" aria-label="WorldBox Mini Simulation Canvas"></canvas>
+    <canvas id="worldCanvas" aria-label="RE.Rinascita Simulation Canvas"></canvas>
 
     <!-- Top-Left: Save / Load & Export Panel -->
     <aside class="hud-panel hud-save" aria-label="World Save and Export">
         <div class="panel-header">
-            <span class="brand-title">⚔ WorldBox Mini</span>
+            <span class="brand-title">⚔ RE.Rinascita</span>
             <span class="brand-seed" id="statSeed">#0</span>
         </div>
         <div class="save-actions">
@@ -59,6 +59,7 @@
             <button type="button" class="pixel-btn" id="btnGrid" title="Toggle Grid (G)">Grid</button>
             <button type="button" class="pixel-btn is-active" id="btnZones" title="Toggle Village Borders">Zones</button>
             <button type="button" class="pixel-btn" id="btnFit" title="Fit Camera (R)">Fit</button>
+            <button type="button" class="pixel-btn is-active" id="btnSound" title="Toggle Sound (M)">🔊</button>
         </div>
         <div class="world-actions">
             <select id="presetSelect" class="pixel-select" aria-label="World Preset" title="World Generation Preset"></select>
@@ -103,7 +104,7 @@
     </footer>
 
     <div class="hud-hint">
-        LMB: Use Tool · RMB/Space+Drag: Pan · Wheel/Pinch: Zoom · WASD: Move · P: Pause · 1-3: Speed · G: Grid
+        LMB: Use Tool · RMB/Space+Drag: Pan · Wheel/Pinch: Zoom · WASD: Move · P: Pause · 1-3: Speed · G: Grid · M: Mute
     </div>
 
     <script type="module" src="./js/main.js"></script>
