@@ -15,6 +15,11 @@
     <div id="loadingScreen" class="loading-screen" aria-label="Loading RE.Rinascita">
         <div class="loading-card">
             <img src="./assets/logo.svg" alt="RE.Rinascita Logo" class="loading-logo" />
+            <div class="lang-switch" data-lang-group="loading" aria-label="Select Language">
+                <button type="button" class="lang-btn" data-lang="vi" title="Tiếng Việt">VI</button>
+                <button type="button" class="lang-btn" data-lang="en" title="English">EN</button>
+                <button type="button" class="lang-btn" data-lang="it" title="Italiano">IT</button>
+            </div>
             <div class="loading-bar-wrap">
                 <div id="loadingBar" class="loading-bar"></div>
             </div>
@@ -31,6 +36,11 @@
     <aside class="hud-panel hud-save" aria-label="World Save and Export">
         <div class="panel-header">
             <span class="brand-title">⚔ RE.Rinascita</span>
+            <div class="lang-switch lang-switch-sm" data-lang-group="hud" aria-label="Language Switcher">
+                <button type="button" class="lang-btn" data-lang="vi" title="Tiếng Việt">VI</button>
+                <button type="button" class="lang-btn" data-lang="en" title="English">EN</button>
+                <button type="button" class="lang-btn" data-lang="it" title="Italiano">IT</button>
+            </div>
             <span class="brand-seed" id="statSeed">#0</span>
         </div>
         <div class="save-actions">
@@ -54,10 +64,10 @@
     <!-- Top-Right: World Stats & Speed Controls -->
     <aside class="hud-panel hud-stats-panel" aria-label="World Stats and Controls">
         <div class="stats-row">
-            <div class="stat-chip"><span>YEAR</span><strong id="statYear">1</strong></div>
-            <div class="stat-chip"><span>POP</span><strong id="statPop">0</strong></div>
-            <div class="stat-chip"><span>VILLAGES</span><strong id="statVillages">0</strong></div>
-            <div class="stat-chip"><span>FIRES</span><strong id="statFires">0</strong></div>
+            <div class="stat-chip"><span id="lblYear">YEAR</span><strong id="statYear">1</strong></div>
+            <div class="stat-chip"><span id="lblPop">POP</span><strong id="statPop">0</strong></div>
+            <div class="stat-chip"><span id="lblVillages">VILLAGES</span><strong id="statVillages">0</strong></div>
+            <div class="stat-chip"><span id="lblFires">FIRES</span><strong id="statFires">0</strong></div>
         </div>
         <div class="race-breakdown" id="raceBreakdown">
             <span title="Humans">🧑 <strong id="popHuman">0</strong></span>
@@ -87,7 +97,7 @@
     <!-- Floating Inspection Panel (Entity / Village / Tile) -->
     <aside class="hud-panel hud-inspector is-hidden" id="inspectorCard" aria-label="Inspector Panel">
         <div class="insp-header">
-            <span>🔍 Inspector</span>
+            <span id="lblInspectorTitle">🔍 Inspector</span>
             <button type="button" class="insp-close" id="btnCloseInspector" aria-label="Close inspector">×</button>
         </div>
         <div class="insp-body" id="inspectorBody"></div>
@@ -114,12 +124,12 @@
             <div class="tool-dock" id="toolDock"></div>
             <span class="ctrl-divider tray-divider"></span>
             <div class="brush-group" id="brushGroup">
-                <span class="brush-label">Brush</span>
+                <span class="brush-label" id="lblBrush">BRUSH</span>
             </div>
         </div>
     </footer>
 
-    <div class="hud-hint">
+    <div class="hud-hint" id="hudHint">
         LMB: Use Tool · RMB/Space+Drag: Pan · Wheel/Pinch: Zoom · WASD: Move · P: Pause · 1-3: Speed · G: Grid · M: SFX · B: Music
     </div>
 

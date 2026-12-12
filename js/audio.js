@@ -43,6 +43,7 @@ export class AudioEngine {
 
     /** Attaches one-time gesture listeners to unlock Web Audio & start BGM automatically. */
     attachAutoUnlock() {
+        if (typeof window === 'undefined') return;
         const handler = () => {
             this.unlock();
             this.startBgm();
@@ -53,6 +54,7 @@ export class AudioEngine {
 
     /** Lazily creates and resumes AudioContext on user gesture. */
     unlock() {
+        if (typeof window === 'undefined') return false;
         if (!this.ctx) {
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
             if (!AudioCtx) return false;

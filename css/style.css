@@ -479,6 +479,49 @@ body {
     z-index: 5;
 }
 
+/* Language Switcher Pills (VI | EN | IT) */
+.lang-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    background: #14110e;
+    border: 2px solid var(--gold-dark);
+    padding: 2px;
+    border-radius: 3px;
+}
+
+.lang-switch-sm {
+    padding: 1px;
+    border-width: 1px;
+}
+
+.lang-btn {
+    background: transparent;
+    color: var(--muted);
+    border: none;
+    padding: 3px 8px;
+    font-family: var(--font-pixel);
+    font-size: 8px;
+    cursor: pointer;
+    border-radius: 2px;
+    transition: background 0.1s ease, color 0.1s ease;
+}
+
+.lang-switch-sm .lang-btn {
+    padding: 2px 5px;
+    font-size: 7px;
+}
+
+.lang-btn:hover {
+    color: var(--parchment);
+    background: var(--stone-light);
+}
+
+.lang-btn.is-active {
+    background: var(--gold-mid);
+    color: #181512;
+}
+
 /* Loading Screen Overlay */
 .loading-screen {
     position: fixed;
