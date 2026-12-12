@@ -104,12 +104,16 @@ export class Village {
         return false;
     }
 
-    /** Gradually expands borders by claiming 1 unowned adjacent tile. */
+    /** Gradually expands borders by claiming unowned adjacent tiles (scales with era & population). */
     tryExpand(world) {
-        if (this.tiles.size >= 110) return;
+        const tileCap = 120 + this.techLevel * 20;
+        const maxRad = 10.5 + this.techLevel * 1.1;
+        if (this.tiles.size >= tileCap) return;
 
         const keys = Array.from(this.tiles);
-        for (let attempt = 0; attempt < 12; attempt++) {
+        let claimed = 0;
+        const quota = this.population >= 10 ? 2 : 1;
+        for (let attempt = 0; attempt < 22 && claimed < quota; attempt++) {
             const pick = keys[Math.floor(Math.random() * keys.length)];
             const [sx, sy] = pick.split(',').map(Number);
             const dirs = [
@@ -121,8 +125,8 @@ export class Village {
             const [dx, dy] = dirs[Math.floor(Math.random() * 4)];
             const nx = sx + dx;
             const ny = sy + dy;
-            if (Math.hypot(nx - this.centerX, ny - this.centerY) > 10.5) continue;
-            if (this.claimTile(world, nx, ny)) return;
+            if (Math.hypot(nx - this.centerX, ny - this.centerY) > maxRad) continue;
+            if (this.claimTile(world, nx, ny)) claimed++;
         }
     }
 
@@ -159,11 +163,11 @@ export class Village {
         const r = this.resources;
         const nextTier = this.techLevel + 1;
         const canAdvance =
-            nextTier === 2 ? (r.wood >= 10 && r.stone >= 6) :
-            nextTier === 3 ? (r.stone >= 12 && (r.iron >= 2 || r.wood >= 30)) :
-            nextTier === 4 ? (r.gold >= 2 || r.stone >= 40) :
-            nextTier === 5 ? (r.iron >= 4 && r.gold >= 2) :
-            nextTier === 6 ? (r.crystal >= 2) :
+            nextTier === 2 ? (r.wood >= 8 && r.stone >= 4) :
+            nextTier === 3 ? (r.stone >= 10 && (r.iron >= 1 || r.wood >= 24)) :
+            nextTier === 4 ? (r.gold >= 1 || r.stone >= 30) :
+            nextTier === 5 ? (r.iron >= 3 && r.gold >= 1) :
+            nextTier === 6 ? (r.crystal >= 1) :
             true;
 
         if (!canAdvance) return false;

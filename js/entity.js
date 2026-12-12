@@ -621,10 +621,11 @@ export class Entity {
     // =========================================================================
     _findNearestResource(ai, village) {
         const world = ai.world;
-        const needFood = village.resources.food < village.population * 4;
-        const needStone = village.resources.stone < 12;
+        const needFood = village.resources.food < Math.max(20, village.population * 3.5);
+        const needWood = village.resources.wood < 32;
+        const needStone = village.resources.stone < 24;
 
-        // Check Farm buildings first when food is low
+        // Check Farm buildings first ONLY when food is genuinely low
         if (needFood) {
             for (const b of village.buildings) {
                 if (b.type === BuildingType.FARM && b.constructed) {
@@ -633,42 +634,51 @@ export class Entity {
             }
         }
 
-        // Smart exploration: scan wider area and prioritize rare resource nodes (crystal, gold, iron, herb, berry, wheat)!
-        const desiredType = needStone ? TileType.MOUNTAIN : TileType.FOREST;
+        // Smart balanced economy: prioritize whichever resource the village actually lacks!
         let best = null;
         let bestScore = -Infinity;
-        const scanRadius = 22 + village.techLevel * 4;
+        const scanRadius = 28 + village.techLevel * 5;
 
-        for (let i = 0; i < 36; i++) {
+        for (let i = 0; i < 48; i++) {
             const rx = Math.floor(village.centerX + (Math.random() - 0.5) * scanRadius);
             const ry = Math.floor(village.centerY + (Math.random() - 0.5) * scanRadius);
             const t = world.getTile(rx, ry);
-            if (!t) continue;
+            if (!t || t.isWater() || t.type === TileType.LAVA) continue;
             const d = dist(this.x, this.y, rx + 0.5, ry + 0.5);
 
+            let resType = null;
+            let value = 0;
+
             if (t.resource) {
-                const value =
-                    t.resource === 'crystal' ? 28 :
-                    t.resource === 'gold' ? 24 :
-                    t.resource === 'iron' ? 18 :
-                    t.resource === 'herb' ? 14 :
-                    needFood ? 20 : 10;
-                const score = value - d;
-                if (score > bestScore) {
-                    bestScore = score;
-                    const mapped = t.resource === 'berry' || t.resource === 'wheat' || t.resource === 'herb' ? 'food' : t.resource;
-                    best = { kind: 'resource', resourceType: mapped, x: rx + 0.5, y: ry + 0.5 };
+                if (t.resource === 'crystal') {
+                    resType = 'crystal';
+                    value = (needWood || needStone) ? 14 : 34;
+                } else if (t.resource === 'gold') {
+                    resType = 'gold';
+                    value = (needWood || needStone) ? 12 : 30;
+                } else if (t.resource === 'iron') {
+                    resType = 'iron';
+                    value = (needWood || needStone) ? 12 : 26;
+                } else {
+                    resType = 'food';
+                    value = needFood ? 36 : 4;
                 }
-            } else if (t.type === desiredType || (desiredType === TileType.FOREST && t.type === TileType.GRASS && needFood)) {
-                const score = 8 - d;
+            } else if (t.type === TileType.FOREST) {
+                resType = 'wood';
+                value = needWood ? 38 : 12;
+            } else if (t.type === TileType.MOUNTAIN) {
+                resType = 'stone';
+                value = needStone ? 35 : 10;
+            } else if (t.type === TileType.GRASS && needFood) {
+                resType = 'food';
+                value = 24;
+            }
+
+            if (resType) {
+                const score = value - d * 0.85;
                 if (score > bestScore) {
                     bestScore = score;
-                    best = {
-                        kind: 'resource',
-                        resourceType: t.type === TileType.MOUNTAIN ? 'stone' : t.type === TileType.FOREST ? 'wood' : 'food',
-                        x: rx + 0.5,
-                        y: ry + 0.5,
-                    };
+                    best = { kind: 'resource', resourceType: resType, x: rx + 0.5, y: ry + 0.5 };
                 }
             }
         }

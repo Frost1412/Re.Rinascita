@@ -365,12 +365,12 @@ export class AISystem {
             v.planTimer += dt;
             v.growthTimer += dt;
 
-            if (v.expansionTimer >= 4.0) {
+            if (v.expansionTimer >= 2.2) {
                 v.expansionTimer = 0;
                 if (this.world.laws.expansion) v.tryExpand(this.world);
             }
 
-            if (v.planTimer >= 5.5) {
+            if (v.planTimer >= 2.8) {
                 v.planTimer = 0;
                 if (this.world.laws.expansion) v.tryPlanBuilding(this.world);
             }
