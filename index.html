@@ -69,30 +69,33 @@
             </span>
             <span class="pill-sep"></span>
             <span class="mini-stat" title="Year"><em id="lblYear">Y</em> <strong id="statYear">1</strong></span>
-            <span class="mini-stat" title="Population">👤 <strong id="statPop">0</strong></span>
-            <span class="mini-stat" title="Villages">🏰 <strong id="statVillages">0</strong></span>
-            <span class="mini-stat" title="Active Fires">🔥 <strong id="statFires">0</strong></span>
+            <span class="mini-stat" title="Population"><span data-icon="pop"></span> <strong id="statPop">0</strong></span>
+            <span class="mini-stat" title="Villages"><span data-icon="village"></span> <strong id="statVillages">0</strong></span>
+            <span class="mini-stat" title="Active Fires"><span data-icon="fire_stat"></span> <strong id="statFires">0</strong></span>
             <span class="pill-sep"></span>
-            <button type="button" class="icon-btn" data-speed="0" title="Pause (P)">⏸</button>
+            <button type="button" class="icon-btn" data-speed="0" title="Pause (P)"><span data-icon="pause"></span></button>
             <button type="button" class="icon-btn is-active" data-speed="1" title="1x (1)">1×</button>
             <button type="button" class="icon-btn" data-speed="2" title="2x (2)">2×</button>
             <button type="button" class="icon-btn" data-speed="5" title="5x (3)">5×</button>
         </div>
 
-        <!-- Compact Icon Utility Cluster -->
+        <!-- Compact Icon Utility Cluster (Custom Pixel SVGs) -->
         <div class="pill-group utility-pill">
-            <button type="button" class="icon-btn" id="btnSave" title="Save">💾</button>
-            <button type="button" class="icon-btn" id="btnLoad" title="Load">📂</button>
-            <button type="button" class="icon-btn" id="btnExport" title="Export .json">⬇</button>
-            <button type="button" class="icon-btn" id="btnImport" title="Import .json">⬆</button>
+            <button type="button" class="icon-btn" id="btnSave" title="Save"><span data-icon="save"></span></button>
+            <button type="button" class="icon-btn" id="btnLoad" title="Load"><span data-icon="load"></span></button>
+            <button type="button" class="icon-btn" id="btnExport" title="Export .json"><span data-icon="export"></span></button>
+            <button type="button" class="icon-btn" id="btnImport" title="Import .json"><span data-icon="import"></span></button>
             <input type="file" id="fileImport" accept=".json,application/json" hidden />
             <span class="pill-sep"></span>
-            <button type="button" class="icon-btn" id="btnHistory" title="World Chronicle">📜</button>
-            <button type="button" class="icon-btn" id="btnLaws" title="World Laws & Map">⚙</button>
-            <button type="button" class="icon-btn is-active" id="btnSound" title="Toggle SFX (M)">🔊</button>
-            <button type="button" class="icon-btn is-active" id="btnMusic" title="Toggle Lo-Fi BGM (B)">🎵</button>
+            <button type="button" class="icon-btn" id="btnHistory" title="World Chronicle"><span data-icon="history"></span></button>
+            <button type="button" class="icon-btn" id="btnLaws" title="World Laws & Map"><span data-icon="laws"></span></button>
+            <button type="button" class="icon-btn is-active" id="btnSound" title="Toggle SFX (M)"></button>
+            <button type="button" class="icon-btn is-active" id="btnMusic" title="Toggle Lo-Fi BGM (B)"></button>
         </div>
     </header>
+
+    <!-- Live Right-Side Event Feed Popups -->
+    <div id="eventFeed" class="event-feed" aria-live="polite" aria-label="Live World Events"></div>
 
     <!-- Subtle Floating Toast -->
     <div id="hudToast" class="hud-toast is-hidden" role="status" aria-live="polite"></div>

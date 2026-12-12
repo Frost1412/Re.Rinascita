@@ -490,8 +490,16 @@ export class Renderer {
                 const cy = y * ts + 10;
 
                 if (tile.type === TileType.FOREST) {
-                    if (h < 0.44) continue; // Airy mossy clearings
-                    if (h < 0.53) {
+                    if (h < 0.36) continue; // Airy mossy clearings
+                    if (h < 0.43) {
+                        // Mossy fallen log
+                        ctx.fillStyle = '#3b2416';
+                        ctx.fillRect(cx - 6, cy - 1, 12, 4);
+                        ctx.fillStyle = '#6f4e37';
+                        ctx.fillRect(cx - 5, cy, 10, 2);
+                        ctx.fillStyle = '#52b788';
+                        ctx.fillRect(cx - 3, cy - 1, 4, 2);
+                    } else if (h < 0.51) {
                         // Lush berry bush
                         ctx.fillStyle = '#11291e';
                         ctx.fillRect(cx - 5, cy - 4, 10, 7);
@@ -499,11 +507,39 @@ export class Renderer {
                         ctx.fillRect(cx - 4, cy - 3, 8, 5);
                         ctx.fillStyle = '#52b788';
                         ctx.fillRect(cx - 3, cy - 3, 4, 2);
-                        ctx.fillStyle = '#e63946'; // red berries
+                        ctx.fillStyle = '#e63946';
                         ctx.fillRect(cx - 2, cy - 1, 1, 1);
                         ctx.fillRect(cx + 2, cy - 2, 1, 1);
-                    } else if (h < 0.62) {
-                        // Golden autumn/sunlit accent birch tree!
+                    } else if (h < 0.57) {
+                        // Rare Pink Cherry Blossom Tree
+                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+                        ctx.fillRect(cx - 6, cy + 2, 12, 3);
+                        ctx.fillStyle = '#5c3d28';
+                        ctx.fillRect(cx - 1, cy - 2, 2, 5);
+                        ctx.fillStyle = '#4a2030';
+                        ctx.fillRect(cx - 7, cy - 11, 14, 9);
+                        ctx.fillRect(cx - 5, cy - 14, 10, 12);
+                        ctx.fillStyle = '#ff99ac';
+                        ctx.fillRect(cx - 6, cy - 10, 12, 7);
+                        ctx.fillRect(cx - 4, cy - 13, 8, 10);
+                        ctx.fillStyle = '#ffe5ec';
+                        ctx.fillRect(cx - 5, cy - 11, 5, 4);
+                    } else if (h < 0.65) {
+                        // Slender Mediterranean Cypress (signature RE.Rinascita silhouette!)
+                        ctx.fillStyle = 'rgba(0,0,0,0.2)';
+                        ctx.fillRect(cx - 3, cy + 2, 7, 3);
+                        ctx.fillStyle = '#4a3220';
+                        ctx.fillRect(cx - 1, cy, 2, 4);
+                        ctx.fillStyle = '#0f281c';
+                        ctx.fillRect(cx - 4, cy - 12, 8, 12);
+                        ctx.fillRect(cx - 2, cy - 18, 4, 16);
+                        ctx.fillStyle = '#1f593c';
+                        ctx.fillRect(cx - 3, cy - 11, 6, 10);
+                        ctx.fillRect(cx - 1, cy - 17, 2, 14);
+                        ctx.fillStyle = '#3f966a';
+                        ctx.fillRect(cx - 2, cy - 12, 2, 7);
+                    } else if (h < 0.74) {
+                        // Golden Autumn Birch Tree
                         ctx.fillStyle = 'rgba(0,0,0,0.22)';
                         ctx.fillRect(cx - 6, cy + 2, 12, 3);
                         ctx.fillStyle = '#dcd7cc';
@@ -516,8 +552,8 @@ export class Renderer {
                         ctx.fillRect(cx - 3, cy - 13, 6, 10);
                         ctx.fillStyle = '#ffe082';
                         ctx.fillRect(cx - 4, cy - 11, 5, 4);
-                    } else if (h < 0.81) {
-                        // Tall Majestic Pine Tree
+                    } else if (h < 0.87) {
+                        // Tall Alpine Pine Tree
                         ctx.fillStyle = 'rgba(0,0,0,0.25)';
                         ctx.fillRect(cx - 7, cy + 2, 14, 4);
                         ctx.fillStyle = '#5c3d28';
@@ -533,10 +569,10 @@ export class Renderer {
                         ctx.fillStyle = '#40996d';
                         ctx.fillRect(cx - 5, cy - 5, 5, 2);
                         ctx.fillRect(cx - 3, cy - 10, 4, 3);
-                        ctx.fillStyle = '#7de0a8';
+                        ctx.fillStyle = tile.temperature < 0.35 ? '#edf3f8' : '#7de0a8';
                         ctx.fillRect(cx - 1, cy - 14, 2, 2);
                     } else {
-                        // Broad Round Oak Tree
+                        // Grand Broad Oak Tree
                         ctx.fillStyle = 'rgba(0,0,0,0.25)';
                         ctx.fillRect(cx - 8, cy + 2, 16, 4);
                         ctx.fillStyle = '#5c3d28';
@@ -884,34 +920,43 @@ export class Renderer {
             const wx = Math.round(e.x * ts);
             const wy = Math.round(e.y * ts);
             const bob = Math.round(Math.sin(e.bobPhase) * 1.1);
+            const step = Math.sin(e.bobPhase) > 0 ? 1 : 0;
             const fighting = e.state === EntityState.DEFEND;
+            const isSoldier = e.role === 'soldier' || e.role === 'leader';
 
             switch (e.race) {
                 case RaceId.HUMAN:
                     ctx.fillStyle = '#14100d';
-                    ctx.fillRect(wx - 3, wy - 7 + bob, 6, 10);
+                    ctx.fillRect(wx - 3, wy - 7 + bob, 6, 9);
+                    // Animated 2-frame boots
+                    ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
+                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
                     ctx.fillStyle = '#3a86ff';
                     ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
                     ctx.fillStyle = '#f2cc8f';
                     ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
-                    ctx.fillStyle = '#6f4e37';
-                    ctx.fillRect(wx - 2, wy - 6 + bob, 4, 1);
-                    if (fighting) {
+                    ctx.fillStyle = isSoldier ? '#ced4da' : '#6f4e37'; // Knight helm vs hair
+                    ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
+                    if (isSoldier || fighting) {
                         ctx.fillStyle = '#e9ecef';
                         ctx.fillRect(wx + 3, wy - 6 + bob, 1, 5);
+                        ctx.fillStyle = '#8d5524';
+                        ctx.fillRect(wx - 4, wy - 2 + bob, 2, 4); // Shield
                     }
                     break;
 
                 case RaceId.ELF:
                     ctx.fillStyle = '#11291e';
-                    ctx.fillRect(wx - 3, wy - 8 + bob, 6, 11);
+                    ctx.fillRect(wx - 3, wy - 8 + bob, 6, 10);
+                    ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
+                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
                     ctx.fillStyle = '#2ec4b6';
                     ctx.fillRect(wx - 2, wy - 3 + bob, 4, 5);
                     ctx.fillStyle = '#f7e1c4';
                     ctx.fillRect(wx - 2, wy - 7 + bob, 4, 4);
                     ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
-                    if (fighting) {
+                    ctx.fillRect(wx - 2, wy - 8 + bob, 4, 2);
+                    if (isSoldier || fighting) {
                         ctx.fillStyle = '#b08968';
                         ctx.fillRect(wx + 3, wy - 6 + bob, 1, 5);
                     }
@@ -919,14 +964,19 @@ export class Renderer {
 
                 case RaceId.DWARF:
                     ctx.fillStyle = '#14100d';
-                    ctx.fillRect(wx - 4, wy - 6 + bob, 8, 9);
+                    ctx.fillRect(wx - 4, wy - 6 + bob, 8, 8);
+                    ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
+                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
                     ctx.fillStyle = '#c86d51';
                     ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
                     ctx.fillStyle = '#adb5bd';
                     ctx.fillRect(wx - 3, wy - 5 + bob, 6, 2);
+                    ctx.fillStyle = '#ffd166'; // Helm horns
+                    ctx.fillRect(wx - 4, wy - 6 + bob, 1, 2);
+                    ctx.fillRect(wx + 3, wy - 6 + bob, 1, 2);
                     ctx.fillStyle = '#8d5524';
                     ctx.fillRect(wx - 3, wy - 3 + bob, 6, 3);
-                    if (fighting) {
+                    if (isSoldier || fighting) {
                         ctx.fillStyle = '#dee2e6';
                         ctx.fillRect(wx + 4, wy - 5 + bob, 2, 2);
                         ctx.fillRect(wx + 4, wy - 3 + bob, 1, 4);
@@ -935,7 +985,9 @@ export class Renderer {
 
                 case RaceId.ORC:
                     ctx.fillStyle = '#14100d';
-                    ctx.fillRect(wx - 4, wy - 8 + bob, 8, 11);
+                    ctx.fillRect(wx - 4, wy - 8 + bob, 8, 10);
+                    ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
+                    ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
                     ctx.fillStyle = '#d62828';
                     ctx.fillRect(wx - 3, wy - 3 + bob, 6, 5);
                     ctx.fillStyle = '#7cb518';
@@ -943,7 +995,7 @@ export class Renderer {
                     ctx.fillStyle = '#ffffff';
                     ctx.fillRect(wx - 2, wy - 4 + bob, 1, 1);
                     ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
-                    if (fighting) {
+                    if (isSoldier || fighting) {
                         ctx.fillStyle = '#adb5bd';
                         ctx.fillRect(wx + 4, wy - 6 + bob, 2, 4);
                     }

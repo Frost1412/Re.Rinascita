@@ -10,6 +10,7 @@ import { Engine } from './engine.js';
 import { SaveManager } from './saveManager.js';
 import { I18n } from './i18n.js';
 import { TRAIT_DEFS } from './race.js';
+import { getIcon } from './icons.js';
 
 const TAB_CATEGORIES = Object.freeze({
     terrain: ['sculpt', 'terrain', 'power'],
@@ -55,6 +56,27 @@ function init() {
     const elPopDwarf = document.getElementById('popDwarf');
     const elPopOrc = document.getElementById('popOrc');
     const elToast = document.getElementById('hudToast');
+    const eventFeed = document.getElementById('eventFeed');
+
+    // Hydrate all static [data-icon] placeholders with bespoke 16x16 pixel-art SVGs
+    document.querySelectorAll('[data-icon]').forEach((el) => {
+        el.innerHTML = getIcon(el.dataset.icon);
+    });
+
+    // Live Right-Side Event Feed Popup queue
+    let lastEventCount = 0;
+    let lastEventTopKey = '';
+    const pushEventPopup = (icon, year, text, variant = '') => {
+        const card = document.createElement('div');
+        card.className = `event-toast${variant ? ` is-${variant}` : ''}`;
+        card.innerHTML = `<span>${icon}</span><span class="event-toast-year">Y${year}</span><span>${text}</span>`;
+        eventFeed.prepend(card);
+        while (eventFeed.children.length > 5) {
+            eventFeed.lastElementChild.remove();
+        }
+        setTimeout(() => card.classList.add('is-fading'), 5200);
+        setTimeout(() => card.remove(), 5700);
+    };
 
     const lblYear = document.getElementById('lblYear');
     const lblBrush = document.getElementById('lblBrush');
@@ -245,6 +267,20 @@ function init() {
             if (!historyModal.classList.contains('is-hidden')) {
                 renderHistory(stats.events);
             }
+            // Detect newly logged world events and pop up live toast cards on the right!
+            if (stats.events && stats.events.length > 0) {
+                const top = stats.events[0];
+                const topKey = `${top.year}|${top.textKey}|${top.payload}`;
+                if (topKey !== lastEventTopKey) {
+                    lastEventTopKey = topKey;
+                    if (lastEventCount > 0 || stats.tick > 10) {
+                        const detail = top.textKey === 'event.age' ? t(`age.${top.payload}`) : top.payload;
+                        const variant = top.textKey === 'event.war' ? 'war' : top.textKey === 'event.peace' ? 'peace' : '';
+                        pushEventPopup(top.icon, top.year, `${t(top.textKey)}${detail ? `: ${detail}` : ''}`, variant);
+                    }
+                }
+                lastEventCount = stats.events.length;
+            }
             if (engine.inspectedTile) {
                 renderInspector(engine.inspectedTile, engine.inspectedEntity);
             }
@@ -267,7 +303,7 @@ function init() {
             btn.dataset.tool = tool.id;
             btn.title = label + (tool.hotkey ? ` (${tool.hotkey})` : '');
             btn.innerHTML = `
-                <span class="tool-icon" ${tool.swatch ? `style="box-shadow: inset 0 -3px 0 ${tool.swatch}"` : ''}>${tool.icon}</span>
+                <span class="tool-icon" ${tool.swatch ? `style="box-shadow: inset 0 -3px 0 ${tool.swatch}"` : ''}>${getIcon(tool.id)}</span>
                 <span class="tool-label">${label}</span>
             `;
             btn.addEventListener('click', () => {
@@ -298,13 +334,13 @@ function init() {
 
     const updateSoundBtn = () => {
         const muted = engine.audio.muted;
-        btnSound.textContent = muted ? '🔇' : '🔊';
+        btnSound.innerHTML = getIcon(muted ? 'sfx_off' : 'sfx_on');
         btnSound.classList.toggle('is-active', !muted);
         btnSound.title = muted ? t('tip.sfxOff') : t('tip.sfxOn');
     };
     const updateMusicBtn = () => {
         const muted = engine.audio.bgmMuted;
-        btnMusic.textContent = muted ? '🚫' : '🎵';
+        btnMusic.innerHTML = getIcon(muted ? 'bgm_off' : 'bgm_on');
         btnMusic.classList.toggle('is-active', !muted);
         btnMusic.title = muted ? t('tip.bgmOff') : t('tip.bgmOn');
     };
@@ -381,10 +417,15 @@ function init() {
             btn.title = s === 0 ? t('tip.pause') : s === 1 ? t('tip.speed1') : s === 2 ? t('tip.speed2') : t('tip.speed5');
         });
 
-        const tabIcons = { terrain: '⛰', life: '🧑', disasters: '☄', blessings: '✨' };
+        const tabIconMap = {
+            terrain: 'tab_terrain',
+            life: 'tab_life',
+            disasters: 'tab_disasters',
+            blessings: 'tab_blessings',
+        };
         tabButtons.forEach((btn) => {
             const id = btn.dataset.tab;
-            btn.innerHTML = `${tabIcons[id]} ${t(`tab.${id}`)}`;
+            btn.innerHTML = `${getIcon(tabIconMap[id])} ${t(`tab.${id}`)}`;
         });
 
         populatePresets();
