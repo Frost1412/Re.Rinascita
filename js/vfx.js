@@ -1,0 +1,355 @@
+/**
+ * High-performance 2D VFX & Particle Engine with pre-allocated Object Pooling.
+ * Reuses particle objects in-place to eliminate Garbage Collection spikes
+ * during massive explosions, meteors, lightning storms, and continuous rain.
+ */
+
+export class ParticleSystem {
+    constructor(maxParticles = 600) {
+        this.maxParticles = maxParticles;
+        this.activeCount = 0;
+
+        // Pre-allocated flat object pool (zero GC churn on emit/expire)
+        this.pool = new Array(maxParticles);
+        for (let i = 0; i < maxParticles; i++) {
+            this.pool[i] = {
+                active: false,
+                x: 0,
+                y: 0,
+                vx: 0,
+                vy: 0,
+                size: 2,
+                color: '#fff',
+                life: 0,
+                maxLife: 1,
+                gravity: 0,
+                shrink: true,
+            };
+        }
+        this._cursor = 0;
+
+        this.bolts = []; // Active lightning bolt visuals
+        this.shockwaves = []; // Expanding rings
+        this.meteors = []; // Falling meteor projectiles with onImpact callback
+
+        // Screenshake state
+        this.shakeIntensity = 0;
+        this.shakeX = 0;
+        this.shakeY = 0;
+    }
+
+    /** Backwards-compatible count of active particles. */
+    get particles() {
+        return { length: this.activeCount };
+    }
+
+    /** Adds screenshake impulse (world pixels). */
+    addShake(amount) {
+        this.shakeIntensity = Math.min(18, Math.max(this.shakeIntensity, amount));
+    }
+
+    /** Reuses a pooled particle slot in world pixel coordinates. */
+    emit(wx, wy, vx, vy, size, color, life, gravity = 0, shrink = true) {
+        const p = this.pool[this._cursor];
+        this._cursor = (this._cursor + 1) % this.maxParticles;
+
+        if (!p.active) this.activeCount++;
+        p.active = true;
+        p.x = wx;
+        p.y = wy;
+        p.vx = vx;
+        p.vy = vy;
+        p.size = size;
+        p.color = color;
+        p.life = life;
+        p.maxLife = life;
+        p.gravity = gravity;
+        p.shrink = shrink;
+    }
+
+    /** Dramatic radial explosion burst with fire sparks and rising smoke. */
+    spawnExplosion(wx, wy, scale = 1.0) {
+        const sparkCount = Math.floor(24 * scale);
+        const colors = ['#fff3b0', '#ffd166', '#ff7b00', '#e63946'];
+        for (let i = 0; i < sparkCount; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = (28 + Math.random() * 95) * scale;
+            const color = colors[Math.floor(Math.random() * colors.length)];
+            this.emit(
+                wx,
+                wy,
+                Math.cos(angle) * speed,
+                Math.sin(angle) * speed - 18,
+                2 + Math.random() * 3.5,
+                color,
+                0.35 + Math.random() * 0.4,
+                140,
+                true
+            );
+        }
+
+        const smokeCount = Math.floor(10 * scale);
+        for (let i = 0; i < smokeCount; i++) {
+            this.emit(
+                wx + (Math.random() - 0.5) * 14 * scale,
+                wy + (Math.random() - 0.5) * 10 * scale,
+                (Math.random() - 0.5) * 20,
+                -22 - Math.random() * 28,
+                5 + Math.random() * 5,
+                'rgba(55, 50, 52, 0.72)',
+                0.65 + Math.random() * 0.55,
+                -8,
+                false
+            );
+        }
+
+        this.shockwaves.push({
+            x: wx,
+            y: wy,
+            radius: 4,
+            maxRadius: 48 * scale,
+            color: 'rgba(255, 224, 130, 0.85)',
+            life: 0.35,
+            maxLife: 0.35,
+        });
+    }
+
+    /** Spawns falling rain or acid droplets around (wx, wy). */
+    spawnRainDrops(wx, wy, spreadPx = 28, isAcid = false) {
+        const count = isAcid ? 3 : 4;
+        const color = isAcid ? '#80ed99' : '#72efdd';
+        for (let i = 0; i < count; i++) {
+            this.emit(
+                wx + (Math.random() - 0.5) * spreadPx * 2,
+                wy - 18 - Math.random() * 14,
+                isAcid ? 8 : -8,
+                110 + Math.random() * 45,
+                isAcid ? 2.5 : 2,
+                color,
+                0.22 + Math.random() * 0.14,
+                0,
+                false
+            );
+        }
+    }
+
+    /** Spawns rising healing / divine light sparkles. */
+    spawnHealSparkles(wx, wy, spreadPx = 22) {
+        const colors = ['#caf0f8', '#90e0ef', '#ffd166', '#ffffff'];
+        for (let i = 0; i < 4; i++) {
+            this.emit(
+                wx + (Math.random() - 0.5) * spreadPx * 2,
+                wy + (Math.random() - 0.5) * spreadPx,
+                (Math.random() - 0.5) * 14,
+                -26 - Math.random() * 24,
+                2 + Math.random() * 2,
+                colors[Math.floor(Math.random() * colors.length)],
+                0.45 + Math.random() * 0.35,
+                -10,
+                true
+            );
+        }
+    }
+
+    /** Spawns rising purple-green plague spores. */
+    spawnPlagueSpores(wx, wy, spreadPx = 20) {
+        const colors = ['#9b5de5', '#b5179e', '#6a994e'];
+        for (let i = 0; i < 4; i++) {
+            this.emit(
+                wx + (Math.random() - 0.5) * spreadPx * 2,
+                wy + (Math.random() - 0.5) * spreadPx,
+                (Math.random() - 0.5) * 18,
+                -18 - Math.random() * 18,
+                2.5 + Math.random() * 1.5,
+                colors[Math.floor(Math.random() * colors.length)],
+                0.55 + Math.random() * 0.35,
+                -5,
+                true
+            );
+        }
+    }
+
+    /** Triggers a dramatic jagged sky-to-ground lightning bolt. */
+    spawnLightningBolt(wx, wy) {
+        const segments = [];
+        let cx = wx + (Math.random() - 0.5) * 40;
+        const steps = 9;
+        for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const nx = i === steps ? wx : cx + (wx - cx) * (1 / (steps - i + 1)) + (Math.random() - 0.5) * 26;
+            const ny = i === steps ? wy : wy - 190 * (1 - t);
+            segments.push({ x: nx, y: ny });
+            cx = nx;
+        }
+        this.bolts.push({ segments, life: 0.24, maxLife: 0.24 });
+        this.spawnExplosion(wx, wy, 0.85);
+        this.addShake(9);
+    }
+
+    /** Launches a diagonal falling meteor projectile that triggers onImpact on landing. */
+    spawnMeteor(targetWx, targetWy, onImpact) {
+        this.meteors.push({
+            x: targetWx - 150,
+            y: targetWy - 240,
+            tx: targetWx,
+            ty: targetWy,
+            speed: 310,
+            trailTimer: 0,
+            onImpact,
+        });
+    }
+
+    /** Updates pooled particles, bolts, shockwaves, meteors, and screenshake. */
+    update(dt) {
+        // Screenshake decay
+        if (this.shakeIntensity > 0.1) {
+            this.shakeX = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+            this.shakeY = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+            this.shakeIntensity *= Math.pow(0.015, dt);
+        } else {
+            this.shakeIntensity = 0;
+            this.shakeX = 0;
+            this.shakeY = 0;
+        }
+
+        // In-place update over pre-allocated particle pool
+        if (this.activeCount > 0) {
+            const pool = this.pool;
+            for (let i = 0; i < this.maxParticles; i++) {
+                const p = pool[i];
+                if (!p.active) continue;
+                p.life -= dt;
+                if (p.life <= 0) {
+                    p.active = false;
+                    this.activeCount--;
+                    continue;
+                }
+                p.vy += p.gravity * dt;
+                p.x += p.vx * dt;
+                p.y += p.vy * dt;
+            }
+        }
+
+        // Swap-and-pop removal for bolts
+        for (let i = this.bolts.length - 1; i >= 0; i--) {
+            this.bolts[i].life -= dt;
+            if (this.bolts[i].life <= 0) {
+                this.bolts[i] = this.bolts[this.bolts.length - 1];
+                this.bolts.pop();
+            }
+        }
+
+        // Swap-and-pop removal for shockwaves
+        for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+            const s = this.shockwaves[i];
+            s.life -= dt;
+            if (s.life <= 0) {
+                this.shockwaves[i] = this.shockwaves[this.shockwaves.length - 1];
+                this.shockwaves.pop();
+                continue;
+            }
+            s.radius = s.maxRadius * (1 - s.life / s.maxLife);
+        }
+
+        // Update falling meteors
+        for (let i = this.meteors.length - 1; i >= 0; i--) {
+            const m = this.meteors[i];
+            const dx = m.tx - m.x;
+            const dy = m.ty - m.y;
+            const dist = Math.hypot(dx, dy);
+            const step = m.speed * dt;
+
+            m.trailTimer += dt;
+            if (m.trailTimer >= 0.015) {
+                m.trailTimer = 0;
+                this.emit(
+                    m.x + (Math.random() - 0.5) * 8,
+                    m.y + (Math.random() - 0.5) * 8,
+                    (Math.random() - 0.5) * 18,
+                    (Math.random() - 0.5) * 18,
+                    4 + Math.random() * 4,
+                    Math.random() < 0.5 ? '#ff7b00' : '#ffd43b',
+                    0.3 + Math.random() * 0.2,
+                    -10,
+                    true
+                );
+                this.emit(m.x, m.y, (Math.random() - 0.5) * 14, -14, 5, 'rgba(60, 50, 48, 0.55)', 0.45, -12, false);
+            }
+
+            if (dist <= step) {
+                this.meteors[i] = this.meteors[this.meteors.length - 1];
+                this.meteors.pop();
+                this.spawnExplosion(m.tx, m.ty, 1.8);
+                this.addShake(14);
+                m.onImpact?.();
+            } else {
+                m.x += (dx / dist) * step;
+                m.y += (dy / dist) * step;
+            }
+        }
+    }
+
+    /** Renders all active VFX with minimal canvas state changes. */
+    render(ctx) {
+        // Shockwave rings
+        if (this.shockwaves.length > 0) {
+            ctx.lineWidth = 3;
+            for (let i = 0; i < this.shockwaves.length; i++) {
+                const s = this.shockwaves[i];
+                ctx.globalAlpha = Math.max(0, s.life / s.maxLife);
+                ctx.strokeStyle = s.color;
+                ctx.beginPath();
+                ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+        }
+
+        // Pooled particles
+        if (this.activeCount > 0) {
+            const pool = this.pool;
+            for (let i = 0; i < this.maxParticles; i++) {
+                const p = pool[i];
+                if (!p.active) continue;
+                const ratio = Math.max(0, p.life / p.maxLife);
+                const sz = p.shrink ? p.size * ratio : p.size;
+                ctx.globalAlpha = ratio;
+                ctx.fillStyle = p.color;
+                ctx.fillRect(p.x - sz * 0.5, p.y - sz * 0.5, sz, sz);
+            }
+        }
+        ctx.globalAlpha = 1;
+
+        // Falling meteors
+        for (let i = 0; i < this.meteors.length; i++) {
+            const m = this.meteors[i];
+            ctx.fillStyle = '#ff6b35';
+            ctx.beginPath();
+            ctx.arc(m.x, m.y, 11, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#ffd43b';
+            ctx.beginPath();
+            ctx.arc(m.x + 2, m.y + 2, 6, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Jagged lightning bolts
+        for (let i = 0; i < this.bolts.length; i++) {
+            const b = this.bolts[i];
+            ctx.globalAlpha = Math.max(0, b.life / b.maxLife);
+            ctx.strokeStyle = '#90e0ef';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            for (let j = 0; j < b.segments.length; j++) {
+                const pt = b.segments[j];
+                if (j === 0) ctx.moveTo(pt.x, pt.y);
+                else ctx.lineTo(pt.x, pt.y);
+            }
+            ctx.stroke();
+
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+    }
+}

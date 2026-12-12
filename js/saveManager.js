@@ -1,0 +1,236 @@
+/**
+ * World serialization manager supporting LocalStorage Save/Load
+ * and JSON file Export/Import for WorldBox Mini.
+ */
+
+import { TileType } from './config.js';
+import { Village } from './village.js';
+import { Building } from './building.js';
+import { Entity } from './entity.js';
+
+const STORAGE_KEY = 'worldbox_mini_save_v1';
+
+// Compact integer mapping to keep save files small & fast
+const TYPE_LIST = Object.values(TileType);
+const TYPE_TO_IDX = new Map(TYPE_LIST.map((t, i) => [t, i]));
+
+export class SaveManager {
+    /** Serializes the full engine state (world grid, villages, entities) to a plain object. */
+    static serialize(engine) {
+        const w = engine.world;
+        const ai = engine.ai;
+
+        const types = new Array(w.width * w.height);
+        const elev = new Array(w.width * w.height);
+        let idx = 0;
+        for (let y = 0; y < w.height; y++) {
+            for (let x = 0; x < w.width; x++) {
+                const t = w.tiles[y][x];
+                types[idx] = TYPE_TO_IDX.get(t.type) ?? 0;
+                elev[idx] = Math.round(t.elevation * 100);
+                idx++;
+            }
+        }
+
+        const villages = ai.villages.map((v) => ({
+            id: v.id,
+            name: v.name,
+            race: v.race,
+            color: v.color,
+            centerX: v.centerX,
+            centerY: v.centerY,
+            resources: { ...v.resources },
+            tiles: Array.from(v.tiles),
+            diplomacy: Array.from(v.diplomacy.entries()),
+            buildings: v.buildings.map((b) => ({
+                type: b.type,
+                x: b.x,
+                y: b.y,
+                hp: b.hp,
+                progress: b.progress,
+                constructed: b.constructed,
+            })),
+        }));
+
+        const entities = ai.entities.map((e) => ({
+            race: e.race,
+            name: e.name,
+            x: Number(e.x.toFixed(2)),
+            y: Number(e.y.toFixed(2)),
+            hp: Math.round(e.hp),
+            age: Number(e.age.toFixed(2)),
+            hunger: Math.round(e.hunger),
+            kills: e.kills,
+            infected: e.infected,
+            villageId: e.villageId,
+            inventory: { ...e.inventory },
+        }));
+
+        return {
+            version: 1,
+            savedAt: new Date().toISOString(),
+            world: {
+                width: w.width,
+                height: w.height,
+                seed: w.seed,
+                preset: w.preset,
+                tickCount: w.tickCount,
+                types,
+                elev,
+            },
+            villages,
+            entities,
+        };
+    }
+
+    /** Restores a serialized object back into the running Engine. */
+    static deserialize(engine, data) {
+        if (!data || !data.world || !Array.isArray(data.world.types)) {
+            throw new Error('Invalid WorldBox Mini save format.');
+        }
+
+        const w = engine.world;
+        const ai = engine.ai;
+        const sw = data.world;
+
+        if (sw.width !== w.width || sw.height !== w.height) {
+            throw new Error(`Incompatible grid size (${sw.width}x${sw.height}, expected ${w.width}x${w.height}).`);
+        }
+
+        w.seed = sw.seed ?? w.seed;
+        w.preset = sw.preset ?? 'continents';
+        w.tickCount = sw.tickCount ?? 0;
+        w.burningTiles.clear();
+        w.lavaTiles.clear();
+
+        let idx = 0;
+        for (let y = 0; y < w.height; y++) {
+            for (let x = 0; x < w.width; x++) {
+                const t = w.tiles[y][x];
+                const typeName = TYPE_LIST[sw.types[idx]] ?? TileType.DEEP_WATER;
+                t.type = typeName;
+                t.elevation = (sw.elev?.[idx] ?? 50) / 100;
+                t.fireDuration = 0;
+                t.isBurning = false;
+                t.zoneOwner = null;
+                t.moisture = t.isWater() ? 1 : 0.5;
+                t.vegetation = typeName === TileType.FOREST ? 0.9 : typeName === TileType.GRASS ? 0.45 : 0;
+                if (typeName === TileType.LAVA) w.lavaTiles.add(t);
+                idx++;
+            }
+        }
+
+        ai.reset();
+
+        // Restore villages and remap IDs cleanly
+        const idMap = new Map();
+        if (Array.isArray(data.villages)) {
+            for (const sv of data.villages) {
+                const v = new Village(sv.race, sv.centerX, sv.centerY, w);
+                v.clearTerritory(w);
+                v.buildings = [];
+                v.name = sv.name || v.name;
+                v.color = sv.color || v.color;
+                v.resources = { ...sv.resources };
+                idMap.set(sv.id, v.id);
+
+                if (Array.isArray(sv.tiles)) {
+                    for (const key of sv.tiles) {
+                        const [tx, ty] = key.split(',').map(Number);
+                        const tile = w.getTile(tx, ty);
+                        if (tile) {
+                            tile.zoneOwner = v.id;
+                            v.tiles.add(key);
+                        }
+                    }
+                }
+                if (Array.isArray(sv.buildings)) {
+                    for (const sb of sv.buildings) {
+                        const b = new Building(sb.type, sb.x, sb.y, v.id, sb.constructed);
+                        b.hp = sb.hp ?? b.maxHp;
+                        b.progress = sb.progress ?? b.buildWork;
+                        v.buildings.push(b);
+                    }
+                }
+                v.recalcMaxPop();
+                ai.villages.push(v);
+                ai.villageMap.set(v.id, v);
+            }
+            // Restore diplomacy links after all villages exist
+            for (const sv of data.villages) {
+                const newId = idMap.get(sv.id);
+                const v = ai.villageMap.get(newId);
+                if (v && Array.isArray(sv.diplomacy)) {
+                    for (const [otherOldId, status] of sv.diplomacy) {
+                        const otherNewId = idMap.get(otherOldId);
+                        if (otherNewId) v.setRelation(otherNewId, status);
+                    }
+                }
+            }
+        }
+
+        // Restore entities
+        if (Array.isArray(data.entities)) {
+            for (const se of data.entities) {
+                const mappedVillageId = se.villageId !== null ? (idMap.get(se.villageId) ?? null) : null;
+                const e = new Entity(se.race, se.x, se.y, mappedVillageId);
+                e.name = se.name || e.name;
+                e.hp = se.hp ?? e.maxHp;
+                e.age = se.age ?? 0;
+                e.hunger = se.hunger ?? 0;
+                e.kills = se.kills ?? 0;
+                e.infected = Boolean(se.infected);
+                if (se.inventory) e.inventory = { ...se.inventory };
+                ai.entities.push(e);
+                ai.entityMap.set(e.id, e);
+            }
+        }
+
+        w.needsFullRedraw = true;
+        engine.camera.fitToWorld();
+    }
+
+    static saveToLocalStorage(engine) {
+        const payload = SaveManager.serialize(engine);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        return payload;
+    }
+
+    static loadFromLocalStorage(engine) {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) throw new Error('No saved world found in LocalStorage.');
+        const data = JSON.parse(raw);
+        SaveManager.deserialize(engine, data);
+        return data;
+    }
+
+    static exportToJson(engine) {
+        const payload = SaveManager.serialize(engine);
+        const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `worldbox-mini-${engine.world.preset}-${engine.world.seed}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    static importFromJson(engine, file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                try {
+                    const data = JSON.parse(String(reader.result));
+                    SaveManager.deserialize(engine, data);
+                    resolve(data);
+                } catch (err) {
+                    reject(err);
+                }
+            };
+            reader.onerror = () => reject(new Error('Failed to read JSON file.'));
+            reader.readAsText(file);
+        });
+    }
+}

@@ -1,0 +1,372 @@
+/**
+ * God Powers arsenal controller for WorldBox Mini.
+ * Unifies continuous click-and-drag tools (Rain, Acid Rain, Plague, Heal, Eraser, Spawners)
+ * and dramatic click-to-trigger powers (Lightning Strike, Meteor, Earthquake, TNT)
+ * with integrated VFX particles and camera screenshake.
+ */
+
+import { TileType } from './config.js';
+import { RaceId } from './race.js';
+import { dist } from './pathfinding.js';
+
+const TRIGGER_COOLDOWN_MS = Object.freeze({
+    lightning: 180,
+    meteor: 260,
+    earthquake: 320,
+    tnt: 220,
+});
+
+export class GodPowers {
+    /**
+     * @param {import('./world.js').World} world
+     * @param {import('./simulationAI.js').AISystem} ai
+     * @param {import('./vfx.js').ParticleSystem} vfx
+     */
+    constructor(world, ai, vfx) {
+        this.world = world;
+        this.ai = ai;
+        this.vfx = vfx;
+        this._lastTriggerAt = new Map();
+    }
+
+    /** Returns true if this tool ID is handled by GodPowers. */
+    handles(toolId) {
+        return (
+            toolId.startsWith('spawn:') ||
+            toolId === 'rain' ||
+            toolId === 'acid' ||
+            toolId === 'plague' ||
+            toolId === 'heal' ||
+            toolId === 'eraser' ||
+            toolId === 'lightning' ||
+            toolId === 'meteor' ||
+            toolId === 'earthquake' ||
+            toolId === 'tnt'
+        );
+    }
+
+    /**
+     * Applies a power centered at grid tile (tx, ty).
+     * @param {string} toolId
+     * @param {number} tx
+     * @param {number} ty
+     * @param {number} brushSize - Diameter: 1, 3, 5, or 7
+     */
+    apply(toolId, tx, ty, brushSize = 3) {
+        const w = this.world;
+        const ts = w.tileSize;
+        const wx = (tx + 0.5) * ts;
+        const wy = (ty + 0.5) * ts;
+        const r = Math.max(0, Math.floor(brushSize / 2));
+
+        // Cooldown gate for explosive click-to-trigger powers
+        const cd = TRIGGER_COOLDOWN_MS[toolId];
+        if (cd) {
+            const now = performance.now();
+            const prev = this._lastTriggerAt.get(toolId) ?? 0;
+            if (now - prev < cd) return false;
+            this._lastTriggerAt.set(toolId, now);
+        }
+
+        if (toolId.startsWith('spawn:')) {
+            const raceId = toolId.slice(6);
+            this.ai.spawnEntity(raceId, tx + 0.5 + (Math.random() - 0.5) * 0.4, ty + 0.5 + (Math.random() - 0.5) * 0.4);
+            return true;
+        }
+
+        switch (toolId) {
+            case 'rain':
+                return this._divineRain(tx, ty, r, wx, wy, ts);
+            case 'acid':
+                return this._acidRain(tx, ty, r, wx, wy, ts);
+            case 'plague':
+                return this._plague(tx, ty, r, wx, wy, ts);
+            case 'heal':
+                return this._divineHeal(tx, ty, r, wx, wy, ts);
+            case 'eraser':
+                return this._eraser(tx, ty, r);
+            case 'lightning':
+                return this._lightningStrike(tx, ty, wx, wy);
+            case 'meteor':
+                return this._meteor(tx, ty, wx, wy);
+            case 'earthquake':
+                return this._earthquake(tx, ty, Math.max(2, r + 1), wx, wy);
+            case 'tnt':
+                return this._tnt(tx, ty, Math.max(2, r), wx, wy);
+            default:
+                return false;
+        }
+    }
+
+    _divineRain(cx, cy, r, wx, wy, ts) {
+        const w = this.world;
+        const rSq = (r + 0.35) * (r + 0.35);
+
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (dx * dx + dy * dy > rSq) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile) continue;
+
+                w.extinguishTile(tile);
+                tile.moisture = Math.min(1, tile.moisture + 0.4);
+                tile.temperature = Math.max(0.2, tile.temperature - 0.1);
+
+                if (tile.type === TileType.LAVA) {
+                    tile.type = TileType.MOUNTAIN;
+                    tile.elevation = Math.max(tile.elevation, 0.72);
+                    w.lavaTiles.delete(tile);
+                } else if (tile.type === TileType.ASH) {
+                    tile.type = TileType.GRASS;
+                    tile.vegetation = 0.25;
+                } else if (tile.type === TileType.SAND && tile.elevation < 0.36 && Math.random() < 0.18) {
+                    // Shallow water forms in low sandy hollows
+                    tile.type = TileType.SHALLOW_WATER;
+                    tile.moisture = 1;
+                } else if (tile.type === TileType.GRASS && Math.random() < 0.14) {
+                    tile.vegetation = Math.min(1, tile.vegetation + 0.25);
+                    if (tile.vegetation > 0.86) tile.type = TileType.FOREST;
+                }
+                w.markDirty(tile);
+            }
+        }
+
+        this.vfx.spawnRainDrops(wx, wy, (r + 0.6) * ts, false);
+        return true;
+    }
+
+    _acidRain(cx, cy, r, wx, wy, ts) {
+        const w = this.world;
+        const rSq = (r + 0.35) * (r + 0.35);
+
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (dx * dx + dy * dy > rSq) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile || tile.isWater() || tile.type === TileType.LAVA) continue;
+
+                tile.vegetation = 0;
+                tile.moisture = Math.max(0, tile.moisture - 0.2);
+                if (tile.type === TileType.FOREST) {
+                    tile.type = TileType.GRASS;
+                } else if (tile.type === TileType.GRASS || tile.type === TileType.SAND || tile.type === TileType.SNOW) {
+                    if (Math.random() < 0.45) tile.type = TileType.ASH;
+                }
+                w.markDirty(tile);
+            }
+        }
+
+        this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, r + 0.8, 12, 0, true);
+        this.vfx.spawnRainDrops(wx, wy, (r + 0.6) * ts, true);
+        return true;
+    }
+
+    _plague(cx, cy, r, wx, wy, ts) {
+        const radius = r + 1.4;
+        for (let i = 0; i < this.ai.entities.length; i++) {
+            const e = this.ai.entities[i];
+            if (!e.isAlive() || e.race === RaceId.ZOMBIE || e.race === RaceId.DEMON) continue;
+            if (dist(e.x, e.y, cx + 0.5, cy + 0.5) <= radius) {
+                e.infected = true;
+            }
+        }
+        this.vfx.spawnPlagueSpores(wx, wy, (r + 0.6) * ts);
+        return true;
+    }
+
+    _divineHeal(cx, cy, r, wx, wy, ts) {
+        const w = this.world;
+        const rSq = (r + 0.35) * (r + 0.35);
+
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (dx * dx + dy * dy > rSq) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (tile && tile.isBurning) w.extinguishTile(tile);
+            }
+        }
+
+        const radius = r + 1.2;
+        for (let i = 0; i < this.ai.entities.length; i++) {
+            const e = this.ai.entities[i];
+            if (!e.isAlive()) continue;
+            if (dist(e.x, e.y, cx + 0.5, cy + 0.5) <= radius) {
+                e.infected = false;
+                e.hp = Math.min(e.maxHp, e.hp + 28);
+                e.hunger = Math.max(0, e.hunger - 20);
+            }
+        }
+
+        this.vfx.spawnHealSparkles(wx, wy, (r + 0.6) * ts);
+        return true;
+    }
+
+    _eraser(cx, cy, r) {
+        const w = this.world;
+        const rSq = (r + 0.35) * (r + 0.35);
+
+        this.ai.clearEntitiesInRadius(cx + 0.5, cy + 0.5, r + 0.85);
+        this.ai.clearBuildingsInRadius(cx + 0.5, cy + 0.5, r + 0.85);
+
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (dx * dx + dy * dy > rSq) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile) continue;
+                w.extinguishTile(tile);
+                w.lavaTiles.delete(tile);
+                tile.type = TileType.SHALLOW_WATER;
+                tile.elevation = 0.31;
+                tile.moisture = 1;
+                tile.vegetation = 0;
+                tile.zoneOwner = null;
+                w.markDirty(tile);
+            }
+        }
+        return true;
+    }
+
+    _lightningStrike(cx, cy, wx, wy) {
+        const w = this.world;
+        this.vfx.spawnLightningBolt(wx, wy);
+
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                const d = Math.hypot(dx, dy);
+                if (d > 2.2) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile) continue;
+
+                if (d < 0.8) {
+                    if (!tile.isWater()) {
+                        tile.type = TileType.ASH;
+                        tile.elevation = Math.max(tile.elevation, 0.52);
+                        tile.vegetation = 0;
+                        w.lavaTiles.delete(tile);
+                        w.markDirty(tile);
+                    }
+                } else if (tile.isFlammable() && Math.random() < 0.72) {
+                    w.igniteTile(tile, 55 + Math.floor(Math.random() * 25));
+                }
+            }
+        }
+
+        this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, 2.8, 85, 1.8, true);
+        this.ai.damageBuildingsInRadius(cx + 0.5, cy + 0.5, 2.4, 140);
+        return true;
+    }
+
+    _meteor(cx, cy, wx, wy) {
+        this.vfx.spawnMeteor(wx, wy, () => {
+            const w = this.world;
+            for (let dy = -4; dy <= 4; dy++) {
+                for (let dx = -4; dx <= 4; dx++) {
+                    const d = Math.hypot(dx, dy);
+                    if (d > 4.2) continue;
+                    const tile = w.getTile(cx + dx, cy + dy);
+                    if (!tile) continue;
+
+                    w.extinguishTile(tile);
+                    if (d < 1.8) {
+                        // Molten crater core
+                        tile.type = TileType.LAVA;
+                        tile.elevation = 0.42;
+                        tile.temperature = 1;
+                        tile.moisture = 0;
+                        tile.vegetation = 0;
+                        w.lavaTiles.add(tile);
+                    } else if (d < 3.2) {
+                        // Scorched ash rim
+                        tile.type = TileType.ASH;
+                        tile.elevation = Math.max(tile.elevation, 0.55);
+                        tile.vegetation = 0;
+                        w.lavaTiles.delete(tile);
+                    } else if (tile.isFlammable() && Math.random() < 0.65) {
+                        w.igniteTile(tile, 60);
+                    }
+                    w.markDirty(tile);
+                }
+            }
+
+            this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, 5.2, 130, 3.6, true);
+            this.ai.damageBuildingsInRadius(cx + 0.5, cy + 0.5, 4.2, 999);
+        });
+        return true;
+    }
+
+    _earthquake(cx, cy, r, wx, wy) {
+        const w = this.world;
+        this.vfx.addShake(11);
+
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                const d = Math.hypot(dx, dy);
+                if (d > r + 0.4) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile) continue;
+
+                const delta = (Math.random() - 0.46) * 0.28;
+                tile.elevation = Math.max(0.05, Math.min(0.95, tile.elevation + delta));
+
+                if (!tile.isWater() && Math.random() < 0.35) {
+                    const cls = w.generator.classifyBiome(tile.elevation, tile.moisture, tile.temperature, w.preset);
+                    tile.type = cls.type;
+                    tile.vegetation = cls.vegetation;
+                }
+                if (Math.random() < 0.22 && tile.isLand()) {
+                    tile.type = TileType.ASH;
+                }
+                w.markDirty(tile);
+            }
+        }
+
+        // Dust puffs
+        for (let i = 0; i < 14; i++) {
+            this.vfx.emit(
+                wx + (Math.random() - 0.5) * r * 22,
+                wy + (Math.random() - 0.5) * r * 22,
+                (Math.random() - 0.5) * 32,
+                -18 - Math.random() * 20,
+                5 + Math.random() * 5,
+                'rgba(160, 145, 130, 0.7)',
+                0.55 + Math.random() * 0.35,
+                -6,
+                false
+            );
+        }
+
+        this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, r + 0.5, 22, 1.2);
+        this.ai.damageBuildingsInRadius(cx + 0.5, cy + 0.5, r + 0.5, 160);
+        return true;
+    }
+
+    _tnt(cx, cy, r, wx, wy) {
+        const w = this.world;
+        this.vfx.spawnExplosion(wx, wy, 1.35);
+        this.vfx.addShake(10);
+
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                const d = Math.hypot(dx, dy);
+                if (d > r + 0.3) continue;
+                const tile = w.getTile(cx + dx, cy + dy);
+                if (!tile) continue;
+
+                w.extinguishTile(tile);
+                w.lavaTiles.delete(tile);
+                if (d < r * 0.65) {
+                    tile.type = TileType.ASH;
+                    tile.elevation = Math.max(0.28, tile.elevation - 0.14);
+                    tile.vegetation = 0;
+                } else if (tile.isFlammable() && Math.random() < 0.55) {
+                    w.igniteTile(tile, 45);
+                }
+                w.markDirty(tile);
+            }
+        }
+
+        this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, r + 1.5, 95, 2.8, false);
+        this.ai.damageBuildingsInRadius(cx + 0.5, cy + 0.5, r + 1.2, 260);
+        return true;
+    }
+}

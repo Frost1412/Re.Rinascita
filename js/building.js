@@ -1,0 +1,112 @@
+/**
+ * Village buildings: Town Hall, House, Farm, Watchtower, Mine.
+ * Includes build costs, capacities, HP, and production metadata.
+ */
+
+export const BuildingType = Object.freeze({
+    TOWN_HALL: 'town_hall',
+    HOUSE: 'house',
+    FARM: 'farm',
+    WATCHTOWER: 'watchtower',
+    MINE: 'mine',
+});
+
+export const BUILDING_DEFS = Object.freeze({
+    [BuildingType.TOWN_HALL]: {
+        type: BuildingType.TOWN_HALL,
+        label: 'Town Hall',
+        maxHp: 320,
+        popBonus: 4,
+        cost: { wood: 0, stone: 0 },
+        buildWork: 40,
+        primaryColor: '#d4a373',
+        roofColor: '#9b2226',
+    },
+    [BuildingType.HOUSE]: {
+        type: BuildingType.HOUSE,
+        label: 'House',
+        maxHp: 120,
+        popBonus: 3,
+        cost: { wood: 8, stone: 2 },
+        buildWork: 28,
+        primaryColor: '#e6ccb2',
+        roofColor: '#bc6c25',
+    },
+    [BuildingType.FARM]: {
+        type: BuildingType.FARM,
+        label: 'Farm',
+        maxHp: 80,
+        popBonus: 0,
+        cost: { wood: 6, stone: 0 },
+        buildWork: 24,
+        primaryColor: '#e9c46a',
+        roofColor: '#7f5539',
+    },
+    [BuildingType.WATCHTOWER]: {
+        type: BuildingType.WATCHTOWER,
+        label: 'Watchtower',
+        maxHp: 190,
+        popBonus: 0,
+        cost: { wood: 10, stone: 10 },
+        buildWork: 38,
+        attackRange: 6,
+        attackDamage: 12,
+        primaryColor: '#adb5bd',
+        roofColor: '#495057',
+    },
+    [BuildingType.MINE]: {
+        type: BuildingType.MINE,
+        label: 'Mine',
+        maxHp: 170,
+        popBonus: 0,
+        cost: { wood: 10, stone: 4 },
+        buildWork: 35,
+        primaryColor: '#6c757d',
+        roofColor: '#343a40',
+    },
+});
+
+let nextBuildingId = 1;
+
+export class Building {
+    /**
+     * @param {string} type - One of BuildingType
+     * @param {number} x - Grid X
+     * @param {number} y - Grid Y
+     * @param {number} villageId
+     * @param {boolean} [constructed=true]
+     */
+    constructor(type, x, y, villageId, constructed = true) {
+        const def = BUILDING_DEFS[type];
+        this.id = nextBuildingId++;
+        this.type = type;
+        this.x = x;
+        this.y = y;
+        this.villageId = villageId;
+        this.maxHp = def.maxHp;
+        this.hp = constructed ? def.maxHp : Math.floor(def.maxHp * 0.25);
+        this.progress = constructed ? def.buildWork : 0;
+        this.buildWork = def.buildWork;
+        this.constructed = constructed;
+        this.attackCooldown = 0;
+    }
+
+    /** Advances construction progress; returns true once completed. */
+    addWork(amount = 1) {
+        if (this.constructed) return true;
+        this.progress = Math.min(this.buildWork, this.progress + amount);
+        this.hp = Math.floor(this.maxHp * (0.25 + 0.75 * (this.progress / this.buildWork)));
+        if (this.progress >= this.buildWork) {
+            this.constructed = true;
+            this.hp = this.maxHp;
+            return true;
+        }
+        return false;
+    }
+
+    /** Applies damage and returns true if destroyed. */
+    takeDamage(amount) {
+        this.hp = Math.max(0, this.hp - amount);
+        return this.hp <= 0;
+    }
+}

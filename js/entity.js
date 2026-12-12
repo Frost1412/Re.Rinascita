@@ -1,0 +1,525 @@
+/**
+ * Entity agent class and Finite State Machine (FSM) for citizens, animals, and monsters.
+ *
+ * Citizen FSM states:
+ * - IDLE: Wander near village center
+ * - GATHER: Locate wood/stone/food, harvest, return to village storage
+ * - BUILD: Move to village blueprint and construct buildings
+ * - REST: Eat food / recover HP when hungry or injured
+ * - DEFEND: Fight enemies or invade rival village at war
+ */
+
+import { TileType } from './config.js';
+import { RACES, RaceId } from './race.js';
+import { BuildingType } from './building.js';
+import { dist, findPath, isTileWalkable } from './pathfinding.js';
+
+export const EntityState = Object.freeze({
+    IDLE: 'idle',
+    GATHER: 'gather',
+    BUILD: 'build',
+    REST: 'rest',
+    DEFEND: 'defend',
+});
+
+let nextEntityId = 1;
+
+const NAME_A = ['Al', 'Bel', 'Cor', 'Dor', 'El', 'Fin', 'Gar', 'Hal', 'Kor', 'Lun', 'Mor', 'Nor', 'Tor', 'Val', 'Zan'];
+const NAME_B = ['an', 'en', 'or', 'is', 'ar', 'ek', 'in', 'us', 'ia', 'on', 'ra', 'th', 'ok', 'ul'];
+
+function generateEntityName(raceId) {
+    if (raceId === RaceId.SHEEP) return 'Wooly';
+    if (raceId === RaceId.WOLF) return 'Fang';
+    if (raceId === RaceId.DEMON) return 'Azazel';
+    if (raceId === RaceId.ZOMBIE) return 'Walker';
+    return NAME_A[Math.floor(Math.random() * NAME_A.length)] + NAME_B[Math.floor(Math.random() * NAME_B.length)];
+}
+
+export class Entity {
+    /**
+     * @param {string} raceId - One of RaceId
+     * @param {number} x - Grid/subgrid X position (float)
+     * @param {number} y - Grid/subgrid Y position (float)
+     * @param {number|null} [villageId=null]
+     */
+    constructor(raceId, x, y, villageId = null) {
+        const def = RACES[raceId] || RACES[RaceId.HUMAN];
+        this.id = nextEntityId++;
+        this.race = raceId;
+        this.name = generateEntityName(raceId);
+        this.kills = 0;
+        this.x = x;
+        this.y = y;
+
+        this.maxHp = def.maxHp;
+        this.hp = def.maxHp;
+        this.age = 0;
+        this.maxAge = def.maxAge * (0.85 + Math.random() * 0.3);
+        this.hunger = 0; // [0..100] (100 = starving)
+
+        this.state = EntityState.IDLE;
+        this.target = null; // { kind, x, y, entityId?, resourceType?, buildingId? }
+        this.villageId = villageId;
+
+        this.inventory = {
+            wood: 0,
+            stone: 0,
+            food: 0,
+        };
+
+        this.path = [];
+        this.pathCooldown = 0;
+        this.stateTimer = 0.5 + Math.random() * 1.5;
+        this.attackCooldown = 0;
+        this.bobPhase = Math.random() * Math.PI * 2;
+        this.infected = false;
+        this.dead = false;
+    }
+
+    get raceDef() {
+        return RACES[this.race];
+    }
+
+    isAlive() {
+        return !this.dead && this.hp > 0;
+    }
+
+    takeDamage(amount) {
+        this.hp = Math.max(0, this.hp - amount);
+        if (this.hp <= 0) {
+            this.dead = true;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Advances this entity's FSM, movement, hunger, aging, and combat.
+     * @param {number} dt - Simulation delta time in seconds
+     * @param {import('./simulationAI.js').AISystem} ai
+     */
+    update(dt, ai) {
+        if (!this.isAlive()) return;
+
+        const world = ai.world;
+        const def = this.raceDef;
+
+        this.age += dt * 0.25;
+        if (this.age >= this.maxAge) {
+            this.dead = true;
+            return;
+        }
+
+        this.bobPhase += dt * (this.path.length > 0 ? 10 : 3);
+        this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+        this.pathCooldown = Math.max(0, this.pathCooldown - dt);
+        this.stateTimer -= dt;
+
+        // Hazard check: standing in fire/lava damages non-immune entities
+        const tile = world.getTile(Math.floor(this.x), Math.floor(this.y));
+        if (tile && !def.fireImmune) {
+            if (tile.type === TileType.LAVA) {
+                this.takeDamage(35 * dt);
+            } else if (tile.isBurning) {
+                this.takeDamage(14 * dt);
+            }
+        }
+
+        // Hunger progression
+        if (def.isCivilized) {
+            this.hunger = Math.min(100, this.hunger + dt * 1.45);
+            if (this.hunger >= 95) {
+                this.takeDamage(2.5 * dt);
+            }
+        }
+
+        // Plague / Zombie infection progression
+        if (this.infected && this.race !== RaceId.ZOMBIE && this.race !== RaceId.DEMON) {
+            this.takeDamage(4.2 * dt);
+            if (Math.random() < 0.04) {
+                ai.trySpreadInfection(this, 1.8);
+            }
+        }
+
+        if (!this.isAlive()) return;
+
+        // Dispatch AI behavior
+        if (!def.isCivilized) {
+            this._updateCreature(dt, ai);
+        } else {
+            this._updateCitizenFSM(dt, ai);
+        }
+    }
+
+    // =========================================================================
+    // Civilized Citizen FSM
+    // =========================================================================
+    _updateCitizenFSM(dt, ai) {
+        const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
+
+        // Always react to nearby threats first
+        const threat = ai.findNearestEnemyFor(this, 6.5);
+        if (threat) {
+            this.state = EntityState.DEFEND;
+            this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
+        } else if (this.state === EntityState.DEFEND && (!this.target || this.stateTimer <= 0)) {
+            this.state = EntityState.IDLE;
+            this.target = null;
+        }
+
+        // If hungry or badly injured, prioritize REST / EAT
+        if (this.state !== EntityState.DEFEND && (this.hunger > 68 || (this.hp < this.maxHp * 0.45 && village))) {
+            this.state = EntityState.REST;
+        }
+
+        switch (this.state) {
+            case EntityState.DEFEND:
+                this._stateDefend(dt, ai);
+                break;
+            case EntityState.REST:
+                this._stateRest(dt, ai, village);
+                break;
+            case EntityState.BUILD:
+                this._stateBuild(dt, ai, village);
+                break;
+            case EntityState.GATHER:
+                this._stateGather(dt, ai, village);
+                break;
+            case EntityState.IDLE:
+            default:
+                this._stateIdle(dt, ai, village);
+                break;
+        }
+    }
+
+    _stateIdle(dt, ai, village) {
+        this._followPath(dt, ai);
+
+        if (this.stateTimer > 0) return;
+
+        if (!village) {
+            // Unhomed citizen wanders near kin
+            this._pickRandomStep(ai, this.x, this.y, 4);
+            this.stateTimer = 1.5 + Math.random() * 1.5;
+            return;
+        }
+
+        // Decide next productive task for the village
+        if (village.isAtWar() && Math.random() < 0.32) {
+            const enemy = ai.findWarTargetForVillage(village);
+            if (enemy) {
+                this.state = EntityState.DEFEND;
+                this.target = { kind: 'entity', entityId: enemy.id, x: enemy.x, y: enemy.y };
+                this.stateTimer = 6;
+                return;
+            }
+        }
+
+        const blueprint = village.getPendingBlueprint();
+        if (blueprint && Math.random() < 0.55) {
+            this.state = EntityState.BUILD;
+            this.target = { kind: 'building', buildingId: blueprint.id, x: blueprint.x + 0.5, y: blueprint.y + 0.5 };
+            this.stateTimer = 5;
+            return;
+        }
+
+        if (Math.random() < 0.72) {
+            this.state = EntityState.GATHER;
+            this.target = null;
+            this.stateTimer = 4;
+            return;
+        }
+
+        // Gentle wander near Town Hall
+        this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, 4.5);
+        this.stateTimer = 1.6 + Math.random() * 2.0;
+    }
+
+    _stateGather(dt, ai, village) {
+        if (!village) {
+            this.state = EntityState.IDLE;
+            return;
+        }
+
+        const totalCarry = this.inventory.wood + this.inventory.stone + this.inventory.food;
+
+        // Return to Town Hall storage when carrying enough
+        if (totalCarry >= 4) {
+            const hx = village.centerX + 0.5;
+            const hy = village.centerY + 0.5;
+            if (dist(this.x, this.y, hx, hy) < 1.25) {
+                village.resources.wood += this.inventory.wood;
+                village.resources.stone += this.inventory.stone;
+                village.resources.food += this.inventory.food;
+                this.inventory.wood = 0;
+                this.inventory.stone = 0;
+                this.inventory.food = 0;
+                this.target = null;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.8 + Math.random() * 0.8;
+                return;
+            }
+            this._moveToward(dt, ai, hx, hy);
+            return;
+        }
+
+        // Pick a resource node if none targeted
+        if (!this.target || this.target.kind !== 'resource') {
+            const node = this._findNearestResource(ai, village);
+            if (!node) {
+                this.state = EntityState.IDLE;
+                this.stateTimer = 1.2;
+                return;
+            }
+            this.target = node;
+        }
+
+        // Move toward resource and harvest
+        if (dist(this.x, this.y, this.target.x, this.target.y) < 1.15) {
+            if (this.stateTimer <= 0) {
+                const amt = Math.max(1, Math.round(2 * this.raceDef.gatherSpeed));
+                if (this.target.resourceType === 'wood') this.inventory.wood += amt;
+                else if (this.target.resourceType === 'stone') this.inventory.stone += amt;
+                else this.inventory.food += amt;
+                this.stateTimer = 1.0;
+            }
+        } else {
+            this._moveToward(dt, ai, this.target.x, this.target.y);
+        }
+    }
+
+    _stateBuild(dt, ai, village) {
+        if (!village) {
+            this.state = EntityState.IDLE;
+            return;
+        }
+
+        const blueprint = village.getPendingBlueprint();
+        if (!blueprint) {
+            this.target = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.8;
+            return;
+        }
+
+        const bx = blueprint.x + 0.5;
+        const by = blueprint.y + 0.5;
+        if (dist(this.x, this.y, bx, by) < 1.25) {
+            const finished = blueprint.addWork(dt * 12);
+            if (finished) {
+                village.recalcMaxPop();
+                this.state = EntityState.IDLE;
+                this.target = null;
+                this.stateTimer = 0.6;
+            }
+        } else {
+            this._moveToward(dt, ai, bx, by);
+        }
+    }
+
+    _stateRest(dt, ai, village) {
+        if (this.inventory.food > 0) {
+            this.inventory.food--;
+            this.hunger = Math.max(0, this.hunger - 45);
+            this.hp = Math.min(this.maxHp, this.hp + 16);
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.8;
+            return;
+        }
+
+        if (!village) {
+            // Wild foraging fallback
+            this.hunger = Math.max(0, this.hunger - dt * 15);
+            if (this.hunger < 25) this.state = EntityState.IDLE;
+            return;
+        }
+
+        const hx = village.centerX + 0.5;
+        const hy = village.centerY + 0.5;
+        if (dist(this.x, this.y, hx, hy) < 1.4) {
+            if (village.resources.food > 0) {
+                village.resources.food--;
+                this.hunger = Math.max(0, this.hunger - 55);
+            }
+            this.hp = Math.min(this.maxHp, this.hp + dt * 18);
+            if (this.hunger < 25 && this.hp >= this.maxHp * 0.85) {
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.8;
+            }
+        } else {
+            this._moveToward(dt, ai, hx, hy);
+        }
+    }
+
+    _stateDefend(dt, ai) {
+        const enemy = this.target?.entityId ? ai.getEntity(this.target.entityId) : null;
+        if (!enemy || !enemy.isAlive()) {
+            this.target = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.6;
+            return;
+        }
+
+        const d = dist(this.x, this.y, enemy.x, enemy.y);
+        if (d < 1.05) {
+            if (this.attackCooldown <= 0) {
+                const killed = enemy.takeDamage(this.raceDef.damage);
+                if (killed) this.kills++;
+                this.attackCooldown = 0.85;
+            }
+        } else {
+            this._moveToward(dt, ai, enemy.x, enemy.y);
+        }
+    }
+
+    // =========================================================================
+    // Wild Animals & Monsters AI
+    // =========================================================================
+    _updateCreature(dt, ai) {
+        if (this.race === RaceId.SHEEP) {
+            // Flee nearby predators
+            const predator = ai.findNearestPredator(this, 4.5);
+            if (predator) {
+                const dx = this.x - predator.x;
+                const dy = this.y - predator.y;
+                const len = Math.hypot(dx, dy) || 1;
+                this._stepDirect(dt, ai, this.x + (dx / len) * 2, this.y + (dy / len) * 2);
+                return;
+            }
+            this._followPath(dt, ai);
+            if (this.stateTimer <= 0) {
+                this._pickRandomStep(ai, this.x, this.y, 3);
+                this.stateTimer = 2.0 + Math.random() * 2.5;
+            }
+            return;
+        }
+
+        // Wolf, Demon, & Zombie seek prey / enemies
+        const target = ai.findNearestEnemyFor(this, this.race === RaceId.DEMON ? 11 : 7.5);
+        if (target) {
+            this.state = EntityState.DEFEND;
+            const d = dist(this.x, this.y, target.x, target.y);
+            if (d < 1.05) {
+                if (this.attackCooldown <= 0) {
+                    const killed = target.takeDamage(this.raceDef.damage);
+                    if (killed) this.kills++;
+                    if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && Math.random() < 0.55) {
+                        target.infected = true;
+                    }
+                    this.attackCooldown = this.race === RaceId.DEMON ? 0.75 : 0.9;
+                }
+            } else {
+                this._moveToward(dt, ai, target.x, target.y);
+            }
+            return;
+        }
+
+        this.state = EntityState.IDLE;
+        this._followPath(dt, ai);
+        if (this.stateTimer <= 0) {
+            this._pickRandomStep(ai, this.x, this.y, 5);
+            this.stateTimer = 1.8 + Math.random() * 2.0;
+        }
+    }
+
+    // =========================================================================
+    // Resource Search & Navigation Helpers
+    // =========================================================================
+    _findNearestResource(ai, village) {
+        const world = ai.world;
+        const needFood = village.resources.food < village.population * 4;
+        const needStone = village.resources.stone < 12;
+
+        // Check Farm buildings first when food is low
+        if (needFood) {
+            for (const b of village.buildings) {
+                if (b.type === BuildingType.FARM && b.constructed) {
+                    return { kind: 'resource', resourceType: 'food', x: b.x + 0.5, y: b.y + 0.5 };
+                }
+            }
+        }
+
+        // Sample around village center for Forest (wood) or Mountain (stone)
+        const desiredType = needStone ? TileType.MOUNTAIN : TileType.FOREST;
+        let best = null;
+        let bestDist = Infinity;
+
+        for (let i = 0; i < 28; i++) {
+            const rx = Math.floor(village.centerX + (Math.random() - 0.5) * 20);
+            const ry = Math.floor(village.centerY + (Math.random() - 0.5) * 20);
+            const t = world.getTile(rx, ry);
+            if (!t) continue;
+            if (t.type === desiredType || (desiredType === TileType.FOREST && t.type === TileType.GRASS && needFood)) {
+                const d = dist(this.x, this.y, rx + 0.5, ry + 0.5);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = {
+                        kind: 'resource',
+                        resourceType: t.type === TileType.MOUNTAIN ? 'stone' : t.type === TileType.FOREST ? 'wood' : 'food',
+                        x: rx + 0.5,
+                        y: ry + 0.5,
+                    };
+                }
+            }
+        }
+        return best;
+    }
+
+    _moveToward(dt, ai, gx, gy) {
+        const fireImmune = this.raceDef.fireImmune;
+        // Direct steering if close and walkable
+        if (dist(this.x, this.y, gx, gy) <= 1.8 && isTileWalkable(ai.world, Math.floor(gx), Math.floor(gy), fireImmune)) {
+            this._stepDirect(dt, ai, gx, gy);
+            return;
+        }
+
+        if (this.path.length === 0 && this.pathCooldown <= 0) {
+            this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, 64);
+            this.pathCooldown = 0.65 + Math.random() * 0.35;
+        }
+
+        if (this.path.length > 0) {
+            this._followPath(dt, ai);
+        } else {
+            this._stepDirect(dt, ai, gx, gy);
+        }
+    }
+
+    _followPath(dt, ai) {
+        if (this.path.length === 0) return;
+        const wp = this.path[0];
+        this._stepDirect(dt, ai, wp.x, wp.y);
+        if (dist(this.x, this.y, wp.x, wp.y) < 0.25) {
+            this.path.shift();
+        }
+    }
+
+    _stepDirect(dt, ai, tx, ty) {
+        const dx = tx - this.x;
+        const dy = ty - this.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 0.02) return;
+
+        const step = Math.min(d, this.raceDef.speed * dt);
+        const nx = this.x + (dx / d) * step;
+        const ny = this.y + (dy / d) * step;
+
+        if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.raceDef.fireImmune)) {
+            this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, nx));
+            this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, ny));
+        } else {
+            this.path = [];
+        }
+    }
+
+    _pickRandomStep(ai, cx, cy, radius) {
+        for (let attempt = 0; attempt < 6; attempt++) {
+            const tx = Math.floor(cx + (Math.random() - 0.5) * radius * 2);
+            const ty = Math.floor(cy + (Math.random() - 0.5) * radius * 2);
+            if (isTileWalkable(ai.world, tx, ty, this.raceDef.fireImmune)) {
+                this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
+                return;
+            }
+        }
+    }
+}

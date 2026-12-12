@@ -1,0 +1,534 @@
+/**
+ * Agent-based AI System managing Entities, Villages, Buildings,
+ * Diplomacy, Village Founding, Population Growth, and Watchtower Defense.
+ */
+
+import { TileType } from './config.js';
+import { RACES, RaceId } from './race.js';
+import { BUILDING_DEFS, BuildingType } from './building.js';
+import { Village } from './village.js';
+import { Entity } from './entity.js';
+import { dist, isTileWalkable } from './pathfinding.js';
+
+export class AISystem {
+    /**
+     * @param {import('./world.js').World} world
+     */
+    constructor(world) {
+        this.world = world;
+
+        /** @type {Entity[]} */
+        this.entities = [];
+        /** @type {Map<number, Entity>} */
+        this.entityMap = new Map();
+
+        /** @type {Village[]} */
+        this.villages = [];
+        /** @type {Map<number, Village>} */
+        this.villageMap = new Map();
+
+        // Spatial hash buckets (cellSize = 8 tiles) to avoid O(N^2) neighbor queries
+        this.cellSize = 8;
+        /** @type {Map<number, Entity[]>} */
+        this.spatialGrid = new Map();
+        this.aiTick = 0;
+
+        this.maxEntities = 260;
+        this.foundingTimer = 0;
+        this.diplomacyTimer = 0;
+    }
+
+    /** Rebuilds the spatial hash grid once per tick for O(1) bucket lookups. */
+    _rebuildSpatialHash() {
+        this.spatialGrid.clear();
+        const cs = this.cellSize;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive()) continue;
+            const cx = Math.floor(e.x / cs);
+            const cy = Math.floor(e.y / cs);
+            const key = (cx << 16) ^ (cy & 0xffff);
+            let bucket = this.spatialGrid.get(key);
+            if (!bucket) {
+                bucket = [];
+                this.spatialGrid.set(key, bucket);
+            }
+            bucket.push(e);
+        }
+    }
+
+    /** Invokes callback for every alive entity within radius using spatial buckets. */
+    _forEntitiesInRadius(qx, qy, radius, cb) {
+        const cs = this.cellSize;
+        const minCx = Math.floor((qx - radius) / cs);
+        const maxCx = Math.floor((qx + radius) / cs);
+        const minCy = Math.floor((qy - radius) / cs);
+        const maxCy = Math.floor((qy + radius) / cs);
+
+        for (let cy = minCy; cy <= maxCy; cy++) {
+            for (let cx = minCx; cx <= maxCx; cx++) {
+                const bucket = this.spatialGrid.get((cx << 16) ^ (cy & 0xffff));
+                if (!bucket) continue;
+                for (let i = 0; i < bucket.length; i++) {
+                    cb(bucket[i]);
+                }
+            }
+        }
+    }
+
+    /** Clears all agents & villages (e.g., when generating a new world). */
+    reset() {
+        this.entities = [];
+        this.entityMap.clear();
+        this.villages = [];
+        this.villageMap.clear();
+        this.foundingTimer = 0;
+        this.diplomacyTimer = 0;
+    }
+
+    /** Populates a freshly generated world with small starter groups & wildlife. */
+    seedStarterWorld() {
+        this.reset();
+        const civilized = [RaceId.HUMAN, RaceId.ELF, RaceId.DWARF, RaceId.ORC];
+        for (const race of civilized) {
+            const spot = this._findSuitableLandSpot(race);
+            if (spot) {
+                for (let i = 0; i < 4; i++) {
+                    this.spawnEntity(race, spot.x + (Math.random() - 0.5) * 2.5, spot.y + (Math.random() - 0.5) * 2.5);
+                }
+            }
+        }
+        // Wildlife
+        for (let i = 0; i < 6; i++) {
+            const s = this._findSuitableLandSpot(RaceId.SHEEP);
+            if (s) this.spawnEntity(RaceId.SHEEP, s.x + 0.5, s.y + 0.5);
+        }
+        for (let i = 0; i < 2; i++) {
+            const w = this._findSuitableLandSpot(RaceId.WOLF);
+            if (w) this.spawnEntity(RaceId.WOLF, w.x + 0.5, w.y + 0.5);
+        }
+    }
+
+    _findSuitableLandSpot(raceId) {
+        const w = this.world.width;
+        const h = this.world.height;
+        const fireImmune = RACES[raceId]?.fireImmune ?? false;
+        for (let i = 0; i < 120; i++) {
+            const tx = 8 + Math.floor(Math.random() * (w - 16));
+            const ty = 8 + Math.floor(Math.random() * (h - 16));
+            const tile = this.world.getTile(tx, ty);
+            if (!tile || !isTileWalkable(this.world, tx, ty, fireImmune)) continue;
+            if (tile.type === TileType.SHALLOW_WATER) continue;
+            // Keep starter groups slightly apart
+            if (this.entities.some((e) => e.race !== raceId && dist(e.x, e.y, tx, ty) < 18)) continue;
+            return { x: tx, y: ty };
+        }
+        return null;
+    }
+
+    /** Spawns a single entity near tile coordinates (tx, ty). */
+    spawnEntity(raceId, tx, ty, villageId = null) {
+        if (this.entities.length >= this.maxEntities) return null;
+        const def = RACES[raceId];
+        if (!def) return null;
+
+        const gx = Math.max(0.5, Math.min(this.world.width - 0.5, tx));
+        const gy = Math.max(0.5, Math.min(this.world.height - 0.5, ty));
+        if (!isTileWalkable(this.world, Math.floor(gx), Math.floor(gy), def.fireImmune)) {
+            return null;
+        }
+
+        const entity = new Entity(raceId, gx, gy, villageId);
+        this.entities.push(entity);
+        this.entityMap.set(entity.id, entity);
+        return entity;
+    }
+
+    getEntity(id) {
+        return this.entityMap.get(id) || null;
+    }
+
+    /** Finds the closest alive entity near floating grid coordinates (gx, gy). */
+    findNearestEntityAt(gx, gy, maxDist = 1.6) {
+        let best = null;
+        let bestD = maxDist;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive()) continue;
+            const d = dist(e.x, e.y, gx, gy);
+            if (d < bestD) {
+                bestD = d;
+                best = e;
+            }
+        }
+        return best;
+    }
+
+    /** Counts living entities by race ID. */
+    getPopulationByRace() {
+        const counts = {
+            human: 0,
+            elf: 0,
+            dwarf: 0,
+            orc: 0,
+            sheep: 0,
+            wolf: 0,
+            demon: 0,
+            zombie: 0,
+        };
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (e.isAlive() && counts[e.race] !== undefined) {
+                counts[e.race]++;
+            }
+        }
+        return counts;
+    }
+
+    getVillage(id) {
+        return this.villageMap.get(id) || null;
+    }
+
+    getBuildingAt(tx, ty) {
+        const tile = this.world.getTile(tx, ty);
+        if (!tile || tile.zoneOwner === null) return null;
+        const v = this.getVillage(tile.zoneOwner);
+        return v ? v.getBuildingAt(tx, ty) : null;
+    }
+
+    /**
+     * Advances all entities, villages, diplomacy, and watchtowers by dt seconds.
+     * Uses spatial hashing and staggered AI buckets (20% of units per tick) to
+     * keep CPU overhead minimal even with 200+ active agents.
+     * @param {number} dt
+     */
+    step(dt) {
+        this.aiTick++;
+        this._rebuildSpatialHash();
+
+        // 1. Staggered AI updates (20% of units run full FSM update per tick with 5x dt)
+        // Guarantees every unit updates cleanly every 5 ticks (~4 Hz decision rate) with ~80% lower CPU cost.
+        const bucket = this.aiTick % 5;
+        const scaledDt = dt * 5;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (e.id % 5 === bucket) {
+                e.update(scaledDt, this);
+            }
+        }
+
+        // 2. Remove dead entities (infected living units rise as Zombies!)
+        const newZombies = [];
+        for (let i = this.entities.length - 1; i >= 0; i--) {
+            const e = this.entities[i];
+            if (!e.isAlive()) {
+                if (e.infected && e.race !== RaceId.ZOMBIE && e.race !== RaceId.DEMON) {
+                    newZombies.push({ x: e.x, y: e.y });
+                }
+                this.entityMap.delete(e.id);
+                this.entities.splice(i, 1);
+            }
+        }
+        for (const z of newZombies) {
+            this.spawnEntity(RaceId.ZOMBIE, z.x, z.y, null);
+        }
+
+        // 3. Recompute village populations & update villages
+        for (let i = 0; i < this.villages.length; i++) {
+            this.villages[i].population = 0;
+        }
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (e.villageId !== null) {
+                const v = this.villageMap.get(e.villageId);
+                if (v) v.population++;
+                else e.villageId = null;
+            }
+        }
+
+        for (let i = this.villages.length - 1; i >= 0; i--) {
+            const v = this.villages[i];
+            if (v.population <= 0) {
+                v.clearTerritory(this.world);
+                this.villageMap.delete(v.id);
+                this.villages.splice(i, 1);
+                continue;
+            }
+
+            v.expansionTimer += dt;
+            v.planTimer += dt;
+            v.growthTimer += dt;
+
+            if (v.expansionTimer >= 4.0) {
+                v.expansionTimer = 0;
+                v.tryExpand(this.world);
+            }
+
+            if (v.planTimer >= 5.5) {
+                v.planTimer = 0;
+                v.tryPlanBuilding(this.world);
+            }
+
+            // Natural population growth when housing & food allow
+            if (v.growthTimer >= 8.0) {
+                v.growthTimer = 0;
+                if (v.population < v.maxPop && v.resources.food >= 10 && this.entities.length < this.maxEntities) {
+                    v.resources.food -= 4;
+                    this.spawnEntity(v.race, v.centerX + 0.5, v.centerY + 0.5, v.id);
+                }
+            }
+
+            // Watchtower auto-defense
+            for (const b of v.buildings) {
+                if (b.type === BuildingType.WATCHTOWER && b.constructed) {
+                    b.attackCooldown = Math.max(0, b.attackCooldown - dt);
+                    if (b.attackCooldown <= 0) {
+                        const enemy = this._findEnemyNearPoint(b.x + 0.5, b.y + 0.5, v, BUILDING_DEFS.watchtower.attackRange);
+                        if (enemy) {
+                            enemy.takeDamage(BUILDING_DEFS.watchtower.attackDamage);
+                            b.attackCooldown = 1.25;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Periodic village founding check (3+ unhomed citizens gathered far from other villages)
+        this.foundingTimer += dt;
+        if (this.foundingTimer >= 2.0) {
+            this.foundingTimer = 0;
+            this._tryFoundVillages();
+        }
+
+        // 5. Periodic diplomacy check (Peace / War between villages of different races)
+        this.diplomacyTimer += dt;
+        if (this.diplomacyTimer >= 10.0) {
+            this.diplomacyTimer = 0;
+            this._updateDiplomacy();
+        }
+    }
+
+    _tryFoundVillages() {
+        const unhomed = this.entities.filter((e) => e.raceDef.isCivilized && e.villageId === null);
+        if (unhomed.length === 0) return;
+
+        // First, let stray citizens join nearby same-race village
+        for (const e of unhomed) {
+            for (const v of this.villages) {
+                if (v.race === e.race && dist(e.x, e.y, v.centerX, v.centerY) < 12) {
+                    e.villageId = v.id;
+                    break;
+                }
+            }
+        }
+
+        // Check clusters of 3+ remaining unhomed citizens of same race far from existing villages
+        const stillFree = unhomed.filter((e) => e.villageId === null);
+        for (const leader of stillFree) {
+            const tx = Math.floor(leader.x);
+            const ty = Math.floor(leader.y);
+            const tile = this.world.getTile(tx, ty);
+            if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.zoneOwner !== null) continue;
+
+            // Ensure far enough from existing villages
+            if (this.villages.some((v) => dist(v.centerX, v.centerY, tx, ty) < 15)) continue;
+
+            const group = stillFree.filter(
+                (other) => other.villageId === null && other.race === leader.race && dist(other.x, other.y, leader.x, leader.y) < 7
+            );
+
+            if (group.length >= 3) {
+                const village = new Village(leader.race, tx, ty, this.world);
+                this.villages.push(village);
+                this.villageMap.set(village.id, village);
+                for (const member of group) {
+                    member.villageId = village.id;
+                }
+                break; // Found at most 1 village per check cycle
+            }
+        }
+    }
+
+    _updateDiplomacy() {
+        if (this.villages.length < 2) return;
+        for (let i = 0; i < this.villages.length; i++) {
+            for (let j = i + 1; j < this.villages.length; j++) {
+                const a = this.villages[i];
+                const b = this.villages[j];
+                if (a.race === b.race) {
+                    a.setRelation(b.id, 'peace');
+                    b.setRelation(a.id, 'peace');
+                    continue;
+                }
+
+                const agg = (RACES[a.race].aggression + RACES[b.race].aggression) * 0.5;
+                if (a.isAtWarWith(b.id)) {
+                    // Small chance to broker peace
+                    if (Math.random() < 0.14) {
+                        a.setRelation(b.id, 'peace');
+                        b.setRelation(a.id, 'peace');
+                    }
+                } else if (Math.random() < agg * 0.22) {
+                    a.setRelation(b.id, 'war');
+                    b.setRelation(a.id, 'war');
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Threat & Target Queries
+    // =========================================================================
+    findNearestEnemyFor(entity, maxRange) {
+        let best = null;
+        let bestDist = maxRange;
+
+        this._forEntitiesInRadius(entity.x, entity.y, maxRange, (other) => {
+            if (other.id === entity.id || !other.isAlive()) return;
+            if (!this._isHostilePair(entity, other)) return;
+            const d = dist(entity.x, entity.y, other.x, other.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = other;
+            }
+        });
+        return best;
+    }
+
+    findNearestPredator(entity, maxRange) {
+        let best = null;
+        let bestDist = maxRange;
+        this._forEntitiesInRadius(entity.x, entity.y, maxRange, (other) => {
+            if (!other.isAlive()) return;
+            if (other.race !== RaceId.WOLF && other.race !== RaceId.DEMON) return;
+            const d = dist(entity.x, entity.y, other.x, other.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = other;
+            }
+        });
+        return best;
+    }
+
+    findWarTargetForVillage(village) {
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive() || e.villageId === null) continue;
+            if (village.isAtWarWith(e.villageId)) return e;
+        }
+        return null;
+    }
+
+    _findEnemyNearPoint(px, py, village, maxRange) {
+        let best = null;
+        let bestDist = maxRange;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive()) continue;
+            const hostile =
+                e.race === RaceId.DEMON ||
+                e.race === RaceId.WOLF ||
+                (e.villageId !== null && village.isAtWarWith(e.villageId));
+            if (!hostile) continue;
+            const d = dist(px, py, e.x, e.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = e;
+            }
+        }
+        return best;
+    }
+
+    trySpreadInfection(source, radius = 1.8) {
+        this._forEntitiesInRadius(source.x, source.y, radius, (other) => {
+            if (other.id === source.id || !other.isAlive()) return;
+            if (other.infected || other.race === RaceId.ZOMBIE || other.race === RaceId.DEMON) return;
+            if (dist(source.x, source.y, other.x, other.y) <= radius) {
+                other.infected = true;
+            }
+        });
+    }
+
+    /** Damages entities in a circular tile radius and optionally applies radial knockback. */
+    damageEntitiesInRadius(cx, cy, radius, amount, knockback = 0, ignoreFireImmune = false) {
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive()) continue;
+            if (ignoreFireImmune && e.raceDef.fireImmune) continue;
+            const dx = e.x - cx;
+            const dy = e.y - cy;
+            const d = Math.hypot(dx, dy);
+            if (d <= radius) {
+                const falloff = 1 - (d / (radius + 0.5)) * 0.55;
+                e.takeDamage(amount * falloff);
+                if (knockback > 0 && d > 0.01) {
+                    const nx = e.x + (dx / d) * knockback * falloff;
+                    const ny = e.y + (dy / d) * knockback * falloff;
+                    if (isTileWalkable(this.world, Math.floor(nx), Math.floor(ny), e.raceDef.fireImmune)) {
+                        e.x = Math.max(0.2, Math.min(this.world.width - 0.2, nx));
+                        e.y = Math.max(0.2, Math.min(this.world.height - 0.2, ny));
+                    }
+                }
+            }
+        }
+    }
+
+    /** Damages or destroys buildings within a circular tile radius. */
+    damageBuildingsInRadius(cx, cy, radius, amount) {
+        for (let i = 0; i < this.villages.length; i++) {
+            const v = this.villages[i];
+            let changed = false;
+            for (let j = v.buildings.length - 1; j >= 0; j--) {
+                const b = v.buildings[j];
+                if (dist(b.x + 0.5, b.y + 0.5, cx, cy) <= radius) {
+                    if (b.takeDamage(amount)) {
+                        v.buildings.splice(j, 1);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) v.recalcMaxPop();
+        }
+    }
+
+    /** Removes all entities within radius (used by Eraser). */
+    clearEntitiesInRadius(cx, cy, radius) {
+        for (let i = this.entities.length - 1; i >= 0; i--) {
+            const e = this.entities[i];
+            if (dist(e.x, e.y, cx, cy) <= radius) {
+                this.entityMap.delete(e.id);
+                this.entities.splice(i, 1);
+            }
+        }
+    }
+
+    /** Removes all buildings within radius (used by Eraser). */
+    clearBuildingsInRadius(cx, cy, radius) {
+        this.damageBuildingsInRadius(cx, cy, radius, 9999);
+    }
+
+    _isHostilePair(a, b) {
+        // Demons attack everyone except other demons
+        if (a.race === RaceId.DEMON) return b.race !== RaceId.DEMON;
+        if (b.race === RaceId.DEMON) return a.race !== RaceId.DEMON;
+
+        // Zombies attack all living non-zombie units
+        if (a.race === RaceId.ZOMBIE) return b.race !== RaceId.ZOMBIE;
+        if (b.race === RaceId.ZOMBIE) return a.race !== RaceId.ZOMBIE;
+
+        // Wolves hunt sheep, humans, and elves
+        if (a.race === RaceId.WOLF) {
+            return b.race === RaceId.SHEEP || b.race === RaceId.HUMAN || b.race === RaceId.ELF;
+        }
+        if (b.race === RaceId.WOLF) {
+            return a.race === RaceId.WOLF ? false : a.race === RaceId.HUMAN || a.race === RaceId.ELF || a.race === RaceId.DWARF || a.race === RaceId.ORC;
+        }
+
+        // Citizens fight enemies from villages at war
+        if (a.villageId !== null && b.villageId !== null && a.villageId !== b.villageId) {
+            const va = this.getVillage(a.villageId);
+            return va ? va.isAtWarWith(b.villageId) : false;
+        }
+        return false;
+    }
+}

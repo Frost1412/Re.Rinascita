@@ -1,0 +1,153 @@
+/**
+ * Lightweight pathfinding for 200+ autonomous agents.
+ * Uses fast direct-line heuristic steering when clear, and falls back to
+ * a bounded simplified A* search with a strict node cap and short path TTL.
+ */
+
+import { TileType } from './config.js';
+
+const DIRS = Object.freeze([
+    { dx: 1, dy: 0, cost: 1 },
+    { dx: -1, dy: 0, cost: 1 },
+    { dx: 0, dy: 1, cost: 1 },
+    { dx: 0, dy: -1, cost: 1 },
+    { dx: 1, dy: 1, cost: 1.41 },
+    { dx: -1, dy: 1, cost: 1.41 },
+    { dx: 1, dy: -1, cost: 1.41 },
+    { dx: -1, dy: -1, cost: 1.41 },
+]);
+
+/** Fast Euclidean distance between two points. */
+export function dist(x1, y1, x2, y2) {
+    return Math.hypot(x2 - x1, y2 - y1);
+}
+
+/** Fast Manhattan distance between grid coordinates. */
+export function manhattan(x1, y1, x2, y2) {
+    return Math.abs(x2 - x1) + Math.abs(y2 - y1);
+}
+
+/**
+ * Checks whether an entity can traverse a tile.
+ * Deep ocean and lava are impassable unless immune (e.g., Demon ignores lava).
+ */
+export function isTileWalkable(world, tx, ty, fireImmune = false) {
+    const tile = world.getTile(tx, ty);
+    if (!tile) return false;
+    if (tile.type === TileType.DEEP_WATER) return false;
+    if (tile.type === TileType.LAVA && !fireImmune) return false;
+    return true;
+}
+
+/**
+ * Movement cost multiplier for natural pathing preferences.
+ */
+function tileCost(world, tx, ty, fireImmune) {
+    const tile = world.getTile(tx, ty);
+    if (!tile) return 999;
+    if (tile.type === TileType.SHALLOW_WATER) return 2.8;
+    if (tile.type === TileType.MOUNTAIN) return 2.1;
+    if (tile.type === TileType.SNOW) return 1.5;
+    if (tile.type === TileType.LAVA) return fireImmune ? 1.0 : 999;
+    if (tile.isBurning) return fireImmune ? 1.0 : 4.0;
+    return 1.0;
+}
+
+/**
+ * Simplified bounded A* pathfinder.
+ * Returns an array of `{ x, y }` tile waypoints (excluding the starting tile),
+ * or an empty array if unreachable within `maxNodes`.
+ */
+export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 72) {
+    const startX = Math.floor(sx);
+    const startY = Math.floor(sy);
+    const goalX = Math.floor(gx);
+    const goalY = Math.floor(gy);
+
+    if (startX === goalX && startY === goalY) return [];
+    if (!world.inBounds(goalX, goalY)) return [];
+
+    // Fast path: short straight distance without obstacles
+    if (Math.abs(goalX - startX) <= 2 && Math.abs(goalY - startY) <= 2) {
+        if (isTileWalkable(world, goalX, goalY, fireImmune)) {
+            return [{ x: goalX + 0.5, y: goalY + 0.5 }];
+        }
+    }
+
+    const w = world.width;
+    const key = (x, y) => y * w + x;
+    const startKey = key(startX, startY);
+    const goalKey = key(goalX, goalY);
+
+    const open = [{ x: startX, y: startY, k: startKey, g: 0, f: manhattan(startX, startY, goalX, goalY) }];
+    const gScore = new Map([[startKey, 0]]);
+    const cameFrom = new Map();
+    const closed = new Set();
+
+    let bestNode = open[0];
+    let bestH = bestNode.f;
+    let expanded = 0;
+
+    while (open.length > 0 && expanded < maxNodes) {
+        // Pop node with lowest f (small open list makes linear scan faster than heap allocation)
+        let bestIdx = 0;
+        for (let i = 1; i < open.length; i++) {
+            if (open[i].f < open[bestIdx].f) bestIdx = i;
+        }
+        const current = open[bestIdx];
+        open.splice(bestIdx, 1);
+
+        if (current.k === goalKey) {
+            return reconstructPath(cameFrom, current.k, w);
+        }
+
+        if (closed.has(current.k)) continue;
+        closed.add(current.k);
+        expanded++;
+
+        const curH = manhattan(current.x, current.y, goalX, goalY);
+        if (curH < bestH) {
+            bestH = curH;
+            bestNode = current;
+        }
+
+        for (let i = 0; i < DIRS.length; i++) {
+            const nx = current.x + DIRS[i].dx;
+            const ny = current.y + DIRS[i].dy;
+            if (!isTileWalkable(world, nx, ny, fireImmune)) continue;
+
+            const nk = key(nx, ny);
+            if (closed.has(nk)) continue;
+
+            const stepCost = DIRS[i].cost * tileCost(world, nx, ny, fireImmune);
+            const tentativeG = current.g + stepCost;
+            const prevG = gScore.get(nk);
+
+            if (prevG === undefined || tentativeG < prevG) {
+                gScore.set(nk, tentativeG);
+                cameFrom.set(nk, current.k);
+                const h = Math.hypot(goalX - nx, goalY - ny);
+                open.push({ x: nx, y: ny, k: nk, g: tentativeG, f: tentativeG + h });
+            }
+        }
+    }
+
+    // If capped out, steer toward closest reachable node found
+    if (bestNode && bestNode.k !== startKey) {
+        return reconstructPath(cameFrom, bestNode.k, w);
+    }
+    return [];
+}
+
+function reconstructPath(cameFrom, endKey, width) {
+    const path = [];
+    let cur = endKey;
+    while (cameFrom.has(cur)) {
+        const tx = cur % width;
+        const ty = Math.floor(cur / width);
+        path.push({ x: tx + 0.5, y: ty + 0.5 });
+        cur = cameFrom.get(cur);
+    }
+    path.reverse();
+    return path;
+}

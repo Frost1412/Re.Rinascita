@@ -1,0 +1,223 @@
+/**
+ * Village system: territory ownership (zoneOwner), buildings, stockpile resources,
+ * population cap, build planning, and basic Peace/War diplomacy.
+ */
+
+import { TileType } from './config.js';
+import { RACES } from './race.js';
+import { Building, BUILDING_DEFS, BuildingType } from './building.js';
+
+let nextVillageId = 1;
+
+export class Village {
+    /**
+     * @param {string} raceId
+     * @param {number} centerX - Town Hall tile X
+     * @param {number} centerY - Town Hall tile Y
+     * @param {import('./world.js').World} world
+     */
+    constructor(raceId, centerX, centerY, world) {
+        const raceDef = RACES[raceId];
+        this.id = nextVillageId++;
+        this.race = raceId;
+        this.color = raceDef.villageColor || '#ffffff';
+        this.centerX = centerX;
+        this.centerY = centerY;
+        this.name = this._generateName(raceDef);
+
+        /** @type {Set<string>} Claimed tile keys "x,y" */
+        this.tiles = new Set();
+
+        /** @type {Building[]} */
+        this.buildings = [];
+
+        this.resources = {
+            wood: 16,
+            stone: 8,
+            food: 24,
+        };
+
+        this.population = 0;
+        this.maxPop = 4;
+
+        /** @type {Map<number, 'peace' | 'war'>} Diplomacy status keyed by other villageId */
+        this.diplomacy = new Map();
+
+        this.expansionTimer = 0;
+        this.growthTimer = 0;
+        this.planTimer = 0;
+
+        // Place initial Town Hall & claim starter radius
+        const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);
+        this.buildings.push(townHall);
+        this._claimInitialTerritory(world, 3);
+        this.recalcMaxPop();
+    }
+
+    _generateName(raceDef) {
+        const pre = raceDef.namePrefixes[Math.floor(Math.random() * raceDef.namePrefixes.length)];
+        const suf = raceDef.nameSuffixes[Math.floor(Math.random() * raceDef.nameSuffixes.length)];
+        return `${pre}${suf}`;
+    }
+
+    _claimInitialTerritory(world, radius) {
+        for (let dy = -radius; dy <= radius; dy++) {
+            for (let dx = -radius; dx <= radius; dx++) {
+                if (dx * dx + dy * dy <= radius * radius + 1) {
+                    this.claimTile(world, this.centerX + dx, this.centerY + dy);
+                }
+            }
+        }
+    }
+
+    /** Claims a single land tile if unowned. */
+    claimTile(world, x, y) {
+        const tile = world.getTile(x, y);
+        if (!tile || tile.isWater() || tile.type === TileType.LAVA) return false;
+        if (tile.zoneOwner !== null && tile.zoneOwner !== this.id) return false;
+
+        if (tile.zoneOwner !== this.id) {
+            tile.zoneOwner = this.id;
+            this.tiles.add(`${x},${y}`);
+            world.markDirty(tile);
+            return true;
+        }
+        return false;
+    }
+
+    /** Gradually expands borders by claiming 1 unowned adjacent tile. */
+    tryExpand(world) {
+        if (this.tiles.size >= 110) return;
+
+        const keys = Array.from(this.tiles);
+        for (let attempt = 0; attempt < 12; attempt++) {
+            const pick = keys[Math.floor(Math.random() * keys.length)];
+            const [sx, sy] = pick.split(',').map(Number);
+            const dirs = [
+                [1, 0],
+                [-1, 0],
+                [0, 1],
+                [0, -1],
+            ];
+            const [dx, dy] = dirs[Math.floor(Math.random() * 4)];
+            const nx = sx + dx;
+            const ny = sy + dy;
+            if (Math.hypot(nx - this.centerX, ny - this.centerY) > 10.5) continue;
+            if (this.claimTile(world, nx, ny)) return;
+        }
+    }
+
+    recalcMaxPop() {
+        let cap = 2;
+        for (const b of this.buildings) {
+            if (b.constructed) {
+                cap += BUILDING_DEFS[b.type].popBonus;
+            }
+        }
+        this.maxPop = cap;
+    }
+
+    getBuildingAt(x, y) {
+        for (let i = 0; i < this.buildings.length; i++) {
+            const b = this.buildings[i];
+            if (b.x === x && b.y === y) return b;
+        }
+        return null;
+    }
+
+    getPendingBlueprint() {
+        for (let i = 0; i < this.buildings.length; i++) {
+            if (!this.buildings[i].constructed) return this.buildings[i];
+        }
+        return null;
+    }
+
+    countBuildings(type) {
+        let count = 0;
+        for (const b of this.buildings) {
+            if (b.type === type) count++;
+        }
+        return count;
+    }
+
+    /** Chooses and places a new building blueprint if resources and land allow. */
+    tryPlanBuilding(world) {
+        if (this.getPendingBlueprint()) return; // Finish current blueprint first
+
+        const houses = this.countBuildings(BuildingType.HOUSE);
+        const farms = this.countBuildings(BuildingType.FARM);
+        const towers = this.countBuildings(BuildingType.WATCHTOWER);
+        const mines = this.countBuildings(BuildingType.MINE);
+
+        let desired = null;
+        if (farms < Math.max(1, Math.floor(this.population / 4))) {
+            desired = BuildingType.FARM;
+        } else if (this.population >= this.maxPop - 1 && houses < 8) {
+            desired = BuildingType.HOUSE;
+        } else if (mines < 2 && this.resources.wood >= 10) {
+            desired = BuildingType.MINE;
+        } else if (towers < 2 && this.population >= 5) {
+            desired = BuildingType.WATCHTOWER;
+        } else if (houses < 6) {
+            desired = BuildingType.HOUSE;
+        }
+
+        if (!desired) return;
+        const def = BUILDING_DEFS[desired];
+        if (this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
+
+        // Find a valid empty tile inside claimed territory
+        const candidates = Array.from(this.tiles);
+        for (let attempt = 0; attempt < 24; attempt++) {
+            const [tx, ty] = candidates[Math.floor(Math.random() * candidates.length)].split(',').map(Number);
+            const tile = world.getTile(tx, ty);
+            if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.isBurning) continue;
+            if (this.getBuildingAt(tx, ty)) continue;
+            if (desired === BuildingType.FARM && (tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW)) continue;
+            if (desired === BuildingType.MINE && tile.type === TileType.SAND) continue;
+
+            // Deduct cost and place blueprint
+            this.resources.wood -= def.cost.wood;
+            this.resources.stone -= def.cost.stone;
+            const bp = new Building(desired, tx, ty, this.id, false);
+            this.buildings.push(bp);
+            return;
+        }
+    }
+
+    /** Diplomacy helper. */
+    getRelation(otherVillageId) {
+        if (otherVillageId === this.id) return 'peace';
+        return this.diplomacy.get(otherVillageId) || 'peace';
+    }
+
+    isAtWarWith(otherVillageId) {
+        return this.getRelation(otherVillageId) === 'war';
+    }
+
+    isAtWar() {
+        for (const status of this.diplomacy.values()) {
+            if (status === 'war') return true;
+        }
+        return false;
+    }
+
+    setRelation(otherVillageId, status) {
+        if (otherVillageId !== this.id) {
+            this.diplomacy.set(otherVillageId, status);
+        }
+    }
+
+    /** Releases all owned tiles when a village is wiped out. */
+    clearTerritory(world) {
+        for (const key of this.tiles) {
+            const [x, y] = key.split(',').map(Number);
+            const tile = world.getTile(x, y);
+            if (tile && tile.zoneOwner === this.id) {
+                tile.zoneOwner = null;
+                world.markDirty(tile);
+            }
+        }
+        this.tiles.clear();
+    }
+}

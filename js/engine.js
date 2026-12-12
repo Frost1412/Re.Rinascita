@@ -1,0 +1,324 @@
+/**
+ * Main Game Engine managing the requestAnimationFrame loop, delta time,
+ * fixed 20 Hz simulation tick accumulator, time scaling, tool state, and UI hooks.
+ */
+
+import { CONFIG, TileType } from './config.js';
+import { World } from './world.js';
+import { Camera } from './camera.js';
+import { Input } from './input.js';
+import { Renderer } from './renderer.js';
+import { AISystem } from './simulationAI.js';
+import { ParticleSystem } from './vfx.js';
+import { GodPowers } from './godPowers.js';
+
+export class Engine {
+    /**
+     * @param {HTMLCanvasElement} canvas
+     * @param {object} [options]
+     * @param {number} [options.worldWidth=CONFIG.WORLD_WIDTH]
+     * @param {number} [options.worldHeight=CONFIG.WORLD_HEIGHT]
+     * @param {number} [options.tileSize=CONFIG.TILE_SIZE]
+     * @param {(stats: object) => void} [options.onStatsUpdate]
+     * @param {(tile: import('./world.js').Tile | null) => void} [options.onInspectTile]
+     * @param {(speed: number) => void} [options.onSpeedChange]
+     * @param {(showGrid: boolean) => void} [options.onGridChange]
+     */
+    constructor(canvas, options = {}) {
+        this.canvas = canvas;
+        this.onStatsUpdate = options.onStatsUpdate ?? null;
+        this.onInspectTile = options.onInspectTile ?? null;
+        this.onSpeedChange = options.onSpeedChange ?? null;
+        this.onGridChange = options.onGridChange ?? null;
+
+        this.world = new World(
+            options.worldWidth ?? CONFIG.WORLD_WIDTH,
+            options.worldHeight ?? CONFIG.WORLD_HEIGHT,
+            options.tileSize ?? CONFIG.TILE_SIZE
+        );
+        this.ai = new AISystem(this.world);
+        this.ai.seedStarterWorld();
+        this.vfx = new ParticleSystem();
+        this.godPowers = new GodPowers(this.world, this.ai, this.vfx);
+        this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
+        this.renderer = new Renderer(this.canvas, this.world, this.camera);
+
+        // Simulation loop state
+        this.running = false;
+        this.rafId = null;
+        this.lastTimestamp = 0;
+        this.elapsedTime = 0;
+        this.accumulator = 0;
+        this.tickInterval = 1 / CONFIG.TICK_RATE;
+
+        // Time scale state (0 = paused, 1 = 1x, 2 = 2x, 5 = 5x)
+        this.speed = CONFIG.SPEED_PRESETS.NORMAL;
+        this.lastNonZeroSpeed = CONFIG.SPEED_PRESETS.NORMAL;
+
+        // Active tool state
+        this.activeTool = TileType.GRASS;
+        this.brushSize = CONFIG.BRUSH_SIZES[1]; // Default 3x3 round brush
+        this.inspectedTile = null;
+        this.inspectedEntity = null;
+
+        // FPS & telemetry
+        this._frameCount = 0;
+        this._fpsTimer = 0;
+        this.fps = 60;
+        this._hudTimer = 0;
+
+        this.input = new Input(this.canvas, this.camera, {
+            onApplyTool: (tx, ty) => this._handleToolApply(tx, ty),
+            onSetSpeed: (s) => this.setSpeed(s),
+            onTogglePause: () => this.togglePause(),
+            onToggleGrid: () => this.toggleGrid(),
+            onResetCamera: () => this.camera.fitToWorld(),
+            onCancelInspect: () => this.setTool('inspect'),
+        });
+
+        this._boundResize = () => this.handleResize();
+        window.addEventListener('resize', this._boundResize);
+
+        this.handleResize();
+        this.camera.fitToWorld();
+    }
+
+    /**
+     * Quick console benchmark tool: `window.worldBoxMini.runBenchmark(200, 100)`
+     * Measures simulation + staggered AI + spatial hash tick performance.
+     */
+    runBenchmark(entityCount = 200, ticks = 100) {
+        const races = ['human', 'elf', 'dwarf', 'orc', 'sheep', 'wolf'];
+        const prevMax = this.ai.maxEntities;
+        this.ai.maxEntities = Math.max(prevMax, entityCount);
+        while (this.ai.entities.length < entityCount) {
+            const tx = 10 + Math.random() * (this.world.width - 20);
+            const ty = 10 + Math.random() * (this.world.height - 20);
+            this.ai.spawnEntity(races[Math.floor(Math.random() * races.length)], tx, ty);
+        }
+        const t0 = performance.now();
+        for (let i = 0; i < ticks; i++) {
+            this.world.step();
+            this.ai.step(this.tickInterval);
+            this.vfx.update(this.tickInterval);
+        }
+        const totalMs = performance.now() - t0;
+        this.ai.maxEntities = prevMax;
+        return {
+            entities: this.ai.entities.length,
+            ticks,
+            totalMs: Number(totalMs.toFixed(2)),
+            avgMsPerTick: Number((totalMs / ticks).toFixed(3)),
+            budgetHeadroomPct: Number(((1 - totalMs / ticks / 16.67) * 100).toFixed(1)),
+        };
+    }
+
+    /** Starts the game loop. */
+    start() {
+        if (this.running) return;
+        this.running = true;
+        this.lastTimestamp = performance.now();
+        this.rafId = requestAnimationFrame((ts) => this._loop(ts));
+    }
+
+    /** Stops the game loop and removes listeners. */
+    destroy() {
+        this.running = false;
+        if (this.rafId !== null) {
+            cancelAnimationFrame(this.rafId);
+            this.rafId = null;
+        }
+        window.removeEventListener('resize', this._boundResize);
+        this.input.destroy();
+    }
+
+    /** Handles viewport resize events. */
+    handleResize() {
+        this.renderer.resize(window.innerWidth, window.innerHeight);
+    }
+
+    /** Regenerates a fresh procedural world for the given preset. */
+    regenerateWorld(preset = this.world.preset, seed) {
+        this.world.generate(preset, seed);
+        this.ai.seedStarterWorld();
+        this.inspectedTile = null;
+        this.inspectedEntity = null;
+        this.onInspectTile?.(null);
+        this.camera.fitToWorld();
+        this._emitStats();
+    }
+
+    /** Clears all entities, villages, buildings, fires, and lava, resetting terrain to shallow ocean. */
+    clearAll() {
+        this.ai.reset();
+        this.world.burningTiles.clear();
+        this.world.lavaTiles.clear();
+        this.world.tickCount = 0;
+        for (let y = 0; y < this.world.height; y++) {
+            for (let x = 0; x < this.world.width; x++) {
+                const t = this.world.tiles[y][x];
+                t.type = TileType.DEEP_WATER;
+                t.elevation = 0.18;
+                t.moisture = 1;
+                t.temperature = 0.5;
+                t.vegetation = 0;
+                t.fireDuration = 0;
+                t.isBurning = false;
+                t.zoneOwner = null;
+            }
+        }
+        this.world.needsFullRedraw = true;
+        this.inspectedTile = null;
+        this.inspectedEntity = null;
+        this.onInspectTile?.(null);
+        this._emitStats();
+    }
+
+    /** Sets simulation speed (0, 1, 2, or 5). */
+    setSpeed(speed) {
+        if (speed > 0) {
+            this.lastNonZeroSpeed = speed;
+        }
+        this.speed = speed;
+        this.onSpeedChange?.(this.speed);
+        this._emitStats();
+    }
+
+    /** Toggles pause while remembering the previous active speed. */
+    togglePause() {
+        if (this.speed === 0) {
+            this.setSpeed(this.lastNonZeroSpeed || 1);
+        } else {
+            this.setSpeed(0);
+        }
+    }
+
+    /** Selects the active painting / inspection tool. */
+    setTool(toolId) {
+        this.activeTool = toolId;
+        if (toolId !== 'inspect') {
+            this.inspectedTile = null;
+            this.onInspectTile?.(null);
+        }
+    }
+
+    /** Sets the brush radius in tiles. */
+    setBrushSize(radius) {
+        this.brushSize = radius;
+    }
+
+    /** Toggles coordinate grid visibility. */
+    toggleGrid() {
+        this.renderer.showGrid = !this.renderer.showGrid;
+        this.onGridChange?.(this.renderer.showGrid);
+    }
+
+    /** Toggles village territory border visibility. */
+    toggleZones() {
+        this.renderer.showZones = !this.renderer.showZones;
+        this.world.needsFullRedraw = true;
+    }
+
+    _handleToolApply(tileX, tileY) {
+        if (!this.world.inBounds(tileX, tileY)) return;
+
+        if (this.activeTool === 'inspect') {
+            const tile = this.world.getTile(tileX, tileY);
+            const entity = this.ai.findNearestEntityAt(tileX + 0.5, tileY + 0.5, 1.8);
+            this.inspectedTile = tile;
+            this.inspectedEntity = entity;
+            this.onInspectTile?.(tile, entity);
+            return;
+        }
+
+        if (this.godPowers.handles(this.activeTool)) {
+            this.godPowers.apply(this.activeTool, tileX, tileY, this.brushSize);
+            return;
+        }
+
+        this.world.applyBrush(tileX, tileY, this.brushSize, this.activeTool);
+    }
+
+    _loop(timestamp) {
+        if (!this.running) return;
+
+        const rawDt = (timestamp - this.lastTimestamp) / 1000;
+        this.lastTimestamp = timestamp;
+        const dt = Math.min(Math.max(rawDt, 0), CONFIG.MAX_FRAME_DT);
+
+        this.elapsedTime += dt;
+
+        // Smooth keyboard camera panning independent of pause/time-scale
+        this.input.updateCameraKeyboardPan(dt);
+
+        // Fixed-timestep simulation ticks scaled by time speed
+        if (this.speed > 0) {
+            this.accumulator += dt * this.speed;
+            let ticksProcessed = 0;
+            while (this.accumulator >= this.tickInterval && ticksProcessed < CONFIG.MAX_TICKS_PER_FRAME) {
+                this.world.step();
+                this.ai.step(this.tickInterval);
+                this.accumulator -= this.tickInterval;
+                ticksProcessed++;
+            }
+            if (ticksProcessed >= CONFIG.MAX_TICKS_PER_FRAME) {
+                this.accumulator = 0; // Prevent backlog spiral on low-end devices
+            }
+        }
+
+        // Update VFX & particles smoothly even when simulation is paused
+        this.vfx.update(dt);
+
+        // Render frame at display refresh rate (60fps target)
+        this.renderer.render(
+            this.elapsedTime,
+            {
+                hoverTile: this.input.isPointerInside ? this.input.hoverTile : null,
+                brushSize: this.brushSize,
+                activeTool: this.activeTool,
+            },
+            this.ai,
+            this.vfx
+        );
+
+        // Update FPS and throttled HUD metrics
+        this._frameCount++;
+        this._fpsTimer += dt;
+        this._hudTimer += dt;
+
+        if (this._fpsTimer >= 0.5) {
+            this.fps = Math.round(this._frameCount / this._fpsTimer);
+            this._frameCount = 0;
+            this._fpsTimer = 0;
+        }
+
+        if (this._hudTimer >= 0.1) {
+            this._hudTimer = 0;
+            this._emitStats();
+        }
+
+        this.rafId = requestAnimationFrame((ts) => this._loop(ts));
+    }
+
+    _emitStats() {
+        if (!this.onStatsUpdate) return;
+        const ht = this.input.hoverTile;
+        const tile = this.world.inBounds(ht.x, ht.y) ? this.world.getTile(ht.x, ht.y) : null;
+
+        this.onStatsUpdate({
+            fps: this.fps,
+            tick: this.world.tickCount,
+            year: Math.floor(this.world.tickCount / 120) + 1,
+            speed: this.speed,
+            zoom: this.camera.zoom,
+            seed: this.world.seed,
+            preset: this.world.preset,
+            fires: this.world.burningTiles.size,
+            lava: this.world.lavaTiles.size,
+            entities: this.ai.entities.length,
+            popByRace: this.ai.getPopulationByRace(),
+            villages: this.ai.villages.length,
+            hoverTile: tile,
+        });
+    }
+}
