@@ -41,6 +41,7 @@ export class Engine {
         this.ai.seedStarterWorld();
         this.vfx = new ParticleSystem();
         this.audio = new AudioEngine();
+        this.audio.attachAutoUnlock();
         this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
         this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
         this.renderer = new Renderer(this.canvas, this.world, this.camera);
