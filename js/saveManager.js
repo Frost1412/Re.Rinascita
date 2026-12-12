@@ -85,6 +85,8 @@ export class SaveManager {
                 preset: w.preset,
                 tickCount: w.tickCount,
                 ageIndex: w.ageIndex,
+                seasonPhase: w.seasonPhase,
+                seasonTimer: w.seasonTimer,
                 laws: { ...w.laws },
                 types,
                 elev,
@@ -113,6 +115,8 @@ export class SaveManager {
         w.preset = sw.preset ?? 'continents';
         w.tickCount = sw.tickCount ?? 0;
         if (typeof sw.ageIndex === 'number') w.ageIndex = sw.ageIndex;
+        if (typeof sw.seasonPhase === 'number') w.seasonPhase = sw.seasonPhase;
+        if (typeof sw.seasonTimer === 'number') w.seasonTimer = sw.seasonTimer;
         if (sw.laws) w.laws = { ...w.laws, ...sw.laws };
         w.burningTiles.clear();
         w.lavaTiles.clear();

@@ -9,6 +9,9 @@ import { TerrainGenerator } from './terrainGenerator.js';
 import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
 
+export const SEASON_ORDER = Object.freeze(['spring', 'summer', 'autumn', 'winter']);
+export const SEASON_ROTATION_SECONDS = 420; // 7 minutes real-time per regional season shift
+
 /**
  * Represents a single cell in the world grid.
  */
@@ -97,6 +100,10 @@ export class World {
         /** WorldBox-style rotating Historical Ages */
         this.ageIndex = 0;
         this.ageTimer = 0;
+
+        /** Real-time 7-minute regional season rotation offset (0..3) */
+        this.seasonPhase = 0;
+        this.seasonTimer = 0;
 
         /** Compact History Chronicle log (most recent first) */
         this.events = [];
@@ -377,6 +384,27 @@ export class World {
     /** Current world age definition object. */
     get currentAge() {
         return WORLD_AGES[this.ageIndex % WORLD_AGES.length];
+    }
+
+    /** Returns the tile's live rotated season based on its starting quadrant + global seasonPhase. */
+    getEffectiveSeason(tile) {
+        if (!tile) return 'summer';
+        const baseIdx = SEASON_ORDER.indexOf(tile.season);
+        const safeBase = baseIdx >= 0 ? baseIdx : 1;
+        return SEASON_ORDER[(safeBase + this.seasonPhase) % 4];
+    }
+
+    /** Advances the real-time 7-minute seasonal rotation clock. */
+    advanceSeasonClock(realDt) {
+        this.seasonTimer += realDt;
+        if (this.seasonTimer >= SEASON_ROTATION_SECONDS) {
+            this.seasonTimer -= SEASON_ROTATION_SECONDS;
+            this.seasonPhase = (this.seasonPhase + 1) % 4;
+            this.needsFullRedraw = true;
+            this.logEvent('season', 'event.seasonCycle', `#${this.seasonPhase + 1}`);
+            return true;
+        }
+        return false;
     }
 
     /** Logs a chronicle event (kept capped at 24 entries). */

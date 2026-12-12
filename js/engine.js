@@ -263,6 +263,8 @@ export class Engine {
 
         // Fixed-timestep simulation ticks scaled by time speed
         if (this.speed > 0) {
+            // Rotate regional seasons every 7 minutes of real elapsed time
+            this.world.advanceSeasonClock(dt);
             this.accumulator += dt * this.speed;
             let ticksProcessed = 0;
             while (this.accumulator >= this.tickInterval && ticksProcessed < CONFIG.MAX_TICKS_PER_FRAME) {

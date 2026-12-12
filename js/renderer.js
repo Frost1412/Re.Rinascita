@@ -218,15 +218,16 @@ export class Renderer {
             }
 
             case TileType.GRASS: {
-                // Regional Eternal Season meadow palettes!
-                if (tile.season === 'autumn') {
+                // Regional rotating Season meadow palettes
+                const sn = this.world.getEffectiveSeason(tile);
+                if (sn === 'autumn') {
                     ctx.fillStyle = patch > 0.25 ? '#9eb04d' : patch > -0.25 ? '#8aa145' : '#768c3e';
-                } else if (tile.season === 'winter') {
+                } else if (sn === 'winter') {
                     ctx.fillStyle = patch > 0.3 ? '#d8e6ef' : patch > -0.15 ? '#c4d9e6' : '#adc6d6';
-                } else if (tile.season === 'spring') {
+                } else if (sn === 'spring') {
                     ctx.fillStyle = patch > 0.3 ? '#6ed488' : patch > -0.15 ? '#58c27b' : '#48ad6f';
                 } else {
-                    // Summer (Top-Left): radiant golden-emerald sunlit grass
+                    // Summer (Top-Left start): radiant golden-emerald sunlit grass
                     ctx.fillStyle = patch > 0.3 ? '#68c46a' : patch > -0.15 ? '#54b365' : '#449e60';
                 }
                 ctx.fillRect(px, py, ts, ts);
@@ -271,12 +272,13 @@ export class Renderer {
             }
 
             case TileType.FOREST: {
-                // Regional Eternal Season mossy woodland floor
-                if (tile.season === 'autumn') {
+                // Regional rotating Season mossy woodland floor
+                const sn = this.world.getEffectiveSeason(tile);
+                if (sn === 'autumn') {
                     ctx.fillStyle = patch > 0.15 ? '#6e5c32' : '#5c4a28';
-                } else if (tile.season === 'winter') {
+                } else if (sn === 'winter') {
                     ctx.fillStyle = patch > 0.15 ? '#7c99aa' : '#688596';
-                } else if (tile.season === 'spring') {
+                } else if (sn === 'spring') {
                     ctx.fillStyle = patch > 0.15 ? '#3b8c60' : '#317a53';
                 } else {
                     ctx.fillStyle = patch > 0.15 ? '#2f7a52' : '#266846';
@@ -558,7 +560,7 @@ export class Renderer {
 
                 if (tile.type === TileType.FOREST) {
                     if (h < 0.36) continue; // Airy mossy clearings
-                    const sn = tile.season;
+                    const sn = this.world.getEffectiveSeason(tile);
                     if (h < 0.43) {
                         // Mossy fallen log
                         ctx.fillStyle = '#3b2416';
@@ -776,7 +778,7 @@ export class Renderer {
             const mx = m.x + Math.sin(elapsedTime * 0.6 + m.phase) * 14;
             const my = m.y + Math.cos(elapsedTime * 0.5 + m.phase) * 10;
             const tile = this.world.getTile(Math.floor(mx / ts), Math.floor(my / ts));
-            const sn = tile?.season || 'summer';
+            const sn = this.world.getEffectiveSeason(tile);
             if (isNight) {
                 ctx.fillStyle = 'rgba(255, 240, 120, 0.85)';
             } else if (sn === 'spring') {
