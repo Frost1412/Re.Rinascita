@@ -35,7 +35,14 @@ export class Village {
             wood: 16,
             stone: 8,
             food: 24,
+            iron: 0,
+            gold: 0,
+            crystal: 0,
         };
+
+        /** Progressive Civilization Era (1=Stone, 2=Bronze, 3=Iron, 4=Renaissance) */
+        this.techLevel = 1;
+        this.techPoints = 0;
 
         this.population = 0;
         this.maxPop = 4;
@@ -107,8 +114,31 @@ export class Village {
         }
     }
 
+    get eraId() {
+        return ['stone', 'bronze', 'iron', 'renaissance'][Math.min(3, Math.max(0, this.techLevel - 1))];
+    }
+
+    get nextTechCost() {
+        return this.techLevel >= 4 ? 0 : this.techLevel * 45;
+    }
+
+    /** Contributes knowledge/research points and advances Era when threshold is met. */
+    addTech(amount, world) {
+        if (this.techLevel >= 4) return false;
+        this.techPoints += amount;
+        const needed = this.nextTechCost;
+        if (this.techPoints >= needed) {
+            this.techPoints -= needed;
+            this.techLevel++;
+            this.recalcMaxPop();
+            world?.logEvent('tech', 'event.tech', `${this.name} → ${this.eraId}`);
+            return true;
+        }
+        return false;
+    }
+
     recalcMaxPop() {
-        let cap = 2;
+        let cap = 2 + (this.techLevel - 1) * 2;
         for (const b of this.buildings) {
             if (b.constructed) {
                 cap += BUILDING_DEFS[b.type].popBonus;

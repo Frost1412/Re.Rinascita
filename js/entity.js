@@ -83,6 +83,9 @@ export class Entity {
             wood: 0,
             stone: 0,
             food: 0,
+            iron: 0,
+            gold: 0,
+            crystal: 0,
         };
 
         this.path = [];
@@ -314,29 +317,49 @@ export class Entity {
             return;
         }
 
-        const totalCarry = this.inventory.wood + this.inventory.stone + this.inventory.food;
+        const totalCarry =
+            this.inventory.wood +
+            this.inventory.stone +
+            this.inventory.food +
+            this.inventory.iron +
+            this.inventory.gold +
+            this.inventory.crystal;
 
         // Return to Town Hall storage when carrying enough
         if (totalCarry >= 4) {
             const hx = village.centerX + 0.5;
             const hy = village.centerY + 0.5;
             if (dist(this.x, this.y, hx, hy) < 1.25) {
+                const techGain =
+                    this.inventory.gold * 5 +
+                    this.inventory.crystal * 8 +
+                    this.inventory.iron * 3 +
+                    Math.max(1, Math.floor((this.inventory.wood + this.inventory.stone + this.inventory.food) * 0.6));
                 village.resources.wood += this.inventory.wood;
                 village.resources.stone += this.inventory.stone;
                 village.resources.food += this.inventory.food;
+                village.resources.iron += this.inventory.iron;
+                village.resources.gold += this.inventory.gold;
+                village.resources.crystal += this.inventory.crystal;
+                village.addTech(techGain, ai.world);
+                this.gainXp(techGain);
+
                 this.inventory.wood = 0;
                 this.inventory.stone = 0;
                 this.inventory.food = 0;
+                this.inventory.iron = 0;
+                this.inventory.gold = 0;
+                this.inventory.crystal = 0;
                 this.target = null;
                 this.state = EntityState.IDLE;
-                this.stateTimer = 0.8 + Math.random() * 0.8;
+                this.stateTimer = 0.7 + Math.random() * 0.7;
                 return;
             }
             this._moveToward(dt, ai, hx, hy);
             return;
         }
 
-        // Pick a resource node if none targeted
+        // Pick a resource node if none targeted (prioritizes discovering rare nodes nearby!)
         if (!this.target || this.target.kind !== 'resource') {
             const node = this._findNearestResource(ai, village);
             if (!node) {
@@ -350,11 +373,16 @@ export class Entity {
         // Move toward resource and harvest
         if (dist(this.x, this.y, this.target.x, this.target.y) < 1.15) {
             if (this.stateTimer <= 0) {
-                const amt = Math.max(1, Math.round(2 * this.raceDef.gatherSpeed));
-                if (this.target.resourceType === 'wood') this.inventory.wood += amt;
-                else if (this.target.resourceType === 'stone') this.inventory.stone += amt;
+                const amt = Math.max(1, Math.round(2 * this.raceDef.gatherSpeed * (1 + (village.techLevel - 1) * 0.18)));
+                const rt = this.target.resourceType;
+                if (rt === 'wood') this.inventory.wood += amt;
+                else if (rt === 'stone') this.inventory.stone += amt;
+                else if (rt === 'iron') this.inventory.iron += 2;
+                else if (rt === 'gold') this.inventory.gold += 2;
+                else if (rt === 'crystal') this.inventory.crystal += 1;
                 else this.inventory.food += amt;
-                this.stateTimer = 1.0;
+                this.gainXp(rt === 'gold' || rt === 'crystal' ? 8 : 3);
+                this.stateTimer = 0.9;
             }
         } else {
             this._moveToward(dt, ai, this.target.x, this.target.y);
@@ -381,6 +409,8 @@ export class Entity {
             const finished = blueprint.addWork(dt * 12);
             if (finished) {
                 village.recalcMaxPop();
+                village.addTech(12, ai.world);
+                this.gainXp(14);
                 ai.audio?.playBuildingDone();
                 this.state = EntityState.IDLE;
                 this.target = null;
@@ -542,20 +572,36 @@ export class Entity {
             }
         }
 
-        // Sample around village center for Forest (wood) or Mountain (stone)
+        // Smart exploration: scan wider area and prioritize rare resource nodes (crystal, gold, iron, herb, berry, wheat)!
         const desiredType = needStone ? TileType.MOUNTAIN : TileType.FOREST;
         let best = null;
-        let bestDist = Infinity;
+        let bestScore = -Infinity;
+        const scanRadius = 22 + village.techLevel * 4;
 
-        for (let i = 0; i < 28; i++) {
-            const rx = Math.floor(village.centerX + (Math.random() - 0.5) * 20);
-            const ry = Math.floor(village.centerY + (Math.random() - 0.5) * 20);
+        for (let i = 0; i < 36; i++) {
+            const rx = Math.floor(village.centerX + (Math.random() - 0.5) * scanRadius);
+            const ry = Math.floor(village.centerY + (Math.random() - 0.5) * scanRadius);
             const t = world.getTile(rx, ry);
             if (!t) continue;
-            if (t.type === desiredType || (desiredType === TileType.FOREST && t.type === TileType.GRASS && needFood)) {
-                const d = dist(this.x, this.y, rx + 0.5, ry + 0.5);
-                if (d < bestDist) {
-                    bestDist = d;
+            const d = dist(this.x, this.y, rx + 0.5, ry + 0.5);
+
+            if (t.resource) {
+                const value =
+                    t.resource === 'crystal' ? 28 :
+                    t.resource === 'gold' ? 24 :
+                    t.resource === 'iron' ? 18 :
+                    t.resource === 'herb' ? 14 :
+                    needFood ? 20 : 10;
+                const score = value - d;
+                if (score > bestScore) {
+                    bestScore = score;
+                    const mapped = t.resource === 'berry' || t.resource === 'wheat' || t.resource === 'herb' ? 'food' : t.resource;
+                    best = { kind: 'resource', resourceType: mapped, x: rx + 0.5, y: ry + 0.5 };
+                }
+            } else if (t.type === desiredType || (desiredType === TileType.FOREST && t.type === TileType.GRASS && needFood)) {
+                const score = 8 - d;
+                if (score > bestScore) {
+                    bestScore = score;
                     best = {
                         kind: 'resource',
                         resourceType: t.type === TileType.MOUNTAIN ? 'stone' : t.type === TileType.FOREST ? 'wood' : 'food',

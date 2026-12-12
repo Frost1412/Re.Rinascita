@@ -381,6 +381,59 @@ export class Renderer {
             }
         }
 
+        // Diverse natural resource nodes (discoverable & harvestable by NPCs)
+        if (tile.resource && !tile.isBurning) {
+            switch (tile.resource) {
+                case 'gold':
+                    ctx.fillStyle = '#5a3d10';
+                    ctx.fillRect(px + 4, py + 6, 8, 6);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 5, py + 7, 3, 3);
+                    ctx.fillRect(px + 8, py + 8, 3, 3);
+                    ctx.fillStyle = '#fff3b0';
+                    ctx.fillRect(px + 5, py + 7, 1, 1);
+                    break;
+                case 'iron':
+                    ctx.fillStyle = '#252a30';
+                    ctx.fillRect(px + 4, py + 6, 8, 6);
+                    ctx.fillStyle = '#adb5bd';
+                    ctx.fillRect(px + 5, py + 7, 6, 4);
+                    ctx.fillStyle = '#e9ecef';
+                    ctx.fillRect(px + 6, py + 7, 2, 2);
+                    break;
+                case 'crystal':
+                    ctx.fillStyle = '#134e5e';
+                    ctx.fillRect(px + 5, py + 4, 6, 9);
+                    ctx.fillStyle = '#48bfe3';
+                    ctx.fillRect(px + 6, py + 5, 4, 7);
+                    ctx.fillStyle = '#caf0f8';
+                    ctx.fillRect(px + 7, py + 5, 2, 3);
+                    break;
+                case 'berry':
+                    ctx.fillStyle = '#1e5c35';
+                    ctx.fillRect(px + 4, py + 7, 8, 6);
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(px + 5, py + 8, 2, 2);
+                    ctx.fillRect(px + 9, py + 9, 2, 2);
+                    break;
+                case 'herb':
+                    ctx.fillStyle = '#1b4332';
+                    ctx.fillRect(px + 6, py + 6, 4, 6);
+                    ctx.fillStyle = '#80ed99';
+                    ctx.fillRect(px + 5, py + 7, 6, 2);
+                    ctx.fillRect(px + 7, py + 5, 2, 4);
+                    break;
+                case 'wheat':
+                    ctx.fillStyle = '#c89b3c';
+                    ctx.fillRect(px + 3, py + 6, 10, 6);
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 4, py + 5, 2, 5);
+                    ctx.fillRect(px + 7, py + 4, 2, 6);
+                    ctx.fillRect(px + 10, py + 5, 2, 5);
+                    break;
+            }
+        }
+
         // Village territory soft tint overlay
         if (this.showZones && tile.zoneOwner !== null) {
             const color = ZONE_COLORS[tile.zoneOwner % ZONE_COLORS.length];
@@ -838,6 +891,15 @@ export class Renderer {
                         ctx.fillRect(px + 11, py + 7, 2, 2);
                         ctx.fillStyle = '#2b1d12';
                         ctx.fillRect(px + 6, py + 9, 4, 5);
+                        // Era progression visual upgrade: Bronze/Iron/Renaissance trim & gilded finial!
+                        if (v.techLevel >= 2) {
+                            ctx.fillStyle = v.techLevel >= 4 ? '#ffd166' : v.techLevel === 3 ? '#e9ecef' : '#cd7f32';
+                            ctx.fillRect(px + 1, py + 4, 14, 1);
+                        }
+                        if (v.techLevel >= 4) {
+                            ctx.fillStyle = '#ffd166';
+                            ctx.fillRect(px + 5, py - 3, 6, 2);
+                        }
                         ctx.fillStyle = '#f4ead2';
                         ctx.fillRect(px + 7, py - 6, 1, 5);
                         ctx.fillStyle = v.color;

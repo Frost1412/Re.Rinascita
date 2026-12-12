@@ -222,12 +222,15 @@ function init() {
 
         if (village) {
             const status = village.isAtWar() ? t('status.war') : t('status.peace');
+            const techProgress = village.nextTechCost > 0 ? ` (${village.techPoints}/${village.nextTechCost})` : ' (MAX)';
             sections.push(`
                 <div class="insp-section">
                     <div class="insp-section-title">${t('insp.village')}: ${village.name}</div>
                     <div class="insp-row"><span>${t('insp.kingdom')}</span><strong>${t(`race.${village.race}`)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.era')}</span><strong>${t(`era.${village.eraId}`)}${techProgress}</strong></div>
                     <div class="insp-row"><span>${t('insp.pop')}</span><strong>${village.population} / ${village.maxPop}</strong></div>
                     <div class="insp-row"><span>${t('insp.resources')}</span><strong>${village.resources.wood} / ${village.resources.stone}</strong></div>
+                    <div class="insp-row"><span>${t('insp.rare')}</span><strong>${village.resources.iron}/${village.resources.gold}/${village.resources.crystal}</strong></div>
                     <div class="insp-row"><span>${t('insp.food')}</span><strong>${village.resources.food}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.buildings')}</span><strong>${village.buildings.length}</strong></div>
@@ -239,6 +242,7 @@ function init() {
             <div class="insp-section">
                 <div class="insp-section-title">${t('insp.tile')} (${tile.x}, ${tile.y})</div>
                 <div class="insp-row"><span>${t('insp.biome')}</span><strong>${t(`biome.${tile.type}`)}</strong></div>
+                ${tile.resource ? `<div class="insp-row"><span>${t('insp.resource')}</span><strong>${t(`res.${tile.resource}`)}</strong></div>` : ''}
                 <div class="insp-row"><span>${t('insp.tempElev')}</span><strong>${tile.temperature.toFixed(2)} / ${tile.elevation.toFixed(2)}</strong></div>
                 <div class="insp-row"><span>${t('insp.fire')}</span><strong>${tile.isBurning ? `${t('insp.fireYes')} (${tile.fireDuration})` : t('insp.fireNo')}</strong></div>
                 ${building ? `<div class="insp-row"><span>${t('insp.building')}</span><strong>${t(`building.${building.type}`)}</strong></div>` : ''}

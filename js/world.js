@@ -28,6 +28,7 @@ export class Tile {
         this.fireDuration = props.fireDuration ?? 0; // Remaining ticks on fire
         this.isBurning = props.isBurning ?? this.fireDuration > 0;
         this.vegetation = props.vegetation ?? 0; // Normalized [0..1]
+        this.resource = props.resource ?? null; // 'iron' | 'gold' | 'crystal' | 'berry' | 'herb' | 'wheat' | null
         this.zoneOwner = props.zoneOwner ?? null; // Village ID or null
     }
 

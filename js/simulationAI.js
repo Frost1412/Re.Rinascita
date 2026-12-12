@@ -137,15 +137,29 @@ export class AISystem {
     _findSuitableLandSpot(raceId) {
         const w = this.world.width;
         const h = this.world.height;
-        const fireImmune = RACES[raceId]?.fireImmune ?? false;
+        const def = RACES[raceId];
+        const fireImmune = def?.fireImmune ?? false;
+        const favored = def?.favoredBiomes || [TileType.GRASS];
+
+        // Pass 1: strongly prefer each race's ideal homeland biome (e.g., Elves->Forest, Dwarves->Mountain, Humans->Grass, Orcs->Sand/Ash)
+        for (let i = 0; i < 180; i++) {
+            const tx = 6 + Math.floor(Math.random() * (w - 12));
+            const ty = 6 + Math.floor(Math.random() * (h - 12));
+            const tile = this.world.getTile(tx, ty);
+            if (!tile || !isTileWalkable(this.world, tx, ty, fireImmune)) continue;
+            if (!favored.includes(tile.type)) continue;
+            if (this.entities.some((e) => e.race !== raceId && dist(e.x, e.y, tx, ty) < 18)) continue;
+            return { x: tx, y: ty };
+        }
+
+        // Pass 2: graceful fallback for restricted presets (e.g. Desert World)
         for (let i = 0; i < 120; i++) {
             const tx = 8 + Math.floor(Math.random() * (w - 16));
             const ty = 8 + Math.floor(Math.random() * (h - 16));
             const tile = this.world.getTile(tx, ty);
             if (!tile || !isTileWalkable(this.world, tx, ty, fireImmune)) continue;
             if (tile.type === TileType.SHALLOW_WATER) continue;
-            // Keep starter groups slightly apart
-            if (this.entities.some((e) => e.race !== raceId && dist(e.x, e.y, tx, ty) < 18)) continue;
+            if (this.entities.some((e) => e.race !== raceId && dist(e.x, e.y, tx, ty) < 16)) continue;
             return { x: tx, y: ty };
         }
         return null;

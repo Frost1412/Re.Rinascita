@@ -64,6 +64,7 @@ export class TerrainGenerator {
                 tile.moisture = type === TileType.DEEP_WATER || type === TileType.SHALLOW_WATER ? 1 : moisture;
                 tile.temperature = temperature;
                 tile.vegetation = vegetation;
+                tile.resource = this._pickResource(type, elev, moisture, x, y, world.seed);
                 tile.fireDuration = 0;
                 tile.isBurning = false;
                 tile.zoneOwner = null;
@@ -72,6 +73,33 @@ export class TerrainGenerator {
 
         world.dirtyTiles.clear();
         world.needsFullRedraw = true;
+    }
+
+    /** Deterministically places diverse gatherable natural resource nodes by biome. */
+    _pickResource(type, elevation, moisture, x, y, seed) {
+        const r = Math.abs(Math.sin(x * 127.1 + y * 311.7 + seed * 0.013) * 43758.5453) % 1;
+        if (type === TileType.MOUNTAIN) {
+            if (r > 0.94) return 'crystal';
+            if (r > 0.87) return 'gold';
+            if (r > 0.77) return 'iron';
+            return null;
+        }
+        if (type === TileType.SNOW) {
+            if (r > 0.93) return 'crystal';
+            if (r > 0.88) return 'iron';
+            return null;
+        }
+        if (type === TileType.FOREST) {
+            if (r > 0.91) return 'herb';
+            if (r > 0.82) return 'berry';
+            return null;
+        }
+        if (type === TileType.GRASS) {
+            if (r > 0.94 && moisture > 0.45) return 'wheat';
+            if (r > 0.91) return 'berry';
+            return null;
+        }
+        return null;
     }
 
     /**
