@@ -345,8 +345,19 @@ export class AudioEngine {
     playSpawn(raceId) {
         if (!this._canPlay('spawn', 70)) return;
         if (raceId === 'sheep') return this.playSheep();
-        if (raceId === 'wolf') return this.playWolf();
+        if (raceId === 'wolf' || raceId === 'direwolf') return this.playWolf();
         if (raceId === 'demon') return this.playDemon();
+        if (raceId === 'chicken') return this.playChicken();
+        if (raceId === 'bear' || raceId === 'yeti') return this.playBear();
+        if (raceId === 'boar') return this.playBoar();
+        if (raceId === 'fox') return this.playFox();
+        if (raceId === 'deer' || raceId === 'rabbit') return this.playDeer();
+        if (raceId === 'penguin') return this.playPenguin();
+        if (raceId === 'slime') return this.playSlime();
+        if (raceId === 'dragon' || raceId === 'hydra' || raceId === 'frostwyrm') return this.playDragon();
+        if (raceId === 'phoenix' || raceId === 'griffin') return this.playPhoenix();
+        if (raceId === 'kraken') return this.playKraken();
+        if (raceId === 'unicorn' || raceId === 'wisp') return this.playMagicChime();
         this._playTone(360 + Math.random() * 90, 680, 0.095, 'sine', 0.22);
     }
 
@@ -434,25 +445,148 @@ export class AudioEngine {
         this._playNoise(1.05, 420, 'lowpass', 0.07);
     }
 
-    /** Gently plays living world ambience (waves, fires, occasional creature voices). */
+    playBirds() {
+        if (!this._canPlay('birds', 2400)) return;
+        const base = 1650 + Math.random() * 450;
+        this._playTone(base, base + 420, 0.08, 'sine', 0.045);
+        setTimeout(() => {
+            if (!this.muted && this.ctx?.state === 'running') {
+                this._playTone(base + 240, base + 680, 0.09, 'sine', 0.04);
+            }
+        }, 110);
+    }
+
+    playWind() {
+        if (!this._canPlay('wind', 3800)) return;
+        this._playNoise(1.1, 680 + Math.random() * 220, 'bandpass', 0.055);
+    }
+
+    playChicken() {
+        if (!this._canPlay('chicken', 850)) return;
+        this._playTone(720, 980, 0.055, 'triangle', 0.06);
+        setTimeout(() => {
+            if (!this.muted && this.ctx?.state === 'running') {
+                this._playTone(680, 560, 0.06, 'triangle', 0.055);
+            }
+        }, 85);
+    }
+
+    playBear() {
+        if (!this._canPlay('bear', 1100)) return;
+        this._playTone(105, 62, 0.34, 'sawtooth', 0.085);
+        this._playNoise(0.28, 320, 'lowpass', 0.08);
+    }
+
+    playDeer() {
+        if (!this._canPlay('deer', 1100)) return;
+        this._playTone(540, 420, 0.18, 'sine', 0.065);
+    }
+
+    playBoar() {
+        if (!this._canPlay('boar', 950)) return;
+        this._playTone(150, 95, 0.14, 'sawtooth', 0.075);
+        this._playNoise(0.11, 480, 'lowpass', 0.07);
+    }
+
+    playFox() {
+        if (!this._canPlay('fox', 1000)) return;
+        this._playTone(880, 1280, 0.09, 'triangle', 0.065);
+    }
+
+    playPenguin() {
+        if (!this._canPlay('penguin', 950)) return;
+        this._playTone(480, 620, 0.11, 'square', 0.045);
+    }
+
+    playSlime() {
+        if (!this._canPlay('slime', 700)) return;
+        this._playTone(220, 520, 0.11, 'sine', 0.08);
+    }
+
+    playDragon() {
+        if (!this._canPlay('dragon', 1400)) return;
+        this._playTone(110, 48, 0.55, 'sawtooth', 0.12);
+        this._playNoise(0.52, 560, 'lowpass', 0.15);
+    }
+
+    playPhoenix() {
+        if (!this._canPlay('phoenix', 1400)) return;
+        this._playTone(880, 1760, 0.28, 'sine', 0.075);
+        this._playTone(1318, 1975, 0.34, 'triangle', 0.055);
+    }
+
+    playKraken() {
+        if (!this._canPlay('kraken', 1800)) return;
+        this._playTone(72, 34, 0.72, 'sawtooth', 0.11);
+        this._playNoise(0.65, 280, 'lowpass', 0.12);
+    }
+
+    playMagicChime() {
+        if (!this._canPlay('chime', 1000)) return;
+        this._playTone(987.77, 1318.5, 0.18, 'sine', 0.06);
+        setTimeout(() => {
+            if (!this.muted && this.ctx?.state === 'running') {
+                this._playTone(1318.5, 1975.5, 0.24, 'sine', 0.05);
+            }
+        }, 90);
+    }
+
+    playChop() {
+        if (!this._canPlay('chop', 420)) return;
+        this._playTone(185, 95, 0.06, 'triangle', 0.065);
+        this._playNoise(0.05, 900, 'bandpass', 0.05);
+    }
+
+    playMine() {
+        if (!this._canPlay('mine', 480)) return;
+        this._playTone(1420 + Math.random() * 240, 980, 0.07, 'sine', 0.045);
+    }
+
+    /** Gently plays living world ambience (waves, birds, wind, fires, wildlife & mythical voices). */
     updateAmbience(dt, world, ai) {
         if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
         this._ambientTimer += dt;
-        if (this._ambientTimer < 2.4) return;
+        if (this._ambientTimer < 2.1) return;
         this._ambientTimer = 0;
 
         const r = Math.random();
-        if (world.burningTiles.size > 0 && r < 0.45) {
+        if (world.burningTiles.size > 0 && r < 0.28) {
             this.playFire();
             return;
         }
-        if (ai.entities.length > 0 && r < 0.78) {
+        if (ai.entities.length > 0 && r < 0.68) {
             const pick = ai.entities[Math.floor(Math.random() * ai.entities.length)];
-            if (pick.race === 'sheep') this.playSheep();
-            else if (pick.race === 'wolf') this.playWolf();
-            else if (pick.race === 'demon') this.playDemon();
-            return;
+            switch (pick.race) {
+                case 'sheep': this.playSheep(); return;
+                case 'wolf':
+                case 'direwolf': this.playWolf(); return;
+                case 'demon': this.playDemon(); return;
+                case 'chicken': this.playChicken(); return;
+                case 'bear':
+                case 'yeti': this.playBear(); return;
+                case 'deer': this.playDeer(); return;
+                case 'boar': this.playBoar(); return;
+                case 'fox': this.playFox(); return;
+                case 'penguin': this.playPenguin(); return;
+                case 'slime': this.playSlime(); return;
+                case 'dragon':
+                case 'hydra':
+                case 'frostwyrm': this.playDragon(); return;
+                case 'phoenix': this.playPhoenix(); return;
+                case 'kraken': this.playKraken(); return;
+                case 'unicorn':
+                case 'wisp': this.playMagicChime(); return;
+                default:
+                    if (pick.state === 'gather') {
+                        const t = world.getTile(Math.floor(pick.x), Math.floor(pick.y));
+                        if (t?.type === 'forest') this.playChop();
+                        else if (t?.type === 'mountain') this.playMine();
+                        return;
+                    }
+            }
         }
-        this.playAmbientWaves();
+        if (r < 0.82) this.playBirds();
+        else if (r < 0.92) this.playWind();
+        else this.playAmbientWaves();
     }
 }
