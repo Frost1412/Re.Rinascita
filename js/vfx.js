@@ -5,7 +5,7 @@
  */
 
 export class ParticleSystem {
-    constructor(maxParticles = 600) {
+    constructor(maxParticles = 1200) {
         this.maxParticles = maxParticles;
         this.activeCount = 0;
 
@@ -33,6 +33,8 @@ export class ParticleSystem {
         this.meteors = []; // Falling meteor projectiles with onImpact callback
         this.ufos = []; // Roaming flying UFO saucers with tractor beams
         this.projectiles = []; // Turret/Watchtower stones, cannonballs & plasma bolts
+        this.pillars = [];     // Divine vertical light beams (ascension, coronation, phoenix, nova)
+        this.texts = [];       // Floating outlined damage/gold/era popups
 
         // Screenshake state
         this.shakeIntensity = 0;
@@ -70,6 +72,24 @@ export class ParticleSystem {
     }
 
     /** Spawns a visual projectile fired from a Watchtower or Turret toward a target. */
+    /** Spawns an expanding shockwave ring. */
+    spawnRing(wx, wy, maxRadius = 36, color = '#ffd166', life = 0.55) {
+        if (this.shockwaves.length >= 24) this.shockwaves.shift();
+        this.shockwaves.push({ x: wx, y: wy, radius: 2, maxRadius, color, life, maxLife: life });
+    }
+
+    /** Spawns a vertical divine light pillar (coronation, era ascension, coup, phoenix rebirth). */
+    spawnPillar(wx, wy, color = '#ffe8a3', width = 18, life = 1.1) {
+        if (this.pillars.length >= 12) this.pillars.shift();
+        this.pillars.push({ x: wx, y: wy, color, width, life, maxLife: life });
+    }
+
+    /** Spawns a crisp floating pixel-outlined popup label (-24, +2g, T2!, LV UP!). */
+    spawnText(wx, wy, text, color = '#fff3b0', life = 1.0) {
+        if (this.texts.length >= 48) this.texts.shift();
+        this.texts.push({ x: wx, y: wy, vy: -22, text: String(text), color, life, maxLife: life });
+    }
+
     spawnProjectile(x1, y1, x2, y2, kind = 'stone') {
         const life = kind === 'plasma' ? 0.16 : 0.34;
         this.projectiles.push({ x1, y1, x2, y2, kind, life, maxLife: life });
@@ -301,6 +321,27 @@ export class ParticleSystem {
             s.radius = s.maxRadius * (1 - s.life / s.maxLife);
         }
 
+        // Update divine light pillars
+        for (let i = this.pillars.length - 1; i >= 0; i--) {
+            this.pillars[i].life -= dt;
+            if (this.pillars[i].life <= 0) {
+                this.pillars[i] = this.pillars[this.pillars.length - 1];
+                this.pillars.pop();
+            }
+        }
+
+        // Update floating text popups
+        for (let i = this.texts.length - 1; i >= 0; i--) {
+            const t = this.texts[i];
+            t.life -= dt;
+            t.y += t.vy * dt;
+            t.vy *= Math.pow(0.25, dt);
+            if (t.life <= 0) {
+                this.texts[i] = this.texts[this.texts.length - 1];
+                this.texts.pop();
+            }
+        }
+
         // Update falling meteors
         for (let i = this.meteors.length - 1; i >= 0; i--) {
             const m = this.meteors[i];
@@ -487,6 +528,48 @@ export class ParticleSystem {
                     ctx.fillRect(px - 1, py - 1, 2, 2);
                 }
             }
+        }
+
+        // Meteor target warning shadow growing on the ground prior to impact
+        for (let i = 0; i < this.meteors.length; i++) {
+            const m = this.meteors[i];
+            const rem = Math.hypot(m.tx - m.x, m.ty - m.y);
+            const r = Math.max(6, Math.min(26, 26 - rem * 0.08));
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+            ctx.beginPath();
+            ctx.ellipse(m.tx, m.ty, r, r * 0.55, 0, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Divine vertical light pillars (era ascension, coronation, coup, phoenix rebirth, solar nova)
+        for (let i = 0; i < this.pillars.length; i++) {
+            const pl = this.pillars[i];
+            const a = Math.max(0, pl.life / pl.maxLife);
+            const hw = pl.width * (0.4 + 0.6 * a) * 0.5;
+            ctx.globalAlpha = a * 0.42;
+            ctx.fillStyle = pl.color;
+            ctx.fillRect(pl.x - hw, pl.y - 260, hw * 2, 264);
+            ctx.globalAlpha = a * 0.78;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(pl.x - hw * 0.35, pl.y - 260, hw * 0.7, 262);
+        }
+        ctx.globalAlpha = 1;
+
+        // Crisp floating outlined popups (-24, +2g, T2!, LV UP!)
+        if (this.texts.length > 0) {
+            ctx.font = '700 10px "Be Vietnam Pro", ui-sans-serif, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.lineJoin = 'round';
+            ctx.lineWidth = 2.6;
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+            for (let i = 0; i < this.texts.length; i++) {
+                const t = this.texts[i];
+                ctx.globalAlpha = Math.max(0, Math.min(1, (t.life / t.maxLife) * 1.4));
+                ctx.strokeText(t.text, t.x, t.y);
+                ctx.fillStyle = t.color;
+                ctx.fillText(t.text, t.x, t.y);
+            }
+            ctx.globalAlpha = 1;
         }
     }
 }

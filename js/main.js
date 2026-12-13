@@ -5,12 +5,12 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=8.4';
-import { Engine } from './engine.js?v=8.4';
-import { SaveManager } from './saveManager.js?v=8.4';
-import { I18n } from './i18n.js?v=8.4';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=9.0';
+import { Engine } from './engine.js?v=9.0';
+import { SaveManager } from './saveManager.js?v=9.0';
+import { I18n } from './i18n.js?v=9.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
-import { getIcon } from './icons.js?v=8.4';
+import { getIcon } from './icons.js?v=9.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 
 const TAB_CATEGORIES = Object.freeze({
@@ -965,7 +965,7 @@ function init() {
     btnSave.addEventListener('click', () => {
         try {
             SaveManager.saveToLocalStorage(engine);
-            engine.audio.playClick();
+            engine.audio.playSaveChime?.();
             showToast(t('toast.saved'));
         } catch (err) {
             showToast(`${t('toast.saveFailed')}: ${err.message}`);
@@ -981,7 +981,7 @@ function init() {
             SaveManager.loadFromLocalStorage(engine);
             lastConfirmedPreset = engine.world.preset;
             presetSelect.value = engine.world.preset;
-            engine.audio.playClick();
+            engine.audio.playLoadWhoosh?.();
             showToast(t('toast.loaded'));
         } catch {
             showToast(t('toast.noSave'));
@@ -1045,14 +1045,14 @@ function init() {
 
     loadingPresetCards.forEach((card) => {
         card.addEventListener('click', () => {
-            engine.audio.playClick();
+            engine.audio.playPresetSelect?.();
             previewPreset = card.dataset.preset;
             renderWorldPreview();
         });
     });
 
     btnRerollSeed.addEventListener('click', () => {
-        engine.audio.playClick();
+        engine.audio.playRerollDice?.();
         previewSeed = Math.floor(Math.random() * 999999) + 1;
         renderWorldPreview();
     });

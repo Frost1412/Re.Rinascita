@@ -542,6 +542,214 @@ export class AudioEngine {
         this._playTone(1420 + Math.random() * 240, 980, 0.07, 'sine', 0.045);
     }
 
+    // === v9.0 Symphony of Creation: UI, Politics, Combat, Bosses & Cataclysms ===
+
+    playTabChime(domain = 'realms') {
+        if (!this._canPlay('tab', 80)) return;
+        const base =
+            domain === 'genesis' ? 523.25 :
+            domain === 'flora' ? 587.33 :
+            domain === 'fauna' ? 493.88 :
+            domain === 'myths' ? 392.0 :
+            domain === 'cataclysm' ? 220.0 : 659.25;
+        this._playTone(base, base * 1.25, 0.11, domain === 'cataclysm' ? 'sawtooth' : 'triangle', 0.05);
+    }
+
+    playRerollDice() {
+        if (!this._canPlay('dice', 180)) return;
+        for (let i = 0; i < 4; i++) {
+            setTimeout(() => {
+                if (!this.muted && this.ctx?.state === 'running') {
+                    this._playNoise(0.025, 1600 + Math.random() * 900, 'bandpass', 0.06);
+                }
+            }, i * 42);
+        }
+    }
+
+    playPresetSelect() {
+        if (!this._canPlay('preset', 120)) return;
+        this._playTone(196, 294, 0.16, 'triangle', 0.06);
+    }
+
+    playSaveChime() {
+        if (!this._canPlay('save', 200)) return;
+        this._playTone(523.25, 783.99, 0.18, 'sine', 0.06);
+        setTimeout(() => this._playTone(783.99, 1046.5, 0.2, 'sine', 0.05), 85);
+    }
+
+    playLoadWhoosh() {
+        if (!this._canPlay('load', 200)) return;
+        this._playNoise(0.24, 660, 'bandpass', 0.06);
+        this._playTone(220, 523.25, 0.22, 'triangle', 0.05);
+    }
+
+    playCoronation() {
+        if (!this._canPlay('coronation', 900)) return;
+        const notes = [392.0, 493.88, 587.33, 783.99];
+        notes.forEach((n, i) => {
+            setTimeout(() => {
+                if (!this.muted && this.ctx?.state === 'running') {
+                    this._playTone(n, n * 1.01, 0.42, 'triangle', 0.075);
+                }
+            }, i * 95);
+        });
+    }
+
+    playRoyalFuneral() {
+        if (!this._canPlay('funeral', 1200)) return;
+        [0, 320, 640].forEach((delay, idx) => {
+            setTimeout(() => {
+                if (!this.muted && this.ctx?.state === 'running') {
+                    this._playTone(196 - idx * 14, 130 - idx * 10, 0.55, 'sine', 0.075);
+                }
+            }, delay);
+        });
+    }
+
+    playWarHorn() {
+        if (!this._canPlay('warhorn', 1400)) return;
+        this._playTone(146.83, 138.59, 0.72, 'sawtooth', 0.07);
+        this._playTone(220.0, 207.65, 0.65, 'triangle', 0.06);
+        this._playNoise(0.45, 320, 'lowpass', 0.05);
+    }
+
+    playPeaceTreaty() {
+        if (!this._canPlay('peace', 1000)) return;
+        [523.25, 659.25, 783.99, 1046.5].forEach((n, i) => {
+            setTimeout(() => {
+                if (!this.muted && this.ctx?.state === 'running') {
+                    this._playTone(n, n, 0.35, 'sine', 0.055);
+                }
+            }, i * 75);
+        });
+    }
+
+    playCoupAlarm() {
+        if (!this._canPlay('coup', 1200)) return;
+        for (let i = 0; i < 3; i++) {
+            setTimeout(() => {
+                if (!this.muted && this.ctx?.state === 'running') {
+                    this._playTone(293.66, 207.65, 0.16, 'sawtooth', 0.065);
+                }
+            }, i * 110);
+        }
+    }
+
+    playEraAscension() {
+        if (!this._canPlay('era', 1200)) return;
+        [261.63, 329.63, 392.0, 523.25, 659.25, 783.99].forEach((n, i) => {
+            setTimeout(() => {
+                if (!this.muted && this.ctx?.state === 'running') {
+                    this._playTone(n, n * 1.005, 0.55, 'triangle', 0.07);
+                }
+            }, i * 70);
+        });
+    }
+
+    playScoutReport() {
+        if (!this._canPlay('scout', 600)) return;
+        this._playNoise(0.08, 1800, 'bandpass', 0.045);
+        this._playTone(659.25, 987.77, 0.18, 'triangle', 0.06);
+        setTimeout(() => this._playTone(987.77, 1318.5, 0.22, 'sine', 0.05), 80);
+    }
+
+    playTradeBell() {
+        if (!this._canPlay('trade', 900)) return;
+        this._playTone(1318.5, 1318.5, 0.26, 'sine', 0.05);
+        setTimeout(() => this._playTone(1567.98, 1567.98, 0.28, 'sine', 0.045), 95);
+    }
+
+    playAnvilStrike() {
+        if (!this._canPlay('anvil', 380)) return;
+        this._playTone(1180 + Math.random() * 180, 740, 0.16, 'triangle', 0.06);
+        this._playNoise(0.04, 2800, 'highpass', 0.05);
+    }
+
+    playSwordClash() {
+        if (!this._canPlay('sword', 120)) return;
+        this._playTone(980 + Math.random() * 260, 420, 0.08, 'sawtooth', 0.04);
+        this._playNoise(0.05, 3200, 'highpass', 0.045);
+    }
+
+    playCannonFire() {
+        if (!this._canPlay('cannon', 280)) return;
+        this._playTone(115, 34, 0.34, 'triangle', 0.11);
+        this._playNoise(0.32, 420, 'lowpass', 0.12);
+    }
+
+    playPlasmaZap() {
+        if (!this._canPlay('plasma', 180)) return;
+        this._playTone(1480, 260, 0.14, 'sawtooth', 0.055);
+    }
+
+    playPoisonHiss() {
+        if (!this._canPlay('poison', 420)) return;
+        this._playNoise(0.28, 2800, 'bandpass', 0.065);
+        this._playTone(190, 140, 0.22, 'sawtooth', 0.035);
+    }
+
+    playFrostShatter() {
+        if (!this._canPlay('frost', 360)) return;
+        this._playTone(1760 + Math.random() * 320, 920, 0.18, 'sine', 0.05);
+        this._playNoise(0.14, 4200, 'highpass', 0.05);
+    }
+
+    playPhoenixRebirth() {
+        if (!this._canPlay('phoenix_rebirth', 1400)) return;
+        this._playNoise(0.55, 650, 'bandpass', 0.1);
+        this._playTone(523.25, 1567.98, 0.6, 'triangle', 0.08);
+    }
+
+    playGolemStomp() {
+        if (!this._canPlay('golem', 500)) return;
+        this._playTone(76, 30, 0.24, 'triangle', 0.1);
+    }
+
+    playUfoHum() {
+        if (!this._canPlay('ufo', 1100)) return;
+        this._playTone(260, 380, 0.45, 'sine', 0.06);
+        setTimeout(() => this._playTone(380, 240, 0.42, 'sine', 0.05), 220);
+    }
+
+    playCrabzillaRoar() {
+        if (!this._canPlay('crabzilla', 1400)) return;
+        this._playTone(104, 42, 0.62, 'sawtooth', 0.1);
+        this._playNoise(0.55, 360, 'lowpass', 0.11);
+    }
+
+    playMeteorFall() {
+        if (!this._canPlay('meteor_fall', 500)) return;
+        this._playTone(1120, 190, 0.65, 'sawtooth', 0.055);
+        this._playNoise(0.55, 850, 'bandpass', 0.06);
+    }
+
+    playAcidSizzle() {
+        if (!this._canPlay('acid', 220)) return;
+        this._playNoise(0.22, 3100, 'highpass', 0.06);
+    }
+
+    playSolarNova() {
+        if (!this._canPlay('nova', 1000)) return;
+        this._playTone(120, 860, 0.35, 'sine', 0.075);
+        setTimeout(() => {
+            if (!this.muted && this.ctx?.state === 'running') {
+                this._playTone(120, 24, 0.9, 'triangle', 0.14);
+                this._playNoise(0.85, 380, 'lowpass', 0.16);
+            }
+        }, 320);
+    }
+
+    playSeasonShift() {
+        if (!this._canPlay('season', 1500)) return;
+        [440, 554.37, 659.25].forEach((n, i) => {
+            setTimeout(() => {
+                if (!this.muted && this.ctx?.state === 'running') {
+                    this._playTone(n, n, 0.5, 'sine', 0.045);
+                }
+            }, i * 110);
+        });
+    }
+
     /** Gently plays living world ambience (waves, birds, wind, fires, wildlife & mythical voices). */
     updateAmbience(dt, world, ai) {
         if (this.muted || !this.ctx || this.ctx.state !== 'running') return;

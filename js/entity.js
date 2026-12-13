@@ -688,6 +688,8 @@ export class Entity {
                 village.addTech(2.0 + added * 0.8, w);
                 this.gainXp(8 + added * 4);
                 ai.vfx?.spawnBurst(hx * w.tileSize, hy * w.tileSize - 8, 5, { color: '#ffd166', minSpeed: 10, maxSpeed: 26, size: 1.5, life: 0.6, gravity: -18 });
+                ai.vfx?.spawnText?.(hx * w.tileSize, hy * w.tileSize - 14, '📜', '#fff3b0', 1.2);
+                ai.audio?.playScoutReport?.();
             }
             this.scoutMemory = [];
             this.scoutGoal = null;
@@ -978,9 +980,11 @@ export class Entity {
                     }
                     if (this.race === RaceId.SCORPION || this.race === RaceId.HYDRA) {
                         target.poisonTimer = 4.0;
+                        ai.audio?.playPoisonHiss?.();
                     }
                     if (this.race === RaceId.FROSTWYRM) {
                         target.frozenTimer = 1.6;
+                        ai.audio?.playFrostShatter?.();
                         const ft = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
                         if (ft && ft.type !== TileType.LAVA) {
                             ft.type = TileType.SNOW;

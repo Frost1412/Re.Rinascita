@@ -330,6 +330,9 @@ export class AISystem {
                     e.hasReborn = true;
                     e.hp = Math.round(e.maxHp * 0.85);
                     this.vfx?.spawnBurst(e.x * this.world.tileSize, e.y * this.world.tileSize, 12, { color: '#ff9f1c', minSpeed: 15, maxSpeed: 45, size: 2.5, life: 0.7, gravity: -20 });
+                    this.vfx?.spawnPillar?.(e.x * this.world.tileSize, e.y * this.world.tileSize, '#ff9f1c', 16, 0.9);
+                    this.vfx?.spawnRing?.(e.x * this.world.tileSize, e.y * this.world.tileSize, 28, '#ffd166', 0.55);
+                    this.audio?.playPhoenixRebirth?.();
                     this.world.logEvent('festival', 'event.phoenixRebirth', e.name);
                     continue;
                 }
@@ -369,6 +372,7 @@ export class AISystem {
                     const v = this.villageMap.get(e.villageId);
                     if (v) {
                         this.world.logEvent('skull', 'event.rulerDied', `${v.name}: ${e.name}`);
+                        this.audio?.playRoyalFuneral?.();
                         v.leaderId = null;
                     }
                 }
@@ -474,6 +478,8 @@ export class AISystem {
                     if (usurper) {
                         this.world.logEvent('war', 'event.coup', `${v.name}: ${usurper.name} → ${curLeader.name}`);
                         this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 0.7);
+                        this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, '#ff595e', 18, 0.95);
+                        this.audio?.playCoupAlarm?.();
                         curLeader.role = 'soldier';
                         curLeader.caste = 'worker';
                         curLeader.takeDamage(curLeader.maxHp * 0.6);
@@ -544,6 +550,8 @@ export class AISystem {
                     v.resources.food += 4;
                     partner.resources.gold += 2;
                     partner.resources.food += 4;
+                    this.vfx?.spawnText?.((v.centerX + 0.5) * this.world.tileSize, v.centerY * this.world.tileSize - 6, '+2g', '#ffd166', 1.1);
+                    this.audio?.playTradeBell?.();
                     this.world.logEvent('village', 'event.trade', `${v.name} ↔ ${partner.name}`);
                 }
             }
@@ -569,6 +577,8 @@ export class AISystem {
                         other.setRelation(v.id, rel);
                     }
                     this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 0.9);
+                    this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 20, 1.0);
+                    this.audio?.playWarHorn?.();
                     this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name}`);
                 }
             }
@@ -828,10 +838,12 @@ export class AISystem {
                 if (a.isAtWarWith(b.id)) {
                     if (Math.random() < 0.12 + lorePeaceBonus) {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
+                        this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
                     }
                 } else if (Math.random() < agg * 0.22 * aggMult * loreWarMod) {
                     this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
+                    this.audio?.playWarHorn?.();
                     this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
                 }
             }

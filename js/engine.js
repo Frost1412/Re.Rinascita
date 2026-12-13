@@ -3,15 +3,15 @@
  * fixed 20 Hz simulation tick accumulator, time scaling, tool state, and UI hooks.
  */
 
-import { CONFIG, TileType } from './config.js?v=8.3';
-import { World } from './world.js?v=8.3';
+import { CONFIG, TileType } from './config.js?v=9.0';
+import { World } from './world.js?v=9.0';
 import { Camera } from './camera.js';
 import { Input } from './input.js';
-import { Renderer } from './renderer.js?v=8.3';
-import { AISystem } from './simulationAI.js?v=8.3';
-import { ParticleSystem } from './vfx.js?v=8.3';
-import { GodPowers } from './godPowers.js?v=8.3';
-import { AudioEngine } from './audio.js';
+import { Renderer } from './renderer.js?v=9.0';
+import { AISystem } from './simulationAI.js?v=9.0';
+import { ParticleSystem } from './vfx.js?v=9.0';
+import { GodPowers } from './godPowers.js?v=9.0';
+import { AudioEngine } from './audio.js?v=9.0';
 
 export class Engine {
     /**

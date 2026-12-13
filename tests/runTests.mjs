@@ -358,5 +358,33 @@ test('Scout records ore intel & delivers report upon returning to Town Hall', ()
     assert.strictEqual(scout.scoutMemory.length, 0, 'Scout memory should clear after reporting');
 });
 
+test('v9.0 VFX pools (ShockwaveRing, LightPillar, FloatingText) & SFX methods work cleanly', () => {
+    const vfx = new ParticleSystem(1200);
+    assert.strictEqual(vfx.maxParticles, 1200);
+    vfx.spawnRing(100, 100, 40, '#ffd166', 0.4);
+    vfx.spawnPillar(100, 100, '#ffe8a3', 18, 0.5);
+    vfx.spawnText(100, 90, 'T2!', '#fff3b0', 0.5);
+    assert.strictEqual(vfx.shockwaves.length, 1);
+    assert.strictEqual(vfx.pillars.length, 1);
+    assert.strictEqual(vfx.texts.length, 1);
+    for (let i = 0; i < 20; i++) vfx.update(0.05);
+    assert.strictEqual(vfx.shockwaves.length, 0);
+    assert.strictEqual(vfx.pillars.length, 0);
+    assert.strictEqual(vfx.texts.length, 0);
+
+    const audio = new AudioEngine();
+    for (const fn of [
+        'playTabChime', 'playRerollDice', 'playPresetSelect', 'playSaveChime', 'playLoadWhoosh',
+        'playCoronation', 'playRoyalFuneral', 'playWarHorn', 'playPeaceTreaty', 'playCoupAlarm',
+        'playEraAscension', 'playScoutReport', 'playTradeBell', 'playAnvilStrike', 'playSwordClash',
+        'playCannonFire', 'playPlasmaZap', 'playPoisonHiss', 'playFrostShatter', 'playPhoenixRebirth',
+        'playGolemStomp', 'playUfoHum', 'playCrabzillaRoar', 'playMeteorFall', 'playAcidSizzle',
+        'playSolarNova', 'playSeasonShift',
+    ]) {
+        assert.strictEqual(typeof audio[fn], 'function', `Missing AudioEngine.${fn}`);
+        audio[fn](); // Must be safe no-op in headless Node (no AudioContext)
+    }
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
