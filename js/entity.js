@@ -115,7 +115,19 @@ export class Entity {
         this.poisonTimer = 0;
         this.frozenTimer = 0;
         this.isBannerBearer = false;
+        this.corralId = null; // Anchors herded animals inside a village Corral
         this.dead = false;
+        // 4-Tier AI Brain Memory & Readable Intent
+        this.memory = {
+            fatigue: 0,
+            morale: 70,
+            intent: 'idle',
+            intentReason: '',
+            stuckTimer: 0,
+            lastX: x,
+            lastY: y,
+            commitTimer: 0,
+        };
     }
 
     get raceDef() {
@@ -276,6 +288,32 @@ export class Entity {
         this.bobPhase += dt * (this.path.length > 0 ? 10 : 3);
         this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
         this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+        if (this.memory) {
+            this.memory.commitTimer = Math.max(0, this.memory.commitTimer - dt);
+            if (this.state === EntityState.REST) {
+                this.memory.fatigue = Math.max(0, this.memory.fatigue - dt * 12);
+            } else if (this.state === EntityState.GATHER || this.state === EntityState.BUILD) {
+                this.memory.fatigue = Math.min(100, this.memory.fatigue + dt * 2.2);
+            } else {
+                this.memory.fatigue = Math.max(0, this.memory.fatigue - dt * 1.5);
+            }
+            // Anti-stuck detector: if trying to follow a path but barely moved, clear path & re-route
+            if (this.path.length > 0) {
+                const moved = Math.hypot(this.x - this.memory.lastX, this.y - this.memory.lastY);
+                if (moved < 0.08) {
+                    this.memory.stuckTimer += dt;
+                    if (this.memory.stuckTimer >= 1.8) {
+                        this.path = [];
+                        this.memory.stuckTimer = 0;
+                        this.stateTimer = 0;
+                    }
+                } else {
+                    this.memory.stuckTimer = 0;
+                }
+            }
+            this.memory.lastX = this.x;
+            this.memory.lastY = this.y;
+        }
         this.pathCooldown = Math.max(0, this.pathCooldown - dt);
         this.stateTimer -= dt;
 
@@ -471,10 +509,44 @@ export class Entity {
             }
         }
 
+        // Orc/Human Animal Herding: when a Corral exists and food is below comfortable buffer
+        const corral = village.buildings.find((b) => b.type === BuildingType.CORRAL && b.constructed);
+        if (corral && this.role === 'worker' && village.resources.food < 45 && Math.random() < (this.race === RaceId.ORC ? 0.45 : 0.22)) {
+            const wild = ai.entities.find((o) =>
+                o.isAlive() && !o.corralId && (o.race === RaceId.SHEEP || o.race === RaceId.BOAR || o.race === RaceId.CHICKEN) && dist(o.x, o.y, village.centerX, village.centerY) < 16
+            );
+            if (wild) {
+                wild.corralId = corral.id;
+                wild.x = corral.x + 0.3 + Math.random() * 0.4;
+                wild.y = corral.y + 0.3 + Math.random() * 0.4;
+                wild.path = [];
+                this.memory.intent = 'herd';
+                this.memory.intentReason = 'Herding livestock';
+                this.path = [{ x: corral.x + 0.5, y: corral.y + 0.5 }];
+                this.stateTimer = 2.6;
+                ai.vfx?.spawnBurst(wild.x * ai.world.tileSize, wild.y * ai.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.65, gravity: -14 });
+                return;
+            }
+        }
+
+        // Elf Grove Singing near Nursery or Temple!
+        const nursery = village.buildings.find((b) => (b.type === BuildingType.NURSERY || b.type === BuildingType.TEMPLE) && b.constructed);
+        if (this.race === RaceId.ELF && nursery && this.role === 'worker' && Math.random() < 0.32) {
+            const ang = (this.id * 1.91) % (Math.PI * 2);
+            this.path = [{ x: nursery.x + 0.5 + Math.cos(ang) * 0.9, y: nursery.y + 0.5 + Math.sin(ang) * 0.9 }];
+            this.memory.intent = 'sing';
+            this.memory.intentReason = 'Grove Singing';
+            this.stateTimer = 2.8;
+            ai.vfx?.spawnBurst((nursery.x + 0.5) * ai.world.tileSize, (nursery.y + 0.5) * ai.world.tileSize, 3, { color: '#72efdd', minSpeed: 6, maxSpeed: 18, size: 1.5, life: 0.6, gravity: -10 });
+            return;
+        }
+
         // 4. Workers construct pending blueprints (with radial spacing)
         const blueprint = village.getPendingBlueprint();
         if (blueprint && this.role === 'worker' && Math.random() < 0.58) {
             this.state = EntityState.BUILD;
+            this.memory.intent = 'build';
+            this.memory.intentReason = 'Building';
             this.target = { kind: 'building', buildingId: blueprint.id, x: blueprint.x + 0.5, y: blueprint.y + 0.5 };
             this.stateTimer = 5;
             return;
@@ -687,6 +759,24 @@ export class Entity {
     // Wild Animals & Monsters AI
     // =========================================================================
     _updateCreature(dt, ai) {
+        // Herded animals stay peacefully inside their Corral wooden fence!
+        if (this.corralId !== null) {
+            let pen = null;
+            for (const v of ai.villages) {
+                const found = v.buildings.find((b) => b.id === this.corralId);
+                if (found) { pen = found; break; }
+            }
+            if (!pen) {
+                this.corralId = null;
+            } else {
+                const cx = pen.x + 0.5;
+                const cy = pen.y + 0.5;
+                if (dist(this.x, this.y, cx, cy) > 0.55) {
+                    this._stepDirect(dt, ai, cx + (Math.random() - 0.5) * 0.4, cy + (Math.random() - 0.5) * 0.4);
+                }
+                return;
+            }
+        }
         if (this.race === RaceId.SHEEP || this.race === RaceId.CHICKEN || this.race === RaceId.CRAB) {
             // Peaceful animals flee nearby predators & herd together softly
             const predator = ai.findNearestPredator(this, 5.0);

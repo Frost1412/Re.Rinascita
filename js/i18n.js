@@ -226,6 +226,11 @@ export const DICTIONARY = Object.freeze({
         'building.library': 'Library',
         'building.monument': 'Monument',
         'building.portal': 'Arcane Portal',
+        'building.corral': 'Animal Corral',
+        'building.windmill': 'Windmill',
+        'building.nursery': 'Grove Nursery',
+        'building.turret': 'Defense Turret',
+        'insp.intent': 'Intent',
         'insp.nextNeeds': 'Needs',
 
         // Entity States
@@ -607,6 +612,11 @@ export const DICTIONARY = Object.freeze({
         'building.library': 'Thư Viện',
         'building.monument': 'Đài Tưởng Niệm',
         'building.portal': 'Cổng Năng Lượng',
+        'building.corral': 'Chuồng Rào Thú',
+        'building.windmill': 'Cối Xay Gió',
+        'building.nursery': 'Vườn Ươm Cây',
+        'building.turret': 'Tháp Pháo',
+        'insp.intent': 'Ý định',
         'insp.nextNeeds': 'Cần xây',
 
         // Entity States
@@ -988,6 +998,11 @@ export const DICTIONARY = Object.freeze({
         'building.library': 'Biblioteca',
         'building.monument': 'Monumento',
         'building.portal': 'Portale Arcano',
+        'building.corral': 'Recinto Animali',
+        'building.windmill': 'Mulino a Vento',
+        'building.nursery': 'Vivaio Sacro',
+        'building.turret': 'Torretta Difesa',
+        'insp.intent': 'Intento',
         'insp.nextNeeds': 'Serve',
 
         // Entity States

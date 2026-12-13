@@ -640,15 +640,34 @@ export class AISystem {
                 }
             }
 
-            // Watchtower auto-defense
+            // Passive food/stone/tech from Windmill & Nursery buildings
+            const windmills = v.countBuildings(BuildingType.WINDMILL);
+            const nurseries = v.countBuildings(BuildingType.NURSERY);
+            if (windmills > 0 && Math.random() < dt * 0.35) {
+                v.resources.food += 3;
+            }
+            if (nurseries > 0 && Math.random() < dt * 0.25) {
+                v.addTech(0.8, this.world);
+            }
+
+            // Watchtower & Turret auto-defense with live projectiles!
             for (const b of v.buildings) {
-                if (b.type === BuildingType.WATCHTOWER && b.constructed) {
+                if ((b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET) && b.constructed) {
                     b.attackCooldown = Math.max(0, b.attackCooldown - dt);
                     if (b.attackCooldown <= 0) {
-                        const enemy = this._findEnemyNearPoint(b.x + 0.5, b.y + 0.5, v, BUILDING_DEFS.watchtower.attackRange);
+                        const def = BUILDING_DEFS[b.type];
+                        const enemy = this._findEnemyNearPoint(b.x + 0.5, b.y + 0.5, v, def.attackRange);
                         if (enemy) {
-                            enemy.takeDamage(BUILDING_DEFS.watchtower.attackDamage);
-                            b.attackCooldown = 1.25;
+                            const kind = v.techLevel >= 6 ? 'plasma' : (b.type === BuildingType.TURRET && v.techLevel >= 4 ? 'cannon' : 'stone');
+                            this.vfx?.spawnProjectile(
+                                (b.x + 0.5) * this.world.tileSize,
+                                b.y * this.world.tileSize,
+                                enemy.x * this.world.tileSize,
+                                enemy.y * this.world.tileSize,
+                                kind
+                            );
+                            enemy.takeDamage(def.attackDamage * (v.techLevel >= 6 ? 1.5 : 1));
+                            b.attackCooldown = b.type === BuildingType.TURRET ? 0.95 : 1.25;
                         }
                     }
                 }

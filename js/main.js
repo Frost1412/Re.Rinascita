@@ -445,6 +445,8 @@ function init() {
                         <div class="char-stat-box" title="Diplomacy"><span>🕊</span><strong>${entity.leaderStats.diplomacy}</strong></div>
                     </div>` : ''}
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status} (${t(`caste.${entity.caste || 'worker'}`)})</strong></div>
+                    ${entity.memory?.intentReason ? `<div class="insp-row"><span>${t('insp.intent')}</span><strong>${entity.memory.intentReason}</strong></div>` : ''}
+                    ${entity.memory ? `<div class="insp-row"><span>Fatigue / Morale</span><strong>${Math.round(entity.memory.fatigue ?? 0)}% / ${Math.round(entity.memory.morale ?? 70)}%</strong></div>` : ''}
                     <div class="insp-row"><span>${t('insp.gear')}</span><strong>${t(`gear.${entity.getGearTier?.(engine.ai) || 'wood'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
                     <div class="trait-editor-grid">${ALL_EDITABLE_TRAITS.map((id) => `<button type="button" class="trait-toggle${entity.traits.includes(id) ? ' is-on' : ''}" data-trait-id="${id}" title="${t(`trait.${id}`)}">${TRAIT_DEFS[id]?.icon ?? ''} ${t(`trait.${id}`)}</button>`).join('')}</div>

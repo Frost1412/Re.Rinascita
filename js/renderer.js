@@ -1023,22 +1023,48 @@ export class Renderer {
 
                 this._drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime);
 
-                // Universal Era Visual Evolution Overlay so EVERY building visibly upgrades from T1 -> T6!
-                if (b.constructed && b.type !== BuildingType.FARM && b.type !== BuildingType.WALL && b.type !== BuildingType.WONDER) {
+                // Universal Era Visual Evolution Overlay: REAL multi-story architecture upgrades (T3 -> T6)!
+                if (b.constructed && b.type === BuildingType.HOUSE) {
+                    if (v.techLevel >= 3) {
+                        // 2nd story stone/timber expansion with warm windows
+                        ctx.fillStyle = v.race === RaceId.ORC ? '#3b1418' : v.race === RaceId.ELF ? '#144532' : '#1e2430';
+                        ctx.fillRect(px + 2, py - 2, 12, 6);
+                        ctx.fillStyle = v.techLevel >= 5 ? '#495057' : v.race === RaceId.ELF ? '#f4f1de' : v.race === RaceId.DWARF ? '#8d99ae' : v.race === RaceId.ORC ? '#7f5539' : '#e6ccb2';
+                        ctx.fillRect(px + 3, py - 1, 10, 4);
+                        ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : winColor;
+                        ctx.fillRect(px + 4, py, 2, 2);
+                        ctx.fillRect(px + 10, py, 2, 2);
+                    }
+                    if (v.techLevel >= 5) {
+                        // 3rd story Modern Industrial / Skyline tower extension
+                        ctx.fillStyle = '#1f2328';
+                        ctx.fillRect(px + 3, py - 7, 10, 6);
+                        ctx.fillStyle = v.race === RaceId.ELF ? '#2ec4b6' : v.race === RaceId.ORC ? '#6a040f' : '#6c757d';
+                        ctx.fillRect(px + 4, py - 6, 8, 4);
+                        ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : '#ffe066';
+                        ctx.fillRect(px + 5, py - 5, 2, 2);
+                        ctx.fillRect(px + 9, py - 5, 2, 2);
+                    }
+                    if (v.techLevel >= 6) {
+                        // Futuristic Glowing Spire Skyscraper Cap!
+                        ctx.fillStyle = '#0f3040';
+                        ctx.fillRect(px + 5, py - 11, 6, 5);
+                        ctx.fillStyle = Math.sin(elapsedTime * 5 + b.x) > 0 ? '#caf0f8' : '#72efdd';
+                        ctx.fillRect(px + 6, py - 12, 4, 2);
+                        ctx.fillRect(px + 7, py - 14, 2, 2);
+                    }
+                } else if (b.constructed && b.type !== BuildingType.FARM && b.type !== BuildingType.WALL && b.type !== BuildingType.WONDER && b.type !== BuildingType.CORRAL && b.type !== BuildingType.WINDMILL && b.type !== BuildingType.NURSERY) {
                     if (v.techLevel >= 4) {
-                        // Renaissance gilded cornice trim
                         ctx.fillStyle = '#ffd166';
                         ctx.fillRect(px + 2, py + 4, 12, 1);
                     }
                     if (v.techLevel >= 5 && nightFactor > 0.15) {
-                        // Modern warm streetlamp glow outside
                         ctx.fillStyle = 'rgba(255, 224, 102, 0.35)';
                         ctx.fillRect(px, py + 8, 3, 5);
                         ctx.fillStyle = '#ffe066';
                         ctx.fillRect(px + 1, py + 9, 1, 2);
                     }
                     if (v.techLevel >= 6) {
-                        // Futuristic cyan energy node beacon on roof
                         ctx.fillStyle = Math.sin(elapsedTime * 5 + b.x) > 0 ? '#caf0f8' : '#72efdd';
                         ctx.fillRect(px + 7, py - 2, 2, 2);
                     }
@@ -1991,6 +2017,113 @@ export class Renderer {
                 ctx.fillRect(px + 6, py + 5, 4, 5);
                 break;
             }
+
+            case BuildingType.CORRAL: {
+                // Closed 4-edge wooden livestock fence with hay trough & water bowl!
+                ctx.fillStyle = '#6c5a3b';
+                ctx.fillRect(px, py + 1, 16, 14);
+                ctx.fillStyle = '#7cb518'; // grass pasture floor
+                ctx.fillRect(px + 1, py + 2, 14, 12);
+                // Top & bottom fence rails (with small open gate on bottom)
+                ctx.fillStyle = '#3b2416';
+                ctx.fillRect(px, py, 16, 2);
+                ctx.fillRect(px, py + 13, 5, 2);
+                ctx.fillRect(px + 11, py + 13, 5, 2);
+                ctx.fillStyle = '#8d5524';
+                ctx.fillRect(px, py + 1, 16, 1);
+                ctx.fillRect(px, py + 1, 2, 13);
+                ctx.fillRect(px + 14, py + 1, 2, 13);
+                // Corner posts
+                ctx.fillStyle = '#5c3d28';
+                ctx.fillRect(px, py - 1, 2, 3);
+                ctx.fillRect(px + 14, py - 1, 2, 3);
+                ctx.fillRect(px, py + 12, 2, 3);
+                ctx.fillRect(px + 14, py + 12, 2, 3);
+                // Hay pile & water trough
+                ctx.fillStyle = '#e9c46a';
+                ctx.fillRect(px + 2, py + 3, 4, 3);
+                ctx.fillStyle = '#48bfe3';
+                ctx.fillRect(px + 10, py + 3, 3, 2);
+                break;
+            }
+
+            case BuildingType.WINDMILL: {
+                // Tall trapezoidal Windmill tower with 4 smooth rotating sail blades at 60fps!
+                ctx.fillStyle = '#2d1a10';
+                ctx.fillRect(px + 3, py - 2, 10, 17);
+                ctx.fillStyle = '#e6ccb2';
+                ctx.fillRect(px + 4, py - 1, 8, 15);
+                ctx.fillStyle = '#b5372e';
+                ctx.fillRect(px + 3, py - 5, 10, 4);
+                ctx.fillStyle = '#4a3222';
+                ctx.fillRect(px + 6, py + 9, 4, 5);
+                // Rotating wooden sails
+                ctx.save();
+                ctx.translate(px + 8, py - 1);
+                ctx.rotate(elapsedTime * 1.6 + b.x);
+                ctx.fillStyle = '#6f4e37';
+                ctx.fillRect(-10, -1, 20, 2);
+                ctx.fillRect(-1, -10, 2, 20);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(-9, 1, 6, 3);
+                ctx.fillRect(3, -4, 6, 3);
+                ctx.fillRect(1, 3, 3, 6);
+                ctx.fillRect(-4, -9, 3, 6);
+                ctx.restore();
+                break;
+            }
+
+            case BuildingType.NURSERY: {
+                // Sacred Elf Moon-Sapling Stone Planter with 3 glowing young trees
+                ctx.fillStyle = '#144532';
+                ctx.fillRect(px + 1, py + 4, 14, 11);
+                ctx.fillStyle = '#f4f1de';
+                ctx.fillRect(px + 2, py + 5, 12, 9);
+                ctx.fillStyle = '#2d6a4f';
+                ctx.fillRect(px + 3, py + 6, 10, 7);
+                // 3 glowing moonlit saplings
+                const sp = Math.sin(elapsedTime * 4 + b.x) > 0 ? '#caf0f8' : '#72efdd';
+                ctx.fillStyle = '#52b788';
+                ctx.fillRect(px + 4, py + 5, 2, 4);
+                ctx.fillRect(px + 7, py + 3, 2, 6);
+                ctx.fillRect(px + 10, py + 6, 2, 3);
+                ctx.fillStyle = sp;
+                ctx.fillRect(px + 4, py + 4, 2, 1);
+                ctx.fillRect(px + 7, py + 2, 2, 2);
+                ctx.fillRect(px + 10, py + 5, 2, 1);
+                break;
+            }
+
+            case BuildingType.TURRET: {
+                // 3-Tier Defense Turret: Catapult (T2-T3) -> Cannon (T4-T5) -> Plasma Tesla (T6)!
+                ctx.fillStyle = '#1e2430';
+                ctx.fillRect(px + 2, py + 4, 12, 11);
+                ctx.fillStyle = v.techLevel >= 5 ? '#495057' : '#6c757d';
+                ctx.fillRect(px + 3, py + 5, 10, 9);
+                if (v.techLevel >= 6) {
+                    // Plasma Tesla Coil
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(px + 6, py - 4, 4, 9);
+                    ctx.fillStyle = Math.sin(elapsedTime * 8) > 0 ? '#ffffff' : '#72efdd';
+                    ctx.fillRect(px + 5, py - 7, 6, 4);
+                } else if (v.techLevel >= 4) {
+                    // Iron Cannon Bastion
+                    ctx.fillStyle = '#cd7f32';
+                    ctx.fillRect(px + 3, py + 3, 10, 3);
+                    ctx.fillStyle = '#212529';
+                    ctx.fillRect(px + 5, py - 1, 11, 4);
+                    ctx.fillStyle = '#ff9f1c';
+                    ctx.fillRect(px + 15, py, 2, 2);
+                } else {
+                    // Wooden Catapult
+                    ctx.fillStyle = '#6f4e37';
+                    ctx.fillRect(px + 2, py + 2, 12, 3);
+                    ctx.fillRect(px + 6, py - 2, 4, 5);
+                    ctx.fillStyle = '#ced4da';
+                    ctx.fillRect(px + 6, py - 4, 3, 3);
+                }
+                break;
+            }
         }
     }
 
@@ -2187,6 +2320,26 @@ export class Renderer {
                 ctx.fillRect(wx + 4, wy - 15 + bob, 1, 14);
                 ctx.fillStyle = bv?.color ?? '#ffd166';
                 ctx.fillRect(wx + 5, wy - 15 + bob + bw, 5, 3);
+            }
+
+            // Crisp readable Micro-Intent Icons when zoomed close (>= 1.3x)
+            if (this.camera.zoom >= 1.3 && e.raceDef?.isCivilized && e.memory?.intent && !isHovered && !isFocused) {
+                const it = e.memory.intent;
+                if (it === 'herd') {
+                    ctx.fillStyle = '#ff9f1c';
+                    ctx.fillRect(wx - 2, wy - 14 + bob, 4, 2);
+                } else if (it === 'sing') {
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(wx - 1, wy - 14 + bob, 3, 3);
+                } else if (e.state === EntityState.BUILD) {
+                    ctx.fillStyle = '#ffd166';
+                    ctx.fillRect(wx - 2, wy - 14 + bob, 4, 2);
+                    ctx.fillStyle = '#8d5524';
+                    ctx.fillRect(wx, wy - 12 + bob, 1, 2);
+                } else if (e.state === EntityState.GATHER) {
+                    ctx.fillStyle = '#e9ecef';
+                    ctx.fillRect(wx - 1, wy - 13 + bob, 3, 1);
+                }
             }
 
             // Floating compact name tag on hover or camera lock

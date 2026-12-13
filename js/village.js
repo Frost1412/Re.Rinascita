@@ -77,6 +77,13 @@ export class Village {
         this.leaderName = '';
         this.leaderRating = 5.5;
         this.tradeTimer = 0;
+        /** Village Blackboard shared by all citizens for coordinated AI decisions */
+        this.blackboard = {
+            shortage: 'none',
+            underAttack: false,
+            bannerBearerId: null,
+            corralIds: [],
+        };
 
         // Place initial Town Hall & claim starter radius
         const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);
@@ -279,6 +286,10 @@ export class Village {
         const libraries = this.countBuildings(BuildingType.LIBRARY);
         const monuments = this.countBuildings(BuildingType.MONUMENT);
         const portals = this.countBuildings(BuildingType.PORTAL);
+        const corrals = this.countBuildings(BuildingType.CORRAL);
+        const windmills = this.countBuildings(BuildingType.WINDMILL);
+        const nurseries = this.countBuildings(BuildingType.NURSERY);
+        const turrets = this.countBuildings(BuildingType.TURRET);
         const style = RACES[this.race]?.buildStyle || 'balanced';
 
         let desired = null;
@@ -286,6 +297,16 @@ export class Village {
         const eraMissing = this.getMissingBuildingsForNextTier();
         if (this.techLevel === 1 && campfires < 1 && this.resources.wood >= 6 && this.resources.stone >= 2) {
             desired = BuildingType.CAMPFIRE;
+        } else if (this.race === 'orc' && corrals < 1 && this.resources.wood >= 12 && this.resources.stone >= 2) {
+            desired = BuildingType.CORRAL;
+        } else if (this.race === 'human' && windmills < 1 && this.techLevel >= 2 && this.resources.wood >= 14 && this.resources.stone >= 6) {
+            desired = BuildingType.WINDMILL;
+        } else if (this.race === 'elf' && nurseries < 1 && this.resources.wood >= 8 && this.resources.stone >= 8) {
+            desired = BuildingType.NURSERY;
+        } else if (this.race === 'dwarf' && turrets < 1 && this.techLevel >= 2 && this.resources.wood >= 10 && this.resources.stone >= 16) {
+            desired = BuildingType.TURRET;
+        } else if (this.techLevel >= 3 && turrets < 2 && this.resources.wood >= 10 && this.resources.stone >= 16) {
+            desired = BuildingType.TURRET;
         } else if (this.techLevel >= 5 && portals < 1 && this.resources.wood >= 18 && this.resources.stone >= 22) {
             desired = BuildingType.PORTAL;
         } else if (this.techLevel >= 5 && wonders < 1 && this.resources.wood >= 28 && this.resources.stone >= 32) {
@@ -362,26 +383,42 @@ export class Village {
         const def = BUILDING_DEFS[desired];
         if (this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
 
-        // Find a valid empty tile inside claimed territory
+        // Concentric 5-Ring City Zoning: pick the best tile matching this building's real urban role!
         const candidates = Array.from(this.tiles);
-        for (let attempt = 0; attempt < 24; attempt++) {
+        let bestTile = null;
+        let bestScore = -Infinity;
+        const maxTry = Math.min(candidates.length, 40);
+        for (let attempt = 0; attempt < maxTry; attempt++) {
             const [tx, ty] = candidates[Math.floor(Math.random() * candidates.length)].split(',').map(Number);
             const tile = world.getTile(tx, ty);
             if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.isBurning) continue;
             if (this.getBuildingAt(tx, ty)) continue;
-            if (desired === BuildingType.FARM && (tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW)) continue;
+            if ((desired === BuildingType.FARM || desired === BuildingType.CORRAL) && (tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW)) continue;
             if (desired === BuildingType.MINE && tile.type === TileType.SAND) continue;
             if (desired === BuildingType.HARBOR && !this._isAdjacentToWater(world, tx, ty)) continue;
 
-            // Deduct cost and place blueprint
+            const r = Math.hypot(tx - this.centerX, ty - this.centerY);
+            let targetR = 4.0;
+            if (desired === BuildingType.WONDER || desired === BuildingType.MONUMENT) targetR = 2.0;
+            else if (desired === BuildingType.CAMPFIRE || desired === BuildingType.MARKET || desired === BuildingType.LIBRARY || desired === BuildingType.ACADEMY || desired === BuildingType.TEMPLE || desired === BuildingType.PORTAL) targetR = 3.0;
+            else if (desired === BuildingType.HOUSE || desired === BuildingType.BARRACKS) targetR = 4.2;
+            else if (desired === BuildingType.FARM || desired === BuildingType.CORRAL || desired === BuildingType.WINDMILL || desired === BuildingType.NURSERY || desired === BuildingType.WORKSHOP) targetR = 5.4;
+            else if (desired === BuildingType.WALL || desired === BuildingType.WATCHTOWER || desired === BuildingType.TURRET) targetR = 7.2;
+
+            const score = 10 - Math.abs(r - targetR) * 1.6 + Math.random() * 0.8;
+            if (score > bestScore) {
+                bestScore = score;
+                bestTile = { x: tx, y: ty };
+            }
+        }
+        if (bestTile) {
             this.resources.wood -= def.cost.wood;
             this.resources.stone -= def.cost.stone;
-            const bp = new Building(desired, tx, ty, this.id, false);
+            const bp = new Building(desired, bestTile.x, bestTile.y, this.id, false);
             this.buildings.push(bp);
             if (desired === BuildingType.HARBOR) {
                 this.hasBoats = true;
             }
-            return;
         }
     }
 

@@ -32,6 +32,7 @@ export class ParticleSystem {
         this.shockwaves = []; // Expanding rings
         this.meteors = []; // Falling meteor projectiles with onImpact callback
         this.ufos = []; // Roaming flying UFO saucers with tractor beams
+        this.projectiles = []; // Turret/Watchtower stones, cannonballs & plasma bolts
 
         // Screenshake state
         this.shakeIntensity = 0;
@@ -66,6 +67,12 @@ export class ParticleSystem {
         p.maxLife = life;
         p.gravity = gravity;
         p.shrink = shrink;
+    }
+
+    /** Spawns a visual projectile fired from a Watchtower or Turret toward a target. */
+    spawnProjectile(x1, y1, x2, y2, kind = 'stone') {
+        const life = kind === 'plasma' ? 0.16 : 0.34;
+        this.projectiles.push({ x1, y1, x2, y2, kind, life, maxLife: life });
     }
 
     /** Generic pooled radial particle burst (used for blood splatters, rising souls, footprints). */
@@ -352,6 +359,14 @@ export class ParticleSystem {
                 u.onBeam?.(u.x, u.y);
             }
         }
+
+        // Update turret / watchtower projectiles
+        for (let i = this.projectiles.length - 1; i >= 0; i--) {
+            this.projectiles[i].life -= dt;
+            if (this.projectiles[i].life <= 0) {
+                this.projectiles.splice(i, 1);
+            }
+        }
     }
 
     /** Renders all active VFX with minimal canvas state changes. */
@@ -445,6 +460,33 @@ export class ParticleSystem {
             ctx.fillRect(u.x - 10, u.y + 1, 3, 2);
             ctx.fillRect(u.x - 1, u.y + 1, 3, 2);
             ctx.fillRect(u.x + 8, u.y + 1, 3, 2);
+        }
+
+        // Turret & Watchtower projectiles (parabolic stones, cannonballs, plasma beams!)
+        for (let i = 0; i < this.projectiles.length; i++) {
+            const p = this.projectiles[i];
+            const prog = 1 - Math.max(0, p.life / p.maxLife);
+            if (p.kind === 'plasma') {
+                ctx.strokeStyle = '#72efdd';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.moveTo(p.x1, p.y1);
+                ctx.lineTo(p.x2, p.y2);
+                ctx.stroke();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            } else {
+                const px = p.x1 + (p.x2 - p.x1) * prog;
+                const arc = p.kind === 'stone' ? Math.sin(prog * Math.PI) * 18 : Math.sin(prog * Math.PI) * 6;
+                const py = p.y1 + (p.y2 - p.y1) * prog - arc;
+                ctx.fillStyle = p.kind === 'cannon' ? '#ff7b00' : '#ced4da';
+                ctx.fillRect(px - 2, py - 2, 4, 4);
+                if (p.kind === 'cannon') {
+                    ctx.fillStyle = '#fff3b0';
+                    ctx.fillRect(px - 1, py - 1, 2, 2);
+                }
+            }
         }
     }
 }
