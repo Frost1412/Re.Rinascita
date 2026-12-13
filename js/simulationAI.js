@@ -8,6 +8,7 @@ import { RACES, RaceId } from './race.js';
 import { BUILDING_DEFS, BuildingType } from './building.js';
 import { Village } from './village.js';
 import { Entity } from './entity.js';
+import { Vessel } from './vessel.js';
 import { dist, isTileWalkable } from './pathfinding.js';
 
 export class AISystem {
@@ -37,6 +38,8 @@ export class AISystem {
         this.maxEntities = 260;
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
+        /** @type {Vessel[]} Race-specific multi-passenger & fishing vessels */
+        this.vessels = [];
     }
 
     /** Rebuilds the spatial hash grid once per tick for O(1) bucket lookups. */
@@ -425,7 +428,10 @@ export class AISystem {
 
             if (v.expansionTimer >= 2.2) {
                 v.expansionTimer = 0;
-                if (this.world.laws.expansion) v.tryExpand(this.world);
+                if (this.world.laws.expansion) {
+                    v.tryExpand(this.world);
+                    v.tryBuildSmartBridge(this.world);
+                }
             }
 
             if (v.planTimer >= 2.8) {
@@ -792,9 +798,39 @@ export class AISystem {
         }
     }
 
+    /** Balanced inter-race specialty barter trade when two kingdoms hold TRADE_PACT or ALLIED status. */
+    _executeSpecialtyBarter(a, b) {
+        const giveByRace = {
+            human: ['food', 'gold'],
+            elf:   ['herb', 'wood'],
+            dwarf: ['iron', 'stone'],
+            orc:   ['fish', 'stone'],
+        };
+        const aGive = giveByRace[a.race] || ['food', 'wood'];
+        const bGive = giveByRace[b.race] || ['wood', 'stone'];
+        const aRes = aGive.find((k) => (a.resources[k] ?? 0) >= 4);
+        const bRes = bGive.find((k) => (b.resources[k] ?? 0) >= 4);
+        if (aRes && bRes && aRes !== bRes) {
+            const mult = (a.race === 'dwarf' || b.race === 'dwarf') ? 4 : 3;
+            a.resources[aRes] -= 2;
+            b.resources[aRes] = (b.resources[aRes] ?? 0) + mult;
+            b.resources[bRes] -= 2;
+            a.resources[bRes] = (a.resources[bRes] ?? 0) + mult;
+            a.resources.gold += (a.race === 'human' ? 2 : 1);
+            b.resources.gold += (b.race === 'human' ? 2 : 1);
+            this.audio?.playTradeBell?.();
+            this.vfx?.spawnText?.((a.centerX + 0.5) * this.world.tileSize, a.centerY * this.world.tileSize - 8, `+${mult} ${bRes}`, '#72efdd', 1.1);
+            return true;
+        }
+        return false;
+    }
+
     _updateDiplomacy() {
         if (!this.world.laws.diplomacy || this.villages.length < 2) return;
         const aggMult = this.world.currentAge?.aggMult ?? 1.0;
+        const hasBossThreat = this.entities.some((e) =>
+            e.isAlive() && (e.race === RaceId.DRAGON || e.race === RaceId.KRAKEN || e.race === RaceId.CRABZILLA)
+        );
 
         // Build one representative per distinct kingdom so diplomacy operates at kingdom scale
         const kingdoms = new Map();
@@ -816,35 +852,51 @@ export class AISystem {
                     continue;
                 }
 
-                // Lore-based diplomatic doctrines between races
-                const pair = [a.race, b.race].sort().join(':');
-                let loreWarMod = 1.0;
-                let lorePeaceBonus = 0;
-                if (a.race === b.race) {
-                    // Civil wars between rebelled kingdoms can reconcile eventually, but NOT instantly!
-                    loreWarMod = 0.25;
-                    lorePeaceBonus = 0.04;
-                } else if (pair === 'dwarf:human') {
-                    loreWarMod = 0.45; // Trade partners
-                    lorePeaceBonus = 0.1;
-                } else if (pair === 'elf:orc') {
-                    loreWarMod = 1.65; // Ancient forest rivalry
-                } else if (pair === 'elf:human' && (a.countBuildings(BuildingType.ACADEMY) > 0 || b.countBuildings(BuildingType.MARKET) > 0)) {
-                    loreWarMod = 0.55; // Scholars & trade pact
-                    lorePeaceBonus = 0.08;
+                // Crisis Pact solidarity when a mythic boss threatens the realm
+                if (hasBossThreat && a.isAtWarWith(b.id)) {
+                    a.adjustTrust(b.kingdomId, 18);
+                    b.adjustTrust(a.kingdomId, 18);
+                    this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
+                    this.audio?.playPeaceTreaty?.();
+                    this.world.logEvent('☮', 'event.crisisPact', `${a.kingdomName} ↔ ${b.kingdomName}`);
+                    continue;
                 }
 
-                const agg = (RACES[a.race].aggression + RACES[b.race].aggression) * 0.5;
-                if (a.isAtWarWith(b.id)) {
-                    if (Math.random() < 0.12 + lorePeaceBonus) {
+                // Lore-based diplomatic doctrines between races
+                const pair = [a.race, b.race].sort().join(':');
+                let loreBonus = 0;
+                if (a.race === b.race) loreBonus = -4; // Rebelled kingdoms remain wary
+                else if (pair === 'dwarf:human') loreBonus = 18;
+                else if (pair === 'elf:orc') loreBonus = -24;
+                else if (pair === 'elf:human' && (a.countBuildings(BuildingType.ACADEMY) > 0 || b.countBuildings(BuildingType.MARKET) > 0)) loreBonus = 12;
+
+                // Envoy negotiation roll shaped by ruler diplomacy & lore doctrines
+                const dipScore = ((a.leaderRating ?? 5) + (b.leaderRating ?? 5)) * 1.5;
+                const successChance = Math.max(0.18, Math.min(0.85, 0.48 + (dipScore + loreBonus) * 0.008 - (aggMult - 1) * 0.15));
+                const prevTier = a.getRelationTier(b.kingdomId);
+
+                if (Math.random() < successChance) {
+                    const delta = 12 + Math.floor(Math.random() * 14);
+                    a.adjustTrust(b.kingdomId, delta);
+                    b.adjustTrust(a.kingdomId, delta);
+                    const tier = a.getRelationTier(b.kingdomId);
+                    if (prevTier === 'war' && tier !== 'war') {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
                         this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
+                    } else if (tier === 'trade_pact' || tier === 'allied') {
+                        this._executeSpecialtyBarter(a, b);
                     }
-                } else if (Math.random() < agg * 0.22 * aggMult * loreWarMod) {
-                    this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
-                    this.audio?.playWarHorn?.();
-                    this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
+                } else {
+                    const drop = -(12 + Math.floor(Math.random() * 16));
+                    a.adjustTrust(b.kingdomId, drop);
+                    b.adjustTrust(a.kingdomId, drop);
+                    const tier = a.getRelationTier(b.kingdomId);
+                    if (tier === 'war' && prevTier !== 'war') {
+                        this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
+                        this.audio?.playWarHorn?.();
+                        this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
+                    }
                 }
             }
         }

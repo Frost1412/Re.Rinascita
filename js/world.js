@@ -4,8 +4,8 @@
  * dirty-tile tracking for incremental rendering, and brush sculpting tools.
  */
 
-import { CONFIG, TileType } from './config.js?v=9.5';
-import { TerrainGenerator } from './terrainGenerator.js?v=9.5';
+import { CONFIG, TileType } from './config.js?v=10.0';
+import { TerrainGenerator } from './terrainGenerator.js?v=10.0';
 import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
 
@@ -348,8 +348,33 @@ export class World {
                 return false;
         }
 
+        // Always sanitize mismatched resources, paving & blood when biome flips between land/water
+        this.sanitizeTileForBiome(tile);
         this.markDirty(tile);
         return true;
+    }
+
+    /** Clears land-only resources/paving on water tiles and aquatic resources on land tiles. */
+    sanitizeTileForBiome(tile) {
+        if (!tile) return;
+        const LAND_RES = ['gold', 'iron', 'crystal', 'berry', 'herb', 'wheat'];
+        const WATER_RES = ['fish', 'pearl', 'kelp'];
+        if (tile.isWater()) {
+            if (tile.resource && LAND_RES.includes(tile.resource)) {
+                tile.resource = null;
+                tile.resourceAmount = 0;
+            }
+            tile.paved = 0;
+            tile.cleared = false;
+            tile.blood = 0;
+            if (tile.type === TileType.DEEP_WATER) tile.hasStilts = false;
+        } else {
+            if (tile.resource && WATER_RES.includes(tile.resource)) {
+                tile.resource = null;
+                tile.resourceAmount = 0;
+            }
+            tile.hasStilts = false;
+        }
     }
 
     _setWater(tile, waterType, elevation) {

@@ -56,6 +56,8 @@ export class Village {
 
         /** @type {Map<number, 'peace' | 'war'>} Diplomacy status keyed by other villageId */
         this.diplomacy = new Map();
+        /** 5-Tier Kingdom Trust meter [-100..+100] keyed by other kingdomId */
+        this.trust = new Map();
 
         this.expansionTimer = 0;
         this.growthTimer = 0;
@@ -503,6 +505,68 @@ export class Village {
                 this.hasBoats = true;
             }
         }
+    }
+
+    /** 5-Tier diplomacy helpers keyed by other kingdomId. */
+    getTrust(otherKingdomId) {
+        if (otherKingdomId === this.kingdomId) return 100;
+        return this.trust.get(otherKingdomId) ?? 0;
+    }
+
+    adjustTrust(otherKingdomId, delta) {
+        if (otherKingdomId === this.kingdomId) return 100;
+        const next = Math.max(-100, Math.min(100, this.getTrust(otherKingdomId) + delta));
+        this.trust.set(otherKingdomId, next);
+        return next;
+    }
+
+    getRelationTier(otherKingdomId) {
+        if (otherKingdomId === this.kingdomId) return 'allied';
+        const tr = this.getTrust(otherKingdomId);
+        if (tr >= 65) return 'allied';
+        if (tr >= 25) return 'trade_pact';
+        if (tr <= -60) return 'war';
+        if (tr <= -25) return 'rival';
+        return 'neutral';
+    }
+
+    /** Smart Bridge Builder: automatically bridges narrow 1..5 tile shallow straits (1..7 for Dwarves!). */
+    tryBuildSmartBridge(world) {
+        const maxSpan = this.race === 'dwarf' ? 7 : 5;
+        const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+        const sample = Array.from(this.tiles);
+        for (let i = 0; i < Math.min(sample.length, 24); i++) {
+            const [sx, sy] = sample[Math.floor(Math.random() * sample.length)].split(',').map(Number);
+            const st = world.getTile(sx, sy);
+            if (!st || !st.isLand()) continue;
+            for (const [dx, dy] of dirs) {
+                const span = [];
+                for (let step = 1; step <= maxSpan + 1; step++) {
+                    const nt = world.getTile(sx + dx * step, sy + dy * step);
+                    if (!nt) break;
+                    if (nt.type === TileType.SHALLOW_WATER) {
+                        span.push(nt);
+                    } else if (nt.isLand() && span.length >= 1 && span.length <= maxSpan) {
+                        let built = 0;
+                        for (const wt of span) {
+                            if (!wt.hasStilts) {
+                                wt.hasStilts = true;
+                                world.markDirty(wt);
+                                if (!this.getBuildingAt(wt.x, wt.y)) {
+                                    this.buildings.push(new Building(BuildingType.BRIDGE, wt.x, wt.y, this.id, true));
+                                }
+                                built++;
+                            }
+                        }
+                        if (built > 0) return built;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        return 0;
     }
 
     /** Lays a connected paved road (or wooden/stone bridge across shallow gaps!) back to Town Hall. */

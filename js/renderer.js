@@ -493,8 +493,10 @@ export class Renderer {
             ctx.fillRect(px + 1, py + 8, ts - 2, 2);
         }
 
-        // Diverse multi-layer outlined resource clusters (discoverable & harvestable by NPCs)
-        if (tile.resource && !tile.isBurning) {
+        // Diverse multi-layer outlined resource clusters (guarded against biome mismatch)
+        const _isLandRes = tile.resource === 'gold' || tile.resource === 'iron' || tile.resource === 'crystal' || tile.resource === 'berry' || tile.resource === 'herb' || tile.resource === 'wheat';
+        const _isWaterRes = tile.resource === 'fish' || tile.resource === 'pearl' || tile.resource === 'kelp';
+        if (tile.resource && !tile.isBurning && !(_isLandRes && tile.isWater()) && !(_isWaterRes && tile.isLand())) {
             switch (tile.resource) {
                 case 'fish':
                     ctx.fillStyle = 'rgba(220, 248, 255, 0.55)';

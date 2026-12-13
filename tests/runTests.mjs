@@ -21,6 +21,7 @@ import { SaveManager } from '../js/saveManager.js';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
 import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier } from '../js/building.js';
+import { Vessel, VESSEL_SPECS } from '../js/vessel.js';
 
 let passed = 0;
 let failed = 0;
@@ -414,6 +415,45 @@ test('v9.5 Paved roads, automatic shallow-water bridges & marine resources (fish
     assert.strictEqual(bridgeTile.hasStilts, true, 'Shallow water gap should gain stilts/bridge support');
     assert.strictEqual(bridgeTile.paved, 0);
     assert.ok(v.countBuildings(BuildingType.BRIDGE) >= 1, 'Village should auto-place BRIDGE over shallow gap');
+});
+
+test('v10.0 sanitizeTileForBiome, race Vessel capacities & 5-tier diplomacy/barter trade', () => {
+    const w = new World(40, 40, 16);
+    const t = w.getTile(10, 10);
+    t.type = TileType.GRASS;
+    t.resource = 'wheat';
+    t.paved = 2;
+    t.blood = 1;
+    w.applyToolToTile(10, 10, TileType.DEEP_WATER);
+    assert.strictEqual(t.resource, null, 'Wheat must be cleared when land becomes DEEP_WATER');
+    assert.strictEqual(t.paved, 0);
+    assert.strictEqual(t.blood, 0);
+
+    t.resource = 'fish';
+    w.applyToolToTile(10, 10, TileType.GRASS);
+    assert.strictEqual(t.resource, null, 'Fish must be cleared when water becomes GRASS');
+
+    // Race Vessel capacities
+    const ferry = new Vessel('elf', 'ferry', 1, 5, 5);
+    assert.strictEqual(ferry.capacity, VESSEL_SPECS.elf.capacity);
+    for (let i = 1; i <= 4; i++) assert.strictEqual(ferry.board(i), true);
+    assert.strictEqual(ferry.board(5), false, 'Vessel must enforce passenger capacity');
+    assert.strictEqual(ferry.disembarkAll().length, 4);
+
+    // 5-tier diplomacy & specialty barter trade
+    const ai = new AISystem(w, new AudioEngine());
+    const vH = new Village('human', 8, 8, w);
+    const vD = new Village('dwarf', 24, 24, w);
+    vH.resources.food = 12;
+    vD.resources.iron = 10;
+    vH.adjustTrust(vD.kingdomId, 40);
+    assert.strictEqual(vH.getRelationTier(vD.kingdomId), 'trade_pact');
+    vH.adjustTrust(vD.kingdomId, 30);
+    assert.strictEqual(vH.getRelationTier(vD.kingdomId), 'allied');
+    assert.strictEqual(ai._executeSpecialtyBarter(vH, vD), true, 'Specialty barter should swap Human food <-> Dwarf iron');
+    assert.ok(vH.resources.iron >= 4 && vD.resources.food >= 4);
+    vH.adjustTrust(vD.kingdomId, -140);
+    assert.strictEqual(vH.getRelationTier(vD.kingdomId), 'war');
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
