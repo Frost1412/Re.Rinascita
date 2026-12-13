@@ -74,10 +74,16 @@ test('Fire propagation & burnout converts to Ash', () => {
     const w = new World(20, 20, 16);
     const t = w.getTile(10, 10);
     t.type = TileType.FOREST;
-    w.igniteTile(t, 2);
-    assert.equal(t.isBurning, true);
-    w.step();
-    w.step();
+    const origRand = Math.random;
+    Math.random = () => 0.99; // Deterministic: prevent random vegetation regrowth on same tick
+    try {
+        w.igniteTile(t, 2);
+        assert.equal(t.isBurning, true);
+        w.step();
+        w.step();
+    } finally {
+        Math.random = origRand;
+    }
     assert.equal(t.isBurning, false);
     assert.equal(t.type, TileType.ASH);
 });

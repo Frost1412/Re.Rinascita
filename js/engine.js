@@ -343,72 +343,81 @@ export class Engine {
         // Smooth camera tracking & close-up zoom when following a targeted NPC or Village
         this._updateFollowCamera(dt);
 
-        // Fixed-timestep simulation ticks scaled by time speed
-        if (this.speed > 0) {
-            this.accumulator += dt * this.speed;
-            let ticksProcessed = 0;
-            while (this.accumulator >= this.tickInterval && ticksProcessed < CONFIG.MAX_TICKS_PER_FRAME) {
-                this.world.step();
-                this.ai.step(this.tickInterval);
-                this.accumulator -= this.tickInterval;
-                ticksProcessed++;
+        try {
+            // Fixed-timestep simulation ticks scaled by time speed
+            if (this.speed > 0) {
+                this.accumulator += dt * this.speed;
+                let ticksProcessed = 0;
+                while (this.accumulator >= this.tickInterval && ticksProcessed < CONFIG.MAX_TICKS_PER_FRAME) {
+                    this.world.step();
+                    this.ai.step(this.tickInterval);
+                    this.accumulator -= this.tickInterval;
+                    ticksProcessed++;
+                }
+                if (ticksProcessed >= CONFIG.MAX_TICKS_PER_FRAME) {
+                    this.accumulator = 0; // Prevent backlog spiral on low-end devices
+                }
             }
-            if (ticksProcessed >= CONFIG.MAX_TICKS_PER_FRAME) {
-                this.accumulator = 0; // Prevent backlog spiral on low-end devices
+
+            // Update VFX & ambient environment/creature sounds
+            this.vfx.update(dt);
+            this.audio.updateAmbience(dt, this.world, this.ai);
+
+            // Detect hovered entity under cursor for crisp pixel outline highlight
+            if (this.input.isPointerInside && !this.input.isPanning) {
+                const worldPt = this.camera.screenToWorld(this.input.mouseScreen.x, this.input.mouseScreen.y);
+                this.hoveredEntity = this.ai.findNearestEntityAt(
+                    worldPt.x / this.world.tileSize,
+                    worldPt.y / this.world.tileSize,
+                    1.25
+                );
+                if (this.activeTool === 'inspect') {
+                    this.canvas.style.cursor = this.hoveredEntity ? 'pointer' : 'crosshair';
+                }
+            } else {
+                this.hoveredEntity = null;
             }
-        }
 
-        // Update VFX & ambient environment/creature sounds
-        this.vfx.update(dt);
-        this.audio.updateAmbience(dt, this.world, this.ai);
-
-        // Detect hovered entity under cursor for crisp pixel outline highlight
-        if (this.input.isPointerInside && !this.input.isPanning) {
-            const worldPt = this.camera.screenToWorld(this.input.mouseScreen.x, this.input.mouseScreen.y);
-            this.hoveredEntity = this.ai.findNearestEntityAt(
-                worldPt.x / this.world.tileSize,
-                worldPt.y / this.world.tileSize,
-                1.25
+            // Render frame at display refresh rate (60fps target)
+            this.renderer.render(
+                this.elapsedTime,
+                {
+                    hoverTile: this.input.isPointerInside ? this.input.hoverTile : null,
+                    hoveredEntity: this.hoveredEntity,
+                    inspectedEntity: this.inspectedEntity,
+                    followTarget: this.followTarget,
+                    brushSize: this.brushSize,
+                    activeTool: this.activeTool,
+                },
+                this.ai,
+                this.vfx
             );
-            if (this.activeTool === 'inspect') {
-                this.canvas.style.cursor = this.hoveredEntity ? 'pointer' : 'crosshair';
+
+            // Update FPS and throttled HUD metrics
+            this._frameCount++;
+            this._fpsTimer += dt;
+            this._hudTimer += dt;
+
+            if (this._fpsTimer >= 0.5) {
+                this.fps = Math.round(this._frameCount / this._fpsTimer);
+                this._frameCount = 0;
+                this._fpsTimer = 0;
             }
-        } else {
-            this.hoveredEntity = null;
+
+            if (this._hudTimer >= 0.1) {
+                this._hudTimer = 0;
+                this._emitStats();
+            }
+        } catch (err) {
+            if (!this._lastLoopErr || Date.now() - this._lastLoopErr > 2000) {
+                this._lastLoopErr = Date.now();
+                console.error('[RE.Rinascita] Frame error recovered:', err);
+            }
+        } finally {
+            if (this.running) {
+                this.rafId = requestAnimationFrame((ts) => this._loop(ts));
+            }
         }
-
-        // Render frame at display refresh rate (60fps target)
-        this.renderer.render(
-            this.elapsedTime,
-            {
-                hoverTile: this.input.isPointerInside ? this.input.hoverTile : null,
-                hoveredEntity: this.hoveredEntity,
-                inspectedEntity: this.inspectedEntity,
-                followTarget: this.followTarget,
-                brushSize: this.brushSize,
-                activeTool: this.activeTool,
-            },
-            this.ai,
-            this.vfx
-        );
-
-        // Update FPS and throttled HUD metrics
-        this._frameCount++;
-        this._fpsTimer += dt;
-        this._hudTimer += dt;
-
-        if (this._fpsTimer >= 0.5) {
-            this.fps = Math.round(this._frameCount / this._fpsTimer);
-            this._frameCount = 0;
-            this._fpsTimer = 0;
-        }
-
-        if (this._hudTimer >= 0.1) {
-            this._hudTimer = 0;
-            this._emitStats();
-        }
-
-        this.rafId = requestAnimationFrame((ts) => this._loop(ts));
     }
 
     _emitStats() {
