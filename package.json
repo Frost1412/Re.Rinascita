@@ -1,0 +1,10 @@
+{
+  "name": "re-rinascita",
+  "version": "7.5.0",
+  "private": true,
+  "type": "module",
+  "description": "RE.Rinascita — Zero-dependency Pixel-Art God Simulator",
+  "scripts": {
+    "test": "node tests/runTests.mjs"
+  }
+}
