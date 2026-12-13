@@ -397,51 +397,101 @@ export class Renderer {
             }
         }
 
-        // Diverse natural resource nodes (discoverable & harvestable by NPCs)
+        // Soft noise-dithered edge blending between neighboring seasonal realms (eliminates hard square seams!)
+        if (tile.type === TileType.GRASS || tile.type === TileType.FOREST) {
+            const mySn = this.world.getEffectiveSeason(tile);
+            const snColor = (s) =>
+                s === 'autumn' ? '#8aa145' :
+                s === 'winter' ? '#c4d9e6' :
+                s === 'spring' ? '#58c27b' : '#54b365';
+            const blendEdge = (nbr, side) => {
+                if (!nbr || (nbr.type !== TileType.GRASS && nbr.type !== TileType.FOREST)) return;
+                const nSn = this.world.getEffectiveSeason(nbr);
+                if (nSn === mySn) return;
+                ctx.fillStyle = snColor(nSn);
+                for (let k = 0; k < ts; k += 4) {
+                    const jit = SeededRandom.hash2D(tile.x + k, tile.y + k, 419) > 0.45 ? 2 : 0;
+                    if (side === 'u') ctx.fillRect(px + k, py, 2, 2 + jit);
+                    else if (side === 'd') ctx.fillRect(px + k, py + ts - 2 - jit, 2, 2 + jit);
+                    else if (side === 'l') ctx.fillRect(px, py + k, 2 + jit, 2);
+                    else if (side === 'r') ctx.fillRect(px + ts - 2 - jit, py + k, 2 + jit, 2);
+                }
+            };
+            blendEdge(up, 'u');
+            blendEdge(down, 'd');
+            blendEdge(left, 'l');
+            blendEdge(right, 'r');
+        }
+
+        // Diverse multi-layer outlined resource clusters (discoverable & harvestable by NPCs)
         if (tile.resource && !tile.isBurning) {
             switch (tile.resource) {
                 case 'gold':
-                    ctx.fillStyle = '#5a3d10';
-                    ctx.fillRect(px + 4, py + 6, 8, 6);
+                    ctx.fillStyle = '#332009'; // hue-shifted sel-out
+                    ctx.fillRect(px + 3, py + 6, 10, 7);
+                    ctx.fillStyle = '#5c4b32';
+                    ctx.fillRect(px + 4, py + 7, 8, 5);
+                    ctx.fillStyle = '#e9b42c';
+                    ctx.fillRect(px + 4, py + 7, 4, 3);
+                    ctx.fillRect(px + 8, py + 9, 4, 3);
                     ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 5, py + 7, 3, 3);
-                    ctx.fillRect(px + 8, py + 8, 3, 3);
-                    ctx.fillStyle = '#fff3b0';
+                    ctx.fillRect(px + 5, py + 7, 3, 2);
+                    ctx.fillRect(px + 9, py + 9, 2, 2);
+                    ctx.fillStyle = '#fff9db'; // glint
                     ctx.fillRect(px + 5, py + 7, 1, 1);
+                    ctx.fillRect(px + 9, py + 9, 1, 1);
                     break;
                 case 'iron':
-                    ctx.fillStyle = '#252a30';
-                    ctx.fillRect(px + 4, py + 6, 8, 6);
+                    ctx.fillStyle = '#1a2230';
+                    ctx.fillRect(px + 3, py + 6, 10, 7);
+                    ctx.fillStyle = '#5a6573';
+                    ctx.fillRect(px + 4, py + 7, 8, 5);
                     ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px + 5, py + 7, 6, 4);
-                    ctx.fillStyle = '#e9ecef';
-                    ctx.fillRect(px + 6, py + 7, 2, 2);
+                    ctx.fillRect(px + 5, py + 7, 6, 3);
+                    ctx.fillStyle = '#f1f5f9';
+                    ctx.fillRect(px + 5, py + 7, 2, 2);
                     break;
                 case 'crystal':
-                    ctx.fillStyle = '#134e5e';
-                    ctx.fillRect(px + 5, py + 4, 6, 9);
+                    ctx.fillStyle = '#0c3040';
+                    ctx.fillRect(px + 3, py + 6, 10, 8);
+                    ctx.fillRect(px + 5, py + 2, 6, 11);
+                    ctx.fillStyle = '#0077b6';
+                    ctx.fillRect(px + 4, py + 7, 3, 6);
+                    ctx.fillRect(px + 9, py + 8, 3, 5);
                     ctx.fillStyle = '#48bfe3';
-                    ctx.fillRect(px + 6, py + 5, 4, 7);
-                    ctx.fillStyle = '#caf0f8';
-                    ctx.fillRect(px + 7, py + 5, 2, 3);
+                    ctx.fillRect(px + 6, py + 3, 4, 9);
+                    ctx.fillStyle = '#e0fbff'; // gleaming crystal facet
+                    ctx.fillRect(px + 7, py + 4, 2, 4);
                     break;
                 case 'berry':
-                    ctx.fillStyle = '#1e5c35';
+                    ctx.fillStyle = '#102a1d';
+                    ctx.fillRect(px + 3, py + 6, 10, 8);
+                    ctx.fillStyle = '#2d6a4f';
                     ctx.fillRect(px + 4, py + 7, 8, 6);
+                    ctx.fillStyle = '#52b788';
+                    ctx.fillRect(px + 4, py + 7, 6, 3);
                     ctx.fillStyle = '#e63946';
                     ctx.fillRect(px + 5, py + 8, 2, 2);
                     ctx.fillRect(px + 9, py + 9, 2, 2);
+                    ctx.fillStyle = '#ffccd5';
+                    ctx.fillRect(px + 5, py + 8, 1, 1);
                     break;
                 case 'herb':
-                    ctx.fillStyle = '#1b4332';
-                    ctx.fillRect(px + 6, py + 6, 4, 6);
+                    ctx.fillStyle = '#102a1d';
+                    ctx.fillRect(px + 4, py + 5, 8, 8);
+                    ctx.fillStyle = '#2d9b72';
+                    ctx.fillRect(px + 5, py + 7, 6, 5);
                     ctx.fillStyle = '#80ed99';
-                    ctx.fillRect(px + 5, py + 7, 6, 2);
-                    ctx.fillRect(px + 7, py + 5, 2, 4);
+                    ctx.fillRect(px + 5, py + 6, 6, 2);
+                    ctx.fillRect(px + 7, py + 4, 2, 5);
+                    ctx.fillStyle = '#e8fff1';
+                    ctx.fillRect(px + 7, py + 4, 1, 2);
                     break;
                 case 'wheat':
+                    ctx.fillStyle = '#6b4810';
+                    ctx.fillRect(px + 2, py + 6, 12, 7);
                     ctx.fillStyle = '#c89b3c';
-                    ctx.fillRect(px + 3, py + 6, 10, 6);
+                    ctx.fillRect(px + 3, py + 7, 10, 5);
                     ctx.fillStyle = '#ffd166';
                     ctx.fillRect(px + 4, py + 5, 2, 5);
                     ctx.fillRect(px + 7, py + 4, 2, 6);
@@ -912,29 +962,42 @@ export class Renderer {
 
         for (let i = 0; i < ai.villages.length; i++) {
             const v = ai.villages[i];
-            // Draw interconnected race-styled pixel roads linking every building to the Town Hall!
+            // Hand-laid pixel cobblestone / stepping-stone / slate / cyan roads linking every building to Town Hall
             const hallX = v.centerX * ts + 8;
             const hallY = v.centerY * ts + 11;
-            const roadColor =
-                v.race === RaceId.ELF ? 'rgba(220, 232, 210, 0.52)' :
-                v.race === RaceId.DWARF ? 'rgba(92, 99, 108, 0.65)' :
-                v.race === RaceId.ORC ? 'rgba(138, 90, 58, 0.55)' :
-                'rgba(196, 178, 148, 0.58)';
-            ctx.strokeStyle = v.techLevel >= 6 ? 'rgba(114, 239, 221, 0.42)' : roadColor;
-            ctx.lineWidth = v.techLevel >= 4 ? 3 : 2;
-            ctx.beginPath();
+            const roadOutline =
+                v.techLevel >= 6 ? 'rgba(18, 68, 78, 0.55)' :
+                v.race === RaceId.ELF ? 'rgba(45, 78, 58, 0.45)' :
+                v.race === RaceId.DWARF ? 'rgba(30, 36, 48, 0.58)' :
+                v.race === RaceId.ORC ? 'rgba(58, 32, 22, 0.52)' :
+                'rgba(82, 62, 42, 0.48)';
+            const roadStone =
+                v.techLevel >= 6 ? 'rgba(114, 239, 221, 0.58)' :
+                v.race === RaceId.ELF ? 'rgba(225, 238, 214, 0.72)' :
+                v.race === RaceId.DWARF ? 'rgba(118, 128, 140, 0.78)' :
+                v.race === RaceId.ORC ? 'rgba(148, 96, 62, 0.68)' :
+                'rgba(212, 194, 162, 0.75)';
+            const drawPixelSpan = (x1, y1, x2, y2) => {
+                const steps = Math.ceil(Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) / 4);
+                for (let s = 0; s <= steps; s++) {
+                    const t = steps === 0 ? 0 : s / steps;
+                    const rx = Math.round(x1 + (x2 - x1) * t);
+                    const ry = Math.round(y1 + (y2 - y1) * t);
+                    ctx.fillStyle = roadOutline;
+                    ctx.fillRect(rx - 2, ry - 1, 4, 3);
+                    ctx.fillStyle = roadStone;
+                    ctx.fillRect(rx - 1, ry - 1, 3, 2);
+                }
+            };
             for (let j = 0; j < v.buildings.length; j++) {
                 const b = v.buildings[j];
                 if (b.type === BuildingType.TOWN_HALL) continue;
                 const bx = b.x * ts + 8;
                 const by = b.y * ts + 11;
                 if (Math.hypot(bx - hallX, by - hallY) > ts * 14) continue;
-                // Orthogonal L-shaped village street connecting cleanly along grid
-                ctx.moveTo(hallX, hallY);
-                ctx.lineTo(bx, hallY);
-                ctx.lineTo(bx, by);
+                drawPixelSpan(hallX, hallY, bx, hallY);
+                drawPixelSpan(bx, hallY, bx, by);
             }
-            ctx.stroke();
 
             for (let j = 0; j < v.buildings.length; j++) {
                 const b = v.buildings[j];
@@ -949,9 +1012,14 @@ export class Renderer {
                 ctx.save();
                 if (!b.constructed) ctx.globalAlpha = 0.58;
 
-                // Soft ground contact shadow
-                ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-                ctx.fillRect(px + 1, py + 13, 14, 3);
+                // Subtle SE hue-shifted contact shadow (never flat pure black)
+                ctx.fillStyle = 'rgba(20, 28, 38, 0.36)';
+                ctx.fillRect(px + 1, py + 13, 15, 3);
+                // Crisp outer warm/cool night halo for fire, knowledge & arcane buildings
+                if (b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.PORTAL || b.type === BuildingType.WONDER || (nightFactor > 0.2 && (b.type === BuildingType.TOWN_HALL || b.type === BuildingType.TEMPLE || b.type === BuildingType.ACADEMY)))) {
+                    ctx.fillStyle = b.type === BuildingType.PORTAL || b.type === BuildingType.WONDER ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.18)';
+                    ctx.fillRect(px - 3, py - 2, 22, 19);
+                }
 
                 this._drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime);
 
@@ -2548,117 +2616,190 @@ export class Renderer {
             }
 
             case RaceId.DEER:
-                ctx.fillStyle = '#3b2416';
-                ctx.fillRect(wx - 4, wy - 4 + bob, 8, 5);
-                ctx.fillStyle = '#b07d4f';
-                ctx.fillRect(wx - 3, wy - 3 + bob, 6, 4);
-                ctx.fillRect(wx + 2, wy - 6 + bob, 3, 4);
-                ctx.fillStyle = '#e9c46a'; // branched antlers
-                ctx.fillRect(wx + 2, wy - 9 + bob, 1, 3);
-                ctx.fillRect(wx + 4, wy - 9 + bob, 1, 2);
-                ctx.fillStyle = '#111111';
-                ctx.fillRect(wx + 4, wy - 5 + bob, 1, 1);
+                // 3-layer shaded Woodland Stag with branched antlers & white back spots
+                ctx.fillStyle = '#2d1a10'; // sel-out
+                ctx.fillRect(wx - 5, wy - 5 + bob, 10, 6);
+                ctx.fillRect(wx + 1, wy - 8 + bob, 5, 5);
+                ctx.fillRect(wx - 4, wy + 1 + step, 2, 2);
+                ctx.fillRect(wx + 1, wy + 1 - step, 2, 2);
+                ctx.fillStyle = '#9c6644'; // shadow base
+                ctx.fillRect(wx - 4, wy - 4 + bob, 8, 4);
+                ctx.fillStyle = '#b8824d'; // lit NW coat
+                ctx.fillRect(wx - 4, wy - 4 + bob, 6, 3);
+                ctx.fillRect(wx + 2, wy - 7 + bob, 3, 4);
+                ctx.fillStyle = '#edd0a3'; // highlight spots
+                ctx.fillRect(wx - 3, wy - 3 + bob, 1, 1);
+                ctx.fillRect(wx - 1, wy - 3 + bob, 1, 1);
+                // Branched antlers
+                ctx.fillStyle = '#6b4423';
+                ctx.fillRect(wx + 2, wy - 10 + bob, 1, 3);
+                ctx.fillRect(wx + 4, wy - 10 + bob, 1, 3);
+                ctx.fillStyle = '#e9c46a';
+                ctx.fillRect(wx + 1, wy - 10 + bob, 1, 1);
+                ctx.fillRect(wx + 5, wy - 11 + bob, 1, 1);
+                ctx.fillStyle = '#1b1613';
+                ctx.fillRect(wx + 4, wy - 6 + bob, 1, 1);
                 break;
 
             case RaceId.BOAR:
-                ctx.fillStyle = '#2d1a0f';
-                ctx.fillRect(wx - 4, wy - 3 + bob, 9, 6);
-                ctx.fillStyle = '#6b4226';
-                ctx.fillRect(wx - 3, wy - 2 + bob, 7, 4);
-                ctx.fillStyle = '#f8f9fa'; // tusks
-                ctx.fillRect(wx + 4, wy - 1 + bob, 2, 1);
-                ctx.fillStyle = '#111111';
-                ctx.fillRect(wx + 2, wy - 2 + bob, 1, 1);
+                ctx.fillStyle = '#24120d';
+                ctx.fillRect(wx - 5, wy - 4 + bob, 11, 7);
+                ctx.fillRect(wx - 4, wy + 2 + step, 2, 2);
+                ctx.fillRect(wx + 2, wy + 2 - step, 2, 2);
+                ctx.fillStyle = '#5c3420';
+                ctx.fillRect(wx - 4, wy - 3 + bob, 9, 5);
+                ctx.fillStyle = '#7f4f32'; // lit NW back
+                ctx.fillRect(wx - 4, wy - 3 + bob, 7, 3);
+                ctx.fillStyle = '#3b2416'; // spiky dorsal bristles
+                ctx.fillRect(wx - 2, wy - 5 + bob, 5, 1);
+                ctx.fillStyle = '#fff8eb'; // bright tusks
+                ctx.fillRect(wx + 4, wy - 1 + bob, 2, 2);
+                ctx.fillStyle = '#18120e';
+                ctx.fillRect(wx + 3, wy - 2 + bob, 1, 1);
                 break;
 
-            case RaceId.FOX:
-                ctx.fillStyle = '#5c2604';
-                ctx.fillRect(wx - 5, wy - 3 + bob, 9, 5);
+            case RaceId.FOX: {
+                const tailWag = Math.round(Math.sin(elapsedTime * 8 + e.id));
+                ctx.fillStyle = '#3d1407';
+                ctx.fillRect(wx - 5, wy - 4 + bob, 10, 6);
+                ctx.fillRect(wx + 2, wy - 6 + bob, 4, 4);
+                ctx.fillRect(wx - 7, wy - 3 + bob + tailWag, 3, 3);
+                ctx.fillStyle = '#d9660b';
+                ctx.fillRect(wx - 4, wy - 3 + bob, 8, 4);
                 ctx.fillStyle = '#f48c06';
-                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 3);
-                ctx.fillRect(wx + 2, wy - 4 + bob, 2, 2);
-                ctx.fillStyle = '#ffffff'; // white tail tip
-                ctx.fillRect(wx - 6, wy - 2 + bob, 2, 2);
-                ctx.fillStyle = '#111111';
-                ctx.fillRect(wx + 3, wy - 3 + bob, 1, 1);
+                ctx.fillRect(wx - 4, wy - 3 + bob, 6, 3);
+                ctx.fillRect(wx + 2, wy - 5 + bob, 3, 3);
+                ctx.fillStyle = '#ffd08a';
+                ctx.fillRect(wx - 3, wy - 3 + bob, 3, 1);
+                ctx.fillStyle = '#ffffff'; // fluffy white tail tip
+                ctx.fillRect(wx - 7, wy - 2 + bob + tailWag, 2, 2);
+                ctx.fillStyle = '#18120e';
+                ctx.fillRect(wx + 4, wy - 4 + bob, 1, 1);
                 break;
+            }
 
-            case RaceId.RABBIT:
-                ctx.fillStyle = '#adb5bd';
-                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
-                ctx.fillStyle = '#f8f9fa';
-                ctx.fillRect(wx - 2, wy - 1 + bob, 4, 3);
-                ctx.fillRect(wx - 1, wy - 5 + bob, 1, 3); // tall ears
-                ctx.fillRect(wx + 1, wy - 5 + bob, 1, 3);
-                ctx.fillStyle = '#ff8fab';
-                ctx.fillRect(wx + 1, wy - 1 + bob, 1, 1);
+            case RaceId.RABBIT: {
+                const hop = Math.abs(Math.round(Math.sin(elapsedTime * 10 + e.id) * 1.5));
+                ctx.fillStyle = '#526478';
+                ctx.fillRect(wx - 4, wy - 3 + bob - hop, 8, 6);
+                ctx.fillRect(wx - 2, wy - 7 + bob - hop, 2, 4);
+                ctx.fillRect(wx + 1, wy - 7 + bob - hop, 2, 4);
+                ctx.fillStyle = '#dce6f0';
+                ctx.fillRect(wx - 3, wy - 2 + bob - hop, 6, 4);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx - 3, wy - 2 + bob - hop, 5, 3);
+                ctx.fillStyle = '#ff8fab'; // inner pink ears
+                ctx.fillRect(wx - 1, wy - 6 + bob - hop, 1, 2);
+                ctx.fillRect(wx + 1, wy - 6 + bob - hop, 1, 2);
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(wx + 2, wy - 1 + bob - hop, 1, 1);
                 break;
+            }
 
             case RaceId.PENGUIN:
-                ctx.fillStyle = '#0d1b2a';
+                ctx.fillStyle = '#0f172a';
+                ctx.fillRect(wx - 4, wy - 6 + bob, 8, 9);
+                ctx.fillStyle = '#1e293b';
                 ctx.fillRect(wx - 3, wy - 5 + bob, 6, 7);
-                ctx.fillStyle = '#f8f9fa';
+                ctx.fillStyle = '#e2ecf5'; // shaded belly
                 ctx.fillRect(wx - 1, wy - 2 + bob, 3, 4);
-                ctx.fillStyle = '#ff9f1c'; // beak
-                ctx.fillRect(wx + 2, wy - 4 + bob, 2, 1);
-                ctx.fillStyle = '#111111';
-                ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx, wy - 2 + bob, 2, 3);
+                ctx.fillStyle = '#ff9f1c'; // beak & feet
+                ctx.fillRect(wx + 3, wy - 4 + bob, 2, 1);
+                ctx.fillRect(wx - 2, wy + 2 + step, 2, 1);
+                ctx.fillRect(wx + 1, wy + 2 - step, 2, 1);
+                ctx.fillStyle = '#0f172a';
+                ctx.fillRect(wx + 2, wy - 4 + bob, 1, 1);
                 break;
 
             case RaceId.SCORPION:
-                ctx.fillStyle = '#3b2416';
-                ctx.fillRect(wx - 4, wy - 2 + bob, 8, 4);
-                ctx.fillStyle = '#9c6644';
-                ctx.fillRect(wx - 3, wy - 1 + bob, 6, 2);
-                ctx.fillStyle = '#ffd166'; // curved venom stinger
-                ctx.fillRect(wx - 5, wy - 5 + bob, 2, 4);
-                ctx.fillRect(wx - 3, wy - 6 + bob, 2, 2);
+                ctx.fillStyle = '#2d180e';
+                ctx.fillRect(wx - 5, wy - 3 + bob, 10, 5);
+                ctx.fillRect(wx - 6, wy - 7 + bob, 4, 5);
+                ctx.fillStyle = '#9e653a';
+                ctx.fillRect(wx - 4, wy - 2 + bob, 8, 3);
+                ctx.fillStyle = '#e9b977'; // lit carapace segments
+                ctx.fillRect(wx - 3, wy - 2 + bob, 4, 1);
+                ctx.fillStyle = '#ffd166'; // glowing venom stinger
+                ctx.fillRect(wx - 5, wy - 6 + bob, 2, 4);
+                ctx.fillRect(wx - 3, wy - 7 + bob, 2, 2);
+                ctx.fillStyle = '#2d180e'; // pincers
+                ctx.fillRect(wx + 4, wy - 3 + bob, 2, 2);
                 break;
 
             case RaceId.TURTLE:
+                ctx.fillStyle = '#0f2e22';
+                ctx.fillRect(wx - 5, wy - 4 + bob, 10, 7);
                 ctx.fillStyle = '#1b4332';
                 ctx.fillRect(wx - 4, wy - 3 + bob, 8, 5);
                 ctx.fillStyle = '#2d6a4f';
-                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 3);
+                ctx.fillRect(wx - 4, wy - 3 + bob, 6, 4);
+                // Hex shell highlight pattern
                 ctx.fillStyle = '#74c69d';
-                ctx.fillRect(wx + 3, wy - 1 + bob, 3, 2);
+                ctx.fillRect(wx - 3, wy - 2 + bob, 2, 2);
+                ctx.fillRect(wx, wy - 2 + bob, 2, 2);
+                // Head & flipper
+                ctx.fillStyle = '#52b788';
+                ctx.fillRect(wx + 4, wy - 1 + bob, 3, 2);
+                ctx.fillStyle = '#0f2e22';
+                ctx.fillRect(wx + 6, wy - 1 + bob, 1, 1);
                 break;
 
             case RaceId.SLIME: {
                 const squish = Math.round(Math.sin(elapsedTime * 7 + e.id));
-                ctx.fillStyle = '#0077b6';
-                ctx.fillRect(wx - 4 - (squish > 0 ? 1 : 0), wy - 3 + squish, 8 + (squish > 0 ? 2 : 0), 5 - squish);
+                ctx.fillStyle = '#0a3f5c';
+                ctx.fillRect(wx - 5 - (squish > 0 ? 1 : 0), wy - 4 + squish, 10 + (squish > 0 ? 2 : 0), 7 - squish);
+                ctx.fillStyle = '#2694bd';
+                ctx.fillRect(wx - 4, wy - 3 + squish, 8, 5 - squish);
                 ctx.fillStyle = '#48bfe3';
-                ctx.fillRect(wx - 3, wy - 2 + squish, 6, 4 - squish);
-                ctx.fillStyle = '#caf0f8';
-                ctx.fillRect(wx - 2, wy - 2 + squish, 2, 1);
-                ctx.fillStyle = '#111111';
+                ctx.fillRect(wx - 4, wy - 3 + squish, 6, 4 - squish);
+                ctx.fillStyle = '#c8f7ff';
+                ctx.fillRect(wx - 3, wy - 2 + squish, 2, 1);
+                ctx.fillStyle = '#0a2233';
                 ctx.fillRect(wx - 1, wy - 1 + squish, 1, 1);
                 ctx.fillRect(wx + 1, wy - 1 + squish, 1, 1);
                 break;
             }
 
             case RaceId.UNICORN:
-                ctx.fillStyle = '#ced4da';
+                ctx.fillStyle = '#5a6c82'; // cool sel-out
+                ctx.fillRect(wx - 6, wy - 6 + bob, 11, 8);
+                ctx.fillRect(wx + 1, wy - 9 + bob, 5, 6);
+                ctx.fillStyle = '#e2eaf2';
                 ctx.fillRect(wx - 5, wy - 5 + bob, 9, 6);
-                ctx.fillStyle = '#f8f9fa';
-                ctx.fillRect(wx - 4, wy - 4 + bob, 8, 5);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx - 5, wy - 5 + bob, 7, 4);
                 ctx.fillRect(wx + 2, wy - 8 + bob, 3, 5);
-                ctx.fillStyle = '#ffd166'; // golden horn
-                ctx.fillRect(wx + 4, wy - 11 + bob, 1, 4);
-                ctx.fillStyle = '#ff8fab'; // pastel mane
-                ctx.fillRect(wx + 1, wy - 8 + bob, 2, 3);
+                // Golden horn
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx + 4, wy - 12 + bob, 1, 4);
+                ctx.fillStyle = '#fff9db';
+                ctx.fillRect(wx + 4, wy - 12 + bob, 1, 1);
+                // Pastel rainbow mane & tail
+                ctx.fillStyle = '#ff8fab';
+                ctx.fillRect(wx + 1, wy - 8 + bob, 2, 2);
                 ctx.fillStyle = '#72efdd';
-                ctx.fillRect(wx - 5, wy - 4 + bob, 2, 3);
+                ctx.fillRect(wx + 1, wy - 6 + bob, 1, 2);
+                ctx.fillRect(wx - 6, wy - 4 + bob, 2, 3);
+                ctx.fillStyle = '#2b3a4a';
+                ctx.fillRect(wx + 4, wy - 7 + bob, 1, 1);
                 break;
 
             case RaceId.ENT:
-                ctx.fillStyle = '#3b2416';
-                ctx.fillRect(wx - 6, wy - 12 + bob, 12, 15);
-                ctx.fillStyle = '#5c4033';
-                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 12);
-                ctx.fillStyle = '#2d9b72'; // mossy leaf crown
-                ctx.fillRect(wx - 7, wy - 14 + bob, 14, 5);
+                ctx.fillStyle = '#24150e';
+                ctx.fillRect(wx - 7, wy - 13 + bob, 14, 17);
+                ctx.fillStyle = '#4a3222';
+                ctx.fillRect(wx - 6, wy - 11 + bob, 12, 14);
+                ctx.fillStyle = '#6f4e37';
+                ctx.fillRect(wx - 5, wy - 10 + bob, 7, 11);
+                // 3-tier mossy leaf crown
+                ctx.fillStyle = '#102a1d';
+                ctx.fillRect(wx - 8, wy - 15 + bob, 16, 6);
+                ctx.fillStyle = '#2d9b72';
+                ctx.fillRect(wx - 7, wy - 14 + bob, 14, 4);
+                ctx.fillStyle = '#74d6a8';
+                ctx.fillRect(wx - 6, wy - 14 + bob, 8, 2);
                 ctx.fillStyle = '#72efdd'; // glowing forest eyes
                 ctx.fillRect(wx - 2, wy - 8 + bob, 1, 1);
                 ctx.fillRect(wx + 2, wy - 8 + bob, 1, 1);
@@ -2666,91 +2807,133 @@ export class Renderer {
 
             case RaceId.GRIFFIN: {
                 const gw = Math.round(Math.sin(elapsedTime * 11 + e.id) * 2.5);
+                ctx.fillStyle = '#331c10';
+                ctx.fillRect(wx - 11, wy - 9 + gw, 8, 6);
+                ctx.fillRect(wx + 3, wy - 9 + gw, 8, 6);
+                ctx.fillRect(wx - 5, wy - 7 + bob, 10, 9);
                 ctx.fillStyle = '#6f4e37';
                 ctx.fillRect(wx - 10, wy - 8 + gw, 6, 4);
                 ctx.fillRect(wx + 4, wy - 8 + gw, 6, 4);
-                ctx.fillStyle = '#d4a373';
+                ctx.fillStyle = '#c99768';
                 ctx.fillRect(wx - 4, wy - 6 + bob, 8, 7);
+                ctx.fillStyle = '#edd0a3';
+                ctx.fillRect(wx - 4, wy - 6 + bob, 6, 4);
                 ctx.fillStyle = '#f8f9fa';
-                ctx.fillRect(wx + 1, wy - 9 + bob, 4, 4);
-                ctx.fillStyle = '#ffd166';
-                ctx.fillRect(wx + 4, wy - 8 + bob, 2, 2);
+                ctx.fillRect(wx + 1, wy - 10 + bob, 4, 5);
+                ctx.fillStyle = '#ffd166'; // hooked eagle beak
+                ctx.fillRect(wx + 5, wy - 8 + bob, 2, 2);
+                ctx.fillStyle = '#1b1613';
+                ctx.fillRect(wx + 3, wy - 9 + bob, 1, 1);
                 break;
             }
 
             case RaceId.YETI:
-                ctx.fillStyle = '#adb5bd';
+                ctx.fillStyle = '#475e75';
+                ctx.fillRect(wx - 7, wy - 12 + bob, 14, 16);
+                ctx.fillStyle = '#b9ccde';
                 ctx.fillRect(wx - 6, wy - 11 + bob, 12, 14);
-                ctx.fillStyle = '#f8f9fa';
-                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 12);
-                ctx.fillStyle = '#48bfe3'; // icy glowing eyes
-                ctx.fillRect(wx - 2, wy - 8 + bob, 1, 1);
-                ctx.fillRect(wx + 2, wy - 8 + bob, 1, 1);
+                ctx.fillStyle = '#f2f7fc';
+                ctx.fillRect(wx - 5, wy - 10 + bob, 9, 11);
+                ctx.fillStyle = '#48bfe3'; // glowing ice eyes
+                ctx.fillRect(wx - 2, wy - 8 + bob, 2, 1);
+                ctx.fillRect(wx + 2, wy - 8 + bob, 2, 1);
                 break;
 
             case RaceId.DIREWOLF:
-                ctx.fillStyle = '#161722';
+                ctx.fillStyle = '#0e101c';
+                ctx.fillRect(wx - 7, wy - 6 + bob, 14, 9);
+                ctx.fillStyle = '#25283d';
                 ctx.fillRect(wx - 6, wy - 5 + bob, 12, 7);
-                ctx.fillStyle = '#2b2d42';
-                ctx.fillRect(wx - 5, wy - 4 + bob, 10, 5);
-                ctx.fillStyle = '#9b5de5'; // fierce violet eyes
+                ctx.fillStyle = '#4a4e69';
+                ctx.fillRect(wx - 5, wy - 5 + bob, 8, 3);
+                ctx.fillStyle = '#c77dff'; // fierce glowing violet eyes
                 ctx.fillRect(wx + 3, wy - 4 + bob, 2, 1);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(wx + 5, wy - 2 + bob, 1, 1);
                 break;
 
             case RaceId.WISP: {
                 const hover = Math.round(Math.sin(elapsedTime * 5 + e.id) * 2.5);
-                ctx.fillStyle = 'rgba(114, 239, 221, 0.32)';
-                ctx.fillRect(wx - 4, wy - 8 + hover, 8, 8);
+                const orb = Math.sin(elapsedTime * 4 + e.id) * 4;
+                ctx.fillStyle = 'rgba(114, 239, 221, 0.28)';
+                ctx.fillRect(wx - 5, wy - 9 + hover, 10, 10);
+                ctx.fillStyle = '#48bfe3';
+                ctx.fillRect(wx - 3, wy - 7 + hover, 6, 6);
                 ctx.fillStyle = '#72efdd';
                 ctx.fillRect(wx - 2, wy - 6 + hover, 4, 4);
-                ctx.fillStyle = '#fff3b0';
+                ctx.fillStyle = '#ffffff';
                 ctx.fillRect(wx - 1, wy - 5 + hover, 2, 2);
+                ctx.fillStyle = '#fff3b0'; // orbiting sparkle
+                ctx.fillRect(wx + Math.round(orb), wy - 7 + hover, 1, 1);
                 break;
             }
 
             case RaceId.PHOENIX: {
                 const pw = Math.round(Math.sin(elapsedTime * 12 + e.id) * 3);
-                ctx.fillStyle = 'rgba(255, 109, 0, 0.28)';
-                ctx.fillRect(wx - 10, wy - 10, 20, 14);
+                ctx.fillStyle = 'rgba(255, 109, 0, 0.26)';
+                ctx.fillRect(wx - 12, wy - 12, 24, 18);
+                // Sel-out crimson wing silhouettes
+                ctx.fillStyle = '#4a0a0a';
+                ctx.fillRect(wx - 13, wy - 9 + pw, 9, 6);
+                ctx.fillRect(wx + 4, wy - 9 + pw, 9, 6);
                 ctx.fillStyle = '#e63946';
                 ctx.fillRect(wx - 12, wy - 8 + pw, 8, 4);
                 ctx.fillRect(wx + 4, wy - 8 + pw, 8, 4);
                 ctx.fillStyle = '#ff9f1c';
+                ctx.fillRect(wx - 10, wy - 7 + pw, 6, 2);
+                ctx.fillRect(wx + 4, wy - 7 + pw, 6, 2);
+                // Glowing golden body & crest
+                ctx.fillStyle = '#4a0a0a';
+                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 11);
+                ctx.fillStyle = '#ff6d00';
                 ctx.fillRect(wx - 4, wy - 9 + bob, 8, 9);
                 ctx.fillStyle = '#ffd166';
                 ctx.fillRect(wx - 2, wy - 7 + bob, 4, 5);
-                ctx.fillRect(wx - 3, wy - 11 + bob, 6, 2);
+                ctx.fillRect(wx - 3, wy - 12 + bob, 6, 2);
+                // Flowing flame tail plumes
+                ctx.fillStyle = '#fff3b0';
+                ctx.fillRect(wx - 2, wy + 1 + bob, 1, 4);
+                ctx.fillRect(wx + 1, wy + 1 + bob, 1, 3);
                 break;
             }
 
             case RaceId.KRAKEN: {
                 const tent = Math.round(Math.sin(elapsedTime * 6 + e.id) * 2);
-                ctx.fillStyle = 'rgba(232, 249, 255, 0.35)';
-                ctx.fillRect(wx - 12, wy + 2, 24, 3);
-                ctx.fillStyle = '#3c096c';
-                ctx.fillRect(wx - 11, wy - 2 + tent, 4, 7);
-                ctx.fillRect(wx + 7, wy - 2 - tent, 4, 7);
+                ctx.fillStyle = 'rgba(232, 249, 255, 0.42)';
+                ctx.fillRect(wx - 14, wy + 2, 28, 3);
+                ctx.fillStyle = '#22063d'; // deep royal purple sel-out
+                ctx.fillRect(wx - 12, wy - 2 + tent, 5, 8);
+                ctx.fillRect(wx + 7, wy - 2 - tent, 5, 8);
+                ctx.fillRect(wx - 8, wy - 13 + bob, 16, 16);
                 ctx.fillStyle = '#5a189a';
+                ctx.fillRect(wx - 11, wy - 1 + tent, 3, 6);
+                ctx.fillRect(wx + 8, wy - 1 - tent, 3, 6);
                 ctx.fillRect(wx - 7, wy - 12 + bob, 14, 14);
                 ctx.fillStyle = '#7b2cbf';
-                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 10);
-                ctx.fillStyle = '#ffd166';
-                ctx.fillRect(wx - 4, wy - 5 + bob, 2, 2);
-                ctx.fillRect(wx + 2, wy - 5 + bob, 2, 2);
+                ctx.fillRect(wx - 5, wy - 10 + bob, 9, 9);
+                ctx.fillStyle = '#c77dff';
+                ctx.fillRect(wx - 4, wy - 10 + bob, 4, 3);
+                ctx.fillStyle = '#ffd166'; // fierce abyssal eyes
+                ctx.fillRect(wx - 4, wy - 5 + bob, 3, 2);
+                ctx.fillRect(wx + 1, wy - 5 + bob, 3, 2);
                 break;
             }
 
             case RaceId.HYDRA: {
                 const sw = Math.round(Math.sin(elapsedTime * 5 + e.id) * 1.5);
-                ctx.fillStyle = '#0e241a';
+                ctx.fillStyle = '#0a2419';
+                ctx.fillRect(wx - 8, wy - 7 + bob, 16, 12);
+                ctx.fillRect(wx - 9, wy - 14 + sw, 6, 10);
+                ctx.fillRect(wx - 3, wy - 16 - sw, 6, 11);
+                ctx.fillRect(wx + 3, wy - 14 + sw, 6, 10);
+                ctx.fillStyle = '#1e593e';
                 ctx.fillRect(wx - 7, wy - 6 + bob, 14, 10);
-                ctx.fillStyle = '#1b5139';
-                ctx.fillRect(wx - 6, wy - 5 + bob, 12, 8);
-                // 3 serpentine necks & glowing green eyes
                 ctx.fillRect(wx - 8, wy - 13 + sw, 4, 9);
                 ctx.fillRect(wx - 2, wy - 15 - sw, 4, 10);
                 ctx.fillRect(wx + 4, wy - 13 + sw, 4, 9);
-                ctx.fillStyle = '#80ed99';
+                ctx.fillStyle = '#40916c';
+                ctx.fillRect(wx - 5, wy - 5 + bob, 8, 4);
+                ctx.fillStyle = '#80ed99'; // glowing venom eyes
                 ctx.fillRect(wx - 7, wy - 12 + sw, 2, 1);
                 ctx.fillRect(wx - 1, wy - 14 - sw, 2, 1);
                 ctx.fillRect(wx + 5, wy - 12 + sw, 2, 1);
@@ -2760,15 +2943,21 @@ export class Renderer {
             case RaceId.FROSTWYRM: {
                 const fw = Math.round(Math.sin(elapsedTime * 10 + e.id) * 3);
                 ctx.fillStyle = 'rgba(144, 224, 239, 0.28)';
-                ctx.fillRect(wx - 10, wy - 10, 20, 16);
+                ctx.fillRect(wx - 12, wy - 11, 24, 18);
+                ctx.fillStyle = '#083358';
+                ctx.fillRect(wx - 13, wy - 10 + fw, 10, 7);
+                ctx.fillRect(wx + 3, wy - 10 + fw, 10, 7);
+                ctx.fillRect(wx - 6, wy - 12 + bob, 12, 14);
                 ctx.fillStyle = '#0077b6';
                 ctx.fillRect(wx - 12, wy - 9 + fw, 8, 5);
                 ctx.fillRect(wx + 4, wy - 9 + fw, 8, 5);
-                ctx.fillStyle = '#48bfe3';
+                ctx.fillStyle = '#38a3d1';
                 ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
                 ctx.fillStyle = '#caf0f8';
                 ctx.fillRect(wx - 2, wy - 6 + bob, 4, 5);
                 ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx - 4, wy - 13 + bob, 2, 2);
+                ctx.fillRect(wx + 2, wy - 13 + bob, 2, 2);
                 ctx.fillRect(wx + 1, wy - 8 + bob, 2, 1);
                 break;
             }
