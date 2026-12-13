@@ -56,6 +56,7 @@ export class SaveManager {
             successionCount: v.successionCount,
             leaderName: v.leaderName,
             leaderRating: v.leaderRating,
+            knownNodes: Array.isArray(v.knownNodes) ? v.knownNodes.slice(0, 48) : [],
             resources: { ...v.resources },
             tiles: Array.from(v.tiles),
             diplomacy: Array.from(v.diplomacy.entries()),
@@ -214,6 +215,7 @@ export class SaveManager {
                 if (typeof sv.successionCount === 'number') v.successionCount = sv.successionCount;
                 if (sv.leaderName) v.leaderName = sv.leaderName;
                 if (typeof sv.leaderRating === 'number') v.leaderRating = sv.leaderRating;
+                if (Array.isArray(sv.knownNodes)) v.knownNodes = sv.knownNodes;
                 v.resources = { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, ...sv.resources };
                 idMap.set(sv.id, v.id);
 

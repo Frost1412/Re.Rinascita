@@ -834,6 +834,13 @@ export class Renderer {
                         ctx.fillStyle = '#fff3b0';
                         ctx.fillRect(cx, cy - 2 + bobY, 1, 1);
                     }
+                } else if (tile.type === TileType.SHALLOW_WATER && h < 0.045) {
+                    // Subtle swimming underwater fish silhouette
+                    const fx = cx + Math.round(Math.sin(elapsedTime * 1.6 + x * 1.3 + y) * 4);
+                    const fy = cy + Math.round(Math.cos(elapsedTime * 1.1 + y * 1.5) * 2);
+                    ctx.fillStyle = 'rgba(12, 54, 78, 0.36)';
+                    ctx.fillRect(fx - 2, fy, 4, 2);
+                    ctx.fillRect(fx + (Math.cos(elapsedTime * 1.6 + x * 1.3 + y) >= 0 ? -4 : 2), fy, 2, 1);
                 } else if (tile.type === TileType.SAND) {
                     // Iconic coastal palm trees near shore & desert cacti further inland!
                     if (h > 0.92 && tile.elevation > 0.36) {
@@ -904,12 +911,19 @@ export class Renderer {
 
     _drawCloudShadows(ctx, elapsedTime) {
         const w = this.world.pixelWidth;
-        ctx.fillStyle = 'rgba(8, 22, 32, 0.11)';
         for (let i = 0; i < this.clouds.length; i++) {
             const c = this.clouds[i];
-            const x = ((c.x + elapsedTime * c.speed) % (w + c.w)) - c.w;
-            ctx.fillRect(Math.floor(x), c.y + 14, c.w, c.h - 28);
-            ctx.fillRect(Math.floor(x) + 26, c.y, c.w - 52, c.h);
+            const x = Math.floor(((c.x + elapsedTime * c.speed) % (w + c.w)) - c.w);
+            // Soft layered organic cloud silhouette (no harsh rectangle edges)
+            ctx.fillStyle = 'rgba(8, 22, 34, 0.055)';
+            ctx.beginPath();
+            ctx.ellipse(x + c.w * 0.5, c.y + c.h * 0.5, c.w * 0.52, c.h * 0.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(8, 22, 34, 0.065)';
+            ctx.beginPath();
+            ctx.ellipse(x + c.w * 0.34, c.y + c.h * 0.44, c.w * 0.3, c.h * 0.34, 0, 0, Math.PI * 2);
+            ctx.ellipse(x + c.w * 0.64, c.y + c.h * 0.54, c.w * 0.28, c.h * 0.32, 0, 0, Math.PI * 2);
+            ctx.fill();
         }
     }
 
@@ -2282,6 +2296,118 @@ export class Renderer {
                 }
                 break;
             }
+            case BuildingType.WOOD_HUT: {
+                ctx.fillStyle = '#2f1f14'; ctx.fillRect(px + 2, py + 6, 12, 9);
+                ctx.fillStyle = '#8d6e63'; ctx.fillRect(px + 3, py + 7, 10, 7);
+                ctx.fillStyle = '#5c4033'; ctx.fillRect(px + 1, py + 3, 14, 5);
+                ctx.fillStyle = '#b07d4f'; ctx.fillRect(px + 10, py + 11, 5, 3);
+                break;
+            }
+            case BuildingType.HUNTER_POST: {
+                ctx.fillStyle = '#2f1f14'; ctx.fillRect(px + 2, py + 5, 11, 10);
+                ctx.fillStyle = '#a47148'; ctx.fillRect(px + 3, py + 6, 9, 8);
+                ctx.fillStyle = '#6f4518'; ctx.fillRect(px + 1, py + 2, 13, 4);
+                ctx.fillStyle = '#e63946'; ctx.fillRect(px + 12, py + 7, 3, 5);
+                break;
+            }
+            case BuildingType.TOTEM: {
+                ctx.fillStyle = '#2d1c10'; ctx.fillRect(px + 6, py - 2, 4, 17);
+                ctx.fillStyle = '#7f4f24'; ctx.fillRect(px + 7, py - 1, 2, 15);
+                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 5, py + 1, 6, 2);
+                ctx.fillStyle = '#72efdd'; ctx.fillRect(px + 6, py + 5, 4, 2);
+                break;
+            }
+            case BuildingType.SCOUT_POST: {
+                ctx.fillStyle = '#263826'; ctx.fillRect(px + 2, py + 5, 12, 10);
+                ctx.fillStyle = '#588157'; ctx.fillRect(px + 3, py + 6, 10, 8);
+                ctx.fillStyle = '#dad7cd'; ctx.fillRect(px + 1, py + 2, 14, 4);
+                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 11, py - 4, 1, 7);
+                ctx.fillRect(px + 12, py - 4, 4, 3);
+                break;
+            }
+            case BuildingType.GRANARY: {
+                ctx.fillStyle = '#3b2416'; ctx.fillRect(px + 2, py + 3, 12, 12);
+                ctx.fillStyle = '#ddb892'; ctx.fillRect(px + 3, py + 4, 10, 10);
+                ctx.fillStyle = '#b08968'; ctx.fillRect(px + 1, py + 1, 14, 4);
+                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 5, py + 8, 6, 2);
+                break;
+            }
+            case BuildingType.QUARRY: {
+                ctx.fillStyle = '#2b3035'; ctx.fillRect(px + 1, py + 6, 14, 9);
+                ctx.fillStyle = '#6c757d'; ctx.fillRect(px + 2, py + 7, 12, 7);
+                ctx.fillStyle = '#adb5bd'; ctx.fillRect(px + 3, py + 5, 5, 4);
+                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 9, py + 9, 3, 2);
+                break;
+            }
+            case BuildingType.SMITHY: {
+                ctx.fillStyle = '#1e2226'; ctx.fillRect(px + 1, py + 5, 14, 10);
+                ctx.fillStyle = '#495057'; ctx.fillRect(px + 2, py + 6, 12, 8);
+                ctx.fillStyle = '#e85d04'; ctx.fillRect(px + 4, py + 9, 4, 4);
+                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 5, py + 10, 2, 2);
+                ctx.fillStyle = '#343a40'; ctx.fillRect(px + 10, py - 2, 3, 7);
+                break;
+            }
+            case BuildingType.GUILD_HALL: {
+                ctx.fillStyle = '#2d261a'; ctx.fillRect(px + 1, py + 3, 14, 12);
+                ctx.fillStyle = '#f4f1de'; ctx.fillRect(px + 2, py + 4, 12, 10);
+                ctx.fillStyle = '#c9a227'; ctx.fillRect(px, py + 1, 16, 4);
+                ctx.fillStyle = v.color; ctx.fillRect(px + 6, py + 8, 4, 6);
+                break;
+            }
+            case BuildingType.OBSERVATORY: {
+                ctx.fillStyle = '#1b263b'; ctx.fillRect(px + 2, py + 5, 12, 10);
+                ctx.fillStyle = '#e9ecef'; ctx.fillRect(px + 3, py + 6, 10, 8);
+                ctx.fillStyle = '#3a86ff'; ctx.fillRect(px + 3, py, 10, 6);
+                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 9, py - 3, 5, 2);
+                break;
+            }
+            case BuildingType.FOUNDRY: {
+                ctx.fillStyle = '#161a1d'; ctx.fillRect(px + 1, py + 4, 14, 11);
+                ctx.fillStyle = '#343a40'; ctx.fillRect(px + 2, py + 5, 12, 9);
+                ctx.fillStyle = '#f77f00'; ctx.fillRect(px + 4, py + 8, 5, 4);
+                ctx.fillStyle = '#495057'; ctx.fillRect(px + 10, py - 5, 3, 10);
+                ctx.fillStyle = '#ced4da'; ctx.fillRect(px + 9, py - 7, 4, 2);
+                break;
+            }
+            case BuildingType.POWER_PLANT: {
+                ctx.fillStyle = '#182428'; ctx.fillRect(px + 1, py + 4, 14, 11);
+                ctx.fillStyle = '#4a5759'; ctx.fillRect(px + 2, py + 5, 12, 9);
+                ctx.fillStyle = Math.sin(elapsedTime * 6) > 0 ? '#72efdd' : '#48bfe3';
+                ctx.fillRect(px + 4, py - 3, 3, 8);
+                ctx.fillRect(px + 9, py - 3, 3, 8);
+                break;
+            }
+            case BuildingType.HOSPITAL: {
+                ctx.fillStyle = '#2b2d42'; ctx.fillRect(px + 2, py + 4, 12, 11);
+                ctx.fillStyle = '#f8f9fa'; ctx.fillRect(px + 3, py + 5, 10, 9);
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(px + 7, py + 6, 2, 6);
+                ctx.fillRect(px + 5, py + 8, 6, 2);
+                break;
+            }
+            case BuildingType.SOLAR_SPIRE: {
+                ctx.fillStyle = '#1e2c3a'; ctx.fillRect(px + 4, py + 6, 8, 9);
+                ctx.fillStyle = '#f8f9fa'; ctx.fillRect(px + 5, py - 2, 6, 15);
+                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 6, py - 6, 4, 5);
+                ctx.fillStyle = '#fff3b0'; ctx.fillRect(px + 7, py - 8, 2, 3);
+                break;
+            }
+            case BuildingType.QUANTUM_CORE: {
+                ctx.fillStyle = '#0d1b2a'; ctx.fillRect(px + 1, py + 3, 14, 12);
+                ctx.fillStyle = '#1d3557'; ctx.fillRect(px + 2, py + 4, 12, 10);
+                ctx.fillStyle = Math.sin(elapsedTime * 7) > 0 ? '#ffffff' : '#48bfe3';
+                ctx.fillRect(px + 5, py - 2, 6, 9);
+                ctx.fillStyle = '#72efdd'; ctx.fillRect(px + 3, py + 6, 10, 2);
+                break;
+            }
+            case BuildingType.SHIELD_DOME: {
+                ctx.fillStyle = '#162c36'; ctx.fillRect(px + 2, py + 7, 12, 8);
+                ctx.fillStyle = 'rgba(114, 239, 221, 0.42)';
+                ctx.fillRect(px + 1, py + 1, 14, 11);
+                ctx.fillRect(px + 3, py - 2, 10, 4);
+                ctx.fillStyle = '#e0fbfc'; ctx.fillRect(px + 4, py, 3, 2);
+                break;
+            }
         }
     }
 
@@ -2336,6 +2462,44 @@ export class Renderer {
             const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
             const isSwimming = Boolean(onTile && onTile.isWater() && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
             const isSailing = Boolean(onTile && onTile.isWater() && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+
+            // Subtle footstep dust puff when briskly moving on dry land
+            if (isMoving && !isSailing && !isSwimming && frame8 === 0 && onTile && (onTile.type === TileType.SAND || onTile.type === TileType.GRASS)) {
+                ctx.fillStyle = onTile.type === TileType.SAND ? 'rgba(240, 218, 152, 0.55)' : 'rgba(220, 232, 215, 0.42)';
+                ctx.fillRect(wx - e.facing * 4, wy + 2, 2, 2);
+            }
+
+            // Crisp combat slash arc when actively swinging weapon
+            if (fighting && swingPhase > 0.45 && !isSailing) {
+                ctx.fillStyle = e.role === 'leader' || e.getGearTier(ai) === 'gold' ? 'rgba(255, 232, 130, 0.85)' : 'rgba(240, 248, 255, 0.82)';
+                const sx = wx + e.facing * 6;
+                ctx.fillRect(sx, wy - 7 + bob, 2, 4);
+                ctx.fillRect(sx + e.facing * 1, wy - 5 + bob, 2, 4);
+            }
+
+            // Scout explorer visual kit: leather backpack + floating spyglass / glowing report scroll!
+            if (e.role === 'scout' && !isSailing) {
+                ctx.fillStyle = '#6f4e37';
+                ctx.fillRect(wx - e.facing * 4, wy - 5 + bob, 2, 4);
+                ctx.fillStyle = '#d4a373';
+                ctx.fillRect(wx - e.facing * 4, wy - 4 + bob, 1, 2);
+                if (this.camera.zoom >= 1.2) {
+                    if (e.scoutPhase === 'return' || e.memory?.intent === 'report') {
+                        // Glowing report scroll carried back to the King
+                        ctx.fillStyle = '#fff3b0';
+                        ctx.fillRect(wx - 2, wy - 14 + bob, 5, 4);
+                        ctx.fillStyle = '#c9a227';
+                        ctx.fillRect(wx - 2, wy - 14 + bob, 5, 1);
+                        ctx.fillRect(wx - 1, wy - 12 + bob, 3, 1);
+                    } else if (e.scoutPhase === 'explore') {
+                        // Golden spyglass icon
+                        ctx.fillStyle = '#f0c96c';
+                        ctx.fillRect(wx - 2, wy - 13 + bob, 5, 2);
+                        ctx.fillStyle = '#72efdd';
+                        ctx.fillRect(wx + 2, wy - 13 + bob, 1, 2);
+                    }
+                }
+            }
 
             // Hover / Locked Focus highlight box behind sprite
             const isHovered = hovered && e.id === hovered.id;

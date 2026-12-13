@@ -440,6 +440,19 @@ export class AISystem {
                 v.refreshRulerStatus(curLeader.getLeaderScore());
             }
 
+            // Appoint 1–2 dedicated Scouts (prefers 'explorer' / 'brave' personality, boosted by ScoutPost)
+            const scoutCap = v.countBuildings(BuildingType.SCOUT_POST) > 0 ? 2 : (members.length >= 6 ? 1 : 0);
+            let scoutCount = 0;
+            for (const m of members) if (m.role === 'scout') scoutCount++;
+            if (scoutCount < scoutCap && members.length >= 4) {
+                const candidate = members.find((m) => m.role === 'worker' && (m.personality === 'explorer' || m.personality === 'brave'))
+                    || members.find((m) => m.role === 'worker');
+                if (candidate) {
+                    candidate.role = 'scout';
+                    candidate.scoutPhase = 'depart';
+                }
+            }
+
             // Periodic society stability drift based on ruler competence
             if (Math.random() < dt * 0.14) {
                 if (v.leaderRating >= 7.5) {

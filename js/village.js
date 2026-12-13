@@ -5,7 +5,7 @@
 
 import { TileType } from './config.js';
 import { RACES } from './race.js';
-import { Building, BUILDING_DEFS, BuildingType } from './building.js';
+import { Building, BUILDING_DEFS, BUILDING_ERA_RULES, BuildingType, isBuildingAllowedInTier } from './building.js';
 import { MAX_TECH_TIER, TECH_THRESHOLDS, getTechNode } from './techTree.js';
 
 let nextVillageId = 1;
@@ -84,6 +84,9 @@ export class Village {
             bannerBearerId: null,
             corralIds: [],
         };
+        /** Kingdom Scout Intel reported back to the King at Town Hall */
+        this.knownNodes = [];       // [{ kind: 'gold'|'iron'|'crystal'|'land'|'threat', x, y, discoveredAt }]
+        this.exploredCells = new Set(); // Coarse 8x8 sector keys explored by scouts
 
         // Place initial Town Hall & claim starter radius
         const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);
@@ -176,27 +179,31 @@ export class Village {
 
         if (this.techLevel >= MAX_TECH_TIER) return false;
         this.techPoints += amount * this.getRulerModifiers().techMult;
-        const needed = this.nextTechCost;
+        const fast = Boolean(world?.laws?.fastEvolution);
+        const eraCosts = [0, 45, 110, 210, 360, 580];
+        const needed = fast ? Math.max(12, Math.round((this.nextTechCost || 25) * 0.5)) : (eraCosts[this.techLevel] ?? this.nextTechCost);
         if (needed <= 0 || this.techPoints < needed) return false;
 
-        // Check real-world material requirements for each next era
+        // Hard Era Gates: real population, resources & iconic era buildings (bypassed only by Fast Evolution law)
         const r = this.resources;
         const nextTier = this.techLevel + 1;
-        const canAdvance =
-            nextTier === 2 ? (r.wood >= 8 && r.stone >= 4) :
-            nextTier === 3 ? (r.stone >= 10 && (r.iron >= 1 || r.wood >= 24)) :
-            nextTier === 4 ? (r.gold >= 1 || r.stone >= 30) :
-            nextTier === 5 ? (r.iron >= 3 && r.gold >= 1) :
-            nextTier === 6 ? (r.crystal >= 1) :
-            true;
-
-        if (!canAdvance) return false;
-        // Soft-gate by iconic era buildings (bypass if massively stocked on techPoints so tests/long worlds never stall forever)
-        const missingBld = this.getMissingBuildingsForNextTier();
-        if (missingBld.length > 0 && this.techPoints < needed * 1.35) return false;
+        if (!fast) {
+            const canAdvance =
+                nextTier === 2 ? (this.population >= 8 && r.wood >= 20 && r.stone >= 10) :
+                nextTier === 3 ? (this.population >= 14 && r.wood >= 35 && r.stone >= 22 && r.iron >= 4) :
+                nextTier === 4 ? (this.population >= 22 && r.stone >= 40 && r.iron >= 10 && r.gold >= 6) :
+                nextTier === 5 ? (this.population >= 30 && r.iron >= 18 && r.gold >= 12 && r.crystal >= 4) :
+                nextTier === 6 ? (this.population >= 40 && r.iron >= 25 && r.gold >= 18 && r.crystal >= 10) :
+                true;
+            if (!canAdvance) return false;
+            const missingBld = this.getMissingBuildingsForNextTier();
+            if (missingBld.length > 0) return false;
+        }
 
         this.techPoints -= needed;
         this.techLevel++;
+        // Automatically transform obsolete era-exclusive buildings flagged 'upgrade'
+        this.upgradeObsoleteBuildings();
         if (this.techLevel >= 2 && !this.hasBoats && r.wood >= 12) {
             this.hasBoats = true;
             r.wood -= 8;
@@ -206,6 +213,41 @@ export class Village {
         const node = this.techNode;
         world?.logEvent('tech', 'event.tech', `${this.name} → ${node.names.en}`);
         return true;
+    }
+
+    /** Upgrades obsolete buildings whose era policy is 'upgrade' into their successor architecture. */
+    upgradeObsoleteBuildings() {
+        let upgraded = 0;
+        for (const b of this.buildings) {
+            if (!b.constructed) continue;
+            const rule = BUILDING_ERA_RULES[b.type];
+            if (!rule || rule.maxTier === null || this.techLevel <= rule.maxTier) continue;
+            if (rule.obsoletePolicy === 'upgrade' && rule.upgradesTo && BUILDING_DEFS[rule.upgradesTo]) {
+                const nextDef = BUILDING_DEFS[rule.upgradesTo];
+                b.type = rule.upgradesTo;
+                b.maxHp = nextDef.maxHp;
+                b.hp = nextDef.maxHp;
+                b.buildWork = nextDef.buildWork;
+                b.progress = nextDef.buildWork;
+                upgraded++;
+            }
+        }
+        return upgraded;
+    }
+
+    /** Records intel discovered by a Scout once they physically return to Town Hall. */
+    recordScoutReport(reportItems, world) {
+        if (!Array.isArray(reportItems) || reportItems.length === 0) return 0;
+        let added = 0;
+        for (const item of reportItems) {
+            const exists = this.knownNodes.some((n) => n.kind === item.kind && Math.hypot(n.x - item.x, n.y - item.y) <= 3);
+            if (!exists) {
+                this.knownNodes.push({ ...item, discoveredAt: world?.tickCount ?? 0 });
+                added++;
+            }
+        }
+        if (this.knownNodes.length > 48) this.knownNodes.splice(0, this.knownNodes.length - 48);
+        return added;
     }
 
     recalcMaxPop() {
@@ -249,19 +291,28 @@ export class Village {
         const missing = [];
         if (next === 2) {
             if (!has(BuildingType.CAMPFIRE)) missing.push(BuildingType.CAMPFIRE);
-            if (!has(BuildingType.HOUSE)) missing.push(BuildingType.HOUSE);
+            if (!has(BuildingType.SCOUT_POST)) missing.push(BuildingType.SCOUT_POST);
+            if (!has(BuildingType.HOUSE, 2)) missing.push(BuildingType.HOUSE);
         } else if (next === 3) {
             if (!has(BuildingType.LIBRARY)) missing.push(BuildingType.LIBRARY);
-            if (!has(BuildingType.WORKSHOP)) missing.push(BuildingType.WORKSHOP);
+            if (!has(BuildingType.MINE)) missing.push(BuildingType.MINE);
+            if (!has(BuildingType.GRANARY)) missing.push(BuildingType.GRANARY);
+            if (!has(BuildingType.BARRACKS)) missing.push(BuildingType.BARRACKS);
         } else if (next === 4) {
-            if (!has(BuildingType.ACADEMY)) missing.push(BuildingType.ACADEMY);
-            if (!has(BuildingType.MONUMENT)) missing.push(BuildingType.MONUMENT);
-        } else if (next === 5) {
-            if (!has(BuildingType.WORKSHOP, 1)) missing.push(BuildingType.WORKSHOP);
             if (!has(BuildingType.MARKET)) missing.push(BuildingType.MARKET);
+            if (!has(BuildingType.SMITHY)) missing.push(BuildingType.SMITHY);
+            if (!has(BuildingType.ACADEMY)) missing.push(BuildingType.ACADEMY);
+            if (!has(BuildingType.WATCHTOWER)) missing.push(BuildingType.WATCHTOWER);
+        } else if (next === 5) {
+            if (!has(BuildingType.OBSERVATORY)) missing.push(BuildingType.OBSERVATORY);
+            if (!has(BuildingType.WORKSHOP)) missing.push(BuildingType.WORKSHOP);
+            if (!has(BuildingType.MONUMENT)) missing.push(BuildingType.MONUMENT);
+            if (!has(BuildingType.TURRET)) missing.push(BuildingType.TURRET);
         } else if (next === 6) {
+            if (!has(BuildingType.FOUNDRY)) missing.push(BuildingType.FOUNDRY);
+            if (!has(BuildingType.POWER_PLANT)) missing.push(BuildingType.POWER_PLANT);
             if (!has(BuildingType.PORTAL)) missing.push(BuildingType.PORTAL);
-            if (!has(BuildingType.WONDER)) missing.push(BuildingType.WONDER);
+            if (!has(BuildingType.HOSPITAL)) missing.push(BuildingType.HOSPITAL);
         }
         return missing;
     }
@@ -380,8 +431,17 @@ export class Village {
         }
 
         if (!desired) return;
+        // Enforce era-exclusive minTier / maxTier building eligibility!
+        if (!isBuildingAllowedInTier(desired, this.techLevel)) {
+            const rule = BUILDING_ERA_RULES[desired];
+            if (rule?.upgradesTo && isBuildingAllowedInTier(rule.upgradesTo, this.techLevel)) {
+                desired = rule.upgradesTo;
+            } else {
+                return;
+            }
+        }
         const def = BUILDING_DEFS[desired];
-        if (this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
+        if (!def || this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
 
         // Concentric 5-Ring City Zoning: pick the best tile matching this building's real urban role!
         const candidates = Array.from(this.tiles);

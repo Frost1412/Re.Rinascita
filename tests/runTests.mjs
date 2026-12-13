@@ -20,6 +20,7 @@ import { GodPowers } from '../js/godPowers.js';
 import { SaveManager } from '../js/saveManager.js';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
+import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier } from '../js/building.js';
 
 let passed = 0;
 let failed = 0;
@@ -311,6 +312,50 @@ test('Civil war persists across diplomacy cycles & SaveManager preserves kingdom
     SaveManager.deserialize({ world: w2, ai: ai2, camera: { fitToWorld() {} } }, snap);
     assert.strictEqual(ai2.villages.length, 2);
     assert.strictEqual(ai2.villages[0].kingdomId, ai2.villages[1].kingdomId, 'kingdomId must persist & remap across save/load');
+});
+
+test('36 Era Buildings defined with exclusive minTier/maxTier rules', () => {
+    const types = Object.values(BuildingType);
+    assert.strictEqual(types.length, 36, `Expected 36 building types, got ${types.length}`);
+    for (const t of types) {
+        assert.ok(BUILDING_DEFS[t], `Missing BUILDING_DEFS for ${t}`);
+        assert.ok(BUILDING_ERA_RULES[t], `Missing BUILDING_ERA_RULES for ${t}`);
+    }
+    assert.strictEqual(isBuildingAllowedInTier('campfire', 1), true);
+    assert.strictEqual(isBuildingAllowedInTier('campfire', 3), false);
+    assert.strictEqual(isBuildingAllowedInTier('solar_spire', 3), false);
+    assert.strictEqual(isBuildingAllowedInTier('solar_spire', 6), true);
+});
+
+test('Hard Era Gates block premature advancement unless fastEvolution is enabled', () => {
+    const w = new World(40, 40, 16);
+    const v = new Village('human', 20, 20, w);
+    v.population = 4;
+    v.resources.wood = 5;
+    v.resources.stone = 2;
+    assert.strictEqual(v.addTech(120, w), false, 'Should block T1->T2 without pop/resources/ScoutPost/Campfire');
+    assert.strictEqual(v.techLevel, 1);
+
+    // Fast Evolution law allows immediate testing bypass
+    w.laws.fastEvolution = true;
+    assert.strictEqual(v.addTech(200, w), true, 'fastEvolution should bypass hard era gate');
+    assert.strictEqual(v.techLevel, 2);
+});
+
+test('Scout records ore intel & delivers report upon returning to Town Hall', () => {
+    const w = new World(50, 50, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const v = new Village('human', 20, 20, w);
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+    const scout = new Entity('human', 20.5, 20.5, v.id);
+    scout.role = 'scout';
+    scout.scoutPhase = 'return';
+    scout.scoutMemory = [{ kind: 'gold', x: 34, y: 22 }];
+    scout._updateScout(0.2, ai, v);
+    assert.strictEqual(v.knownNodes.length, 1, 'Scout arriving at Town Hall must record gold node in village.knownNodes');
+    assert.strictEqual(v.knownNodes[0].kind, 'gold');
+    assert.strictEqual(scout.scoutMemory.length, 0, 'Scout memory should clear after reporting');
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Playfair+Display:wght@600;700;800&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=7.5" />
+    <link rel="stylesheet" href="./css/style.css?v=8.0" />
 </head>
 <body>
     <!-- Grand Cinematic Loading & Title Screen -->
@@ -32,7 +32,7 @@
             <div class="crest-hero">
                 <div class="crest-aura" aria-hidden="true"></div>
                 <div class="crest-rays" aria-hidden="true"></div>
-                <img src="./assets/logo-crest.png?v=7.5" alt="RE.Rinascita Logo" class="loading-logo-crest" />
+                <img src="./assets/logo-crest.png?v=8.0" alt="RE.Rinascita Logo" class="loading-logo-crest" />
                 <div class="crest-divider" aria-hidden="true">
                     <span class="divider-line"></span>
                     <span class="divider-gem">✦</span>
@@ -128,7 +128,7 @@
             <button type="button" class="icon-btn" id="btnTarget" title="Target / Inspect (I)"><span data-icon="target"></span></button>
             <span class="pill-sep"></span>
             <button type="button" class="icon-btn" id="btnRanking" title="Kingdom Ranking"><span data-icon="trophy"></span></button>
-            <button type="button" class="icon-btn" id="btnCodex" title="Codex / Lore" style="font-size:12px">📖</button>
+            <button type="button" class="icon-btn" id="btnCodex" title="Codex / Lore"><span data-icon="codex"></span></button>
             <button type="button" class="icon-btn" id="btnHistory" title="World Chronicle"><span data-icon="history"></span></button>
             <button type="button" class="icon-btn" id="btnLaws" title="World Laws & Map"><span data-icon="laws"></span></button>
             <button type="button" class="icon-btn is-active" id="btnSound" title="Toggle SFX (M)"></button>
@@ -209,9 +209,9 @@
     <!-- Live Interactive Minimap + Map Layers (Bottom-Right) -->
     <div class="minimap-panel" id="minimapPanel" aria-label="Minimap">
         <div class="minimap-layers">
-            <button type="button" class="mini-layer is-active" data-layer="terrain" title="Terrain">🗺</button>
-            <button type="button" class="mini-layer" data-layer="realms" title="Realms">👑</button>
-            <button type="button" class="mini-layer" data-layer="seasons" title="Seasons">🌸</button>
+            <button type="button" class="mini-layer is-active" data-layer="terrain" title="Terrain"><span data-icon="map_terrain"></span></button>
+            <button type="button" class="mini-layer" data-layer="realms" title="Realms"><span data-icon="map_realms"></span></button>
+            <button type="button" class="mini-layer" data-layer="seasons" title="Seasons"><span data-icon="map_seasons"></span></button>
         </div>
         <canvas id="minimapCanvas" width="120" height="120" class="minimap-canvas"></canvas>
     </div>
@@ -256,6 +256,6 @@
 
     <div class="hud-hint" id="hudHint"></div>
 
-    <script type="module" src="./js/main.js?v=7.5"></script>
+    <script type="module" src="./js/main.js?v=8.0"></script>
 </body>
 </html>

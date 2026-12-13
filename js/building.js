@@ -25,7 +25,71 @@ export const BuildingType = Object.freeze({
     WINDMILL: 'windmill',
     NURSERY: 'nursery',
     TURRET: 'turret',
+    // Era-exclusive & progression buildings (36 total!)
+    WOOD_HUT: 'wood_hut',
+    HUNTER_POST: 'hunter_post',
+    TOTEM: 'totem',
+    SCOUT_POST: 'scout_post',
+    GRANARY: 'granary',
+    QUARRY: 'quarry',
+    SMITHY: 'smithy',
+    GUILD_HALL: 'guild_hall',
+    OBSERVATORY: 'observatory',
+    FOUNDRY: 'foundry',
+    POWER_PLANT: 'power_plant',
+    HOSPITAL: 'hospital',
+    SOLAR_SPIRE: 'solar_spire',
+    QUANTUM_CORE: 'quantum_core',
+    SHIELD_DOME: 'shield_dome',
 });
+
+/** Era metadata table (minTier, maxTier, upgradesTo, obsoletePolicy: 'upgrade'|'heritage'|'retire') */
+export const BUILDING_ERA_RULES = Object.freeze({
+    [BuildingType.TOWN_HALL]:    { minTier: 1, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'core' },
+    [BuildingType.HOUSE]:        { minTier: 1, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'housing' },
+    [BuildingType.FARM]:         { minTier: 1, maxTier: 5,    upgradesTo: BuildingType.NURSERY, obsoletePolicy: 'upgrade', roleTag: 'food' },
+    [BuildingType.CAMPFIRE]:     { minTier: 1, maxTier: 2,    upgradesTo: BuildingType.LIBRARY, obsoletePolicy: 'upgrade', roleTag: 'knowledge' },
+    [BuildingType.WOOD_HUT]:     { minTier: 1, maxTier: 2,    upgradesTo: BuildingType.WORKSHOP, obsoletePolicy: 'upgrade', roleTag: 'resource' },
+    [BuildingType.HUNTER_POST]:  { minTier: 1, maxTier: 2,    upgradesTo: BuildingType.CORRAL, obsoletePolicy: 'upgrade', roleTag: 'food' },
+    [BuildingType.TOTEM]:        { minTier: 1, maxTier: 2,    upgradesTo: BuildingType.TEMPLE, obsoletePolicy: 'heritage', roleTag: 'culture' },
+    [BuildingType.SCOUT_POST]:   { minTier: 1, maxTier: 4,    upgradesTo: BuildingType.OBSERVATORY, obsoletePolicy: 'upgrade', roleTag: 'scout' },
+    [BuildingType.CORRAL]:       { minTier: 1, maxTier: 4,    upgradesTo: BuildingType.FARM, obsoletePolicy: 'heritage', roleTag: 'food' },
+    [BuildingType.WATCHTOWER]:   { minTier: 1, maxTier: 3,    upgradesTo: BuildingType.TURRET, obsoletePolicy: 'upgrade', roleTag: 'military' },
+    [BuildingType.GRANARY]:      { minTier: 2, maxTier: 4,    upgradesTo: BuildingType.MARKET, obsoletePolicy: 'upgrade', roleTag: 'food' },
+    [BuildingType.QUARRY]:       { minTier: 2, maxTier: 3,    upgradesTo: BuildingType.MINE, obsoletePolicy: 'upgrade', roleTag: 'resource' },
+    [BuildingType.MINE]:         { minTier: 2, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'resource' },
+    [BuildingType.LIBRARY]:      { minTier: 2, maxTier: 3,    upgradesTo: BuildingType.ACADEMY, obsoletePolicy: 'upgrade', roleTag: 'knowledge' },
+    [BuildingType.TEMPLE]:       { minTier: 2, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'culture' },
+    [BuildingType.WALL]:         { minTier: 2, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'military' },
+    [BuildingType.BARRACKS]:     { minTier: 2, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'military' },
+    [BuildingType.HARBOR]:       { minTier: 2, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'economy' },
+    [BuildingType.WINDMILL]:     { minTier: 3, maxTier: 5,    upgradesTo: BuildingType.POWER_PLANT, obsoletePolicy: 'upgrade', roleTag: 'food' },
+    [BuildingType.SMITHY]:       { minTier: 3, maxTier: 4,    upgradesTo: BuildingType.FOUNDRY, obsoletePolicy: 'upgrade', roleTag: 'military' },
+    [BuildingType.GUILD_HALL]:   { minTier: 3, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'economy' },
+    [BuildingType.MARKET]:       { minTier: 3, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'economy' },
+    [BuildingType.ACADEMY]:      { minTier: 3, maxTier: 5,    upgradesTo: BuildingType.QUANTUM_CORE, obsoletePolicy: 'upgrade', roleTag: 'knowledge' },
+    [BuildingType.OBSERVATORY]:  { minTier: 4, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'knowledge' },
+    [BuildingType.WORKSHOP]:     { minTier: 4, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'resource' },
+    [BuildingType.MONUMENT]:     { minTier: 4, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'culture' },
+    [BuildingType.TURRET]:       { minTier: 4, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'military' },
+    [BuildingType.FOUNDRY]:      { minTier: 5, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'resource' },
+    [BuildingType.POWER_PLANT]:  { minTier: 5, maxTier: 6,    upgradesTo: BuildingType.SOLAR_SPIRE, obsoletePolicy: 'upgrade', roleTag: 'economy' },
+    [BuildingType.HOSPITAL]:     { minTier: 5, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'culture' },
+    [BuildingType.PORTAL]:       { minTier: 5, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'knowledge' },
+    [BuildingType.NURSERY]:      { minTier: 5, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'food' },
+    [BuildingType.SOLAR_SPIRE]:  { minTier: 6, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'economy' },
+    [BuildingType.QUANTUM_CORE]: { minTier: 6, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'knowledge' },
+    [BuildingType.SHIELD_DOME]:  { minTier: 6, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'military' },
+    [BuildingType.WONDER]:       { minTier: 6, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'wonder' },
+});
+
+export function isBuildingAllowedInTier(type, tier) {
+    const rule = BUILDING_ERA_RULES[type];
+    if (!rule) return true;
+    if (tier < rule.minTier) return false;
+    if (rule.maxTier !== null && tier > rule.maxTier) return false;
+    return true;
+}
 
 export const BUILDING_DEFS = Object.freeze({
     [BuildingType.TOWN_HALL]: {
@@ -241,6 +305,66 @@ export const BUILDING_DEFS = Object.freeze({
         attackDamage: 20,
         primaryColor: '#6c757d',
         roofColor: '#ffd166',
+    },
+    [BuildingType.WOOD_HUT]: {
+        type: BuildingType.WOOD_HUT, label: 'Woodcutter Hut', maxHp: 95, popBonus: 1,
+        cost: { wood: 6, stone: 0 }, buildWork: 22, primaryColor: '#8d6e63', roofColor: '#5c4033',
+    },
+    [BuildingType.HUNTER_POST]: {
+        type: BuildingType.HUNTER_POST, label: 'Hunter Post', maxHp: 90, popBonus: 1,
+        cost: { wood: 6, stone: 1 }, buildWork: 24, primaryColor: '#a47148', roofColor: '#6f4518',
+    },
+    [BuildingType.TOTEM]: {
+        type: BuildingType.TOTEM, label: 'Tribal Totem', maxHp: 110, popBonus: 0,
+        cost: { wood: 5, stone: 2 }, buildWork: 20, primaryColor: '#7f4f24', roofColor: '#ffd166',
+    },
+    [BuildingType.SCOUT_POST]: {
+        type: BuildingType.SCOUT_POST, label: 'Scout Post', maxHp: 120, popBonus: 1,
+        cost: { wood: 7, stone: 2 }, buildWork: 24, primaryColor: '#588157', roofColor: '#dad7cd',
+    },
+    [BuildingType.GRANARY]: {
+        type: BuildingType.GRANARY, label: 'Granary', maxHp: 145, popBonus: 1,
+        cost: { wood: 8, stone: 5 }, buildWork: 28, primaryColor: '#ddb892', roofColor: '#b08968',
+    },
+    [BuildingType.QUARRY]: {
+        type: BuildingType.QUARRY, label: 'Quarry', maxHp: 160, popBonus: 0,
+        cost: { wood: 8, stone: 3 }, buildWork: 30, primaryColor: '#6c757d', roofColor: '#adb5bd',
+    },
+    [BuildingType.SMITHY]: {
+        type: BuildingType.SMITHY, label: 'Smithy', maxHp: 185, popBonus: 0,
+        cost: { wood: 8, stone: 10 }, buildWork: 34, primaryColor: '#495057', roofColor: '#e85d04',
+    },
+    [BuildingType.GUILD_HALL]: {
+        type: BuildingType.GUILD_HALL, label: 'Guild Hall', maxHp: 210, popBonus: 2,
+        cost: { wood: 12, stone: 12 }, buildWork: 40, primaryColor: '#f4f1de', roofColor: '#c9a227',
+    },
+    [BuildingType.OBSERVATORY]: {
+        type: BuildingType.OBSERVATORY, label: 'Observatory', maxHp: 220, popBonus: 1,
+        cost: { wood: 10, stone: 14 }, buildWork: 44, primaryColor: '#e9ecef', roofColor: '#3a86ff',
+    },
+    [BuildingType.FOUNDRY]: {
+        type: BuildingType.FOUNDRY, label: 'Steam Foundry', maxHp: 260, popBonus: 1,
+        cost: { wood: 12, stone: 18 }, buildWork: 46, primaryColor: '#343a40', roofColor: '#f77f00',
+    },
+    [BuildingType.POWER_PLANT]: {
+        type: BuildingType.POWER_PLANT, label: 'Power Plant', maxHp: 270, popBonus: 0,
+        cost: { wood: 10, stone: 20 }, buildWork: 48, primaryColor: '#4a5759', roofColor: '#72efdd',
+    },
+    [BuildingType.HOSPITAL]: {
+        type: BuildingType.HOSPITAL, label: 'Hospital', maxHp: 230, popBonus: 2,
+        cost: { wood: 12, stone: 14 }, buildWork: 42, primaryColor: '#f8f9fa', roofColor: '#e63946',
+    },
+    [BuildingType.SOLAR_SPIRE]: {
+        type: BuildingType.SOLAR_SPIRE, label: 'Solar Spire', maxHp: 300, popBonus: 1,
+        cost: { wood: 8, stone: 22 }, buildWork: 52, primaryColor: '#f8f9fa', roofColor: '#ffd166',
+    },
+    [BuildingType.QUANTUM_CORE]: {
+        type: BuildingType.QUANTUM_CORE, label: 'Quantum Core', maxHp: 340, popBonus: 2,
+        cost: { wood: 10, stone: 24 }, buildWork: 56, primaryColor: '#1d3557', roofColor: '#48bfe3',
+    },
+    [BuildingType.SHIELD_DOME]: {
+        type: BuildingType.SHIELD_DOME, label: 'Shield Dome', maxHp: 380, popBonus: 0,
+        cost: { wood: 12, stone: 26 }, buildWork: 58, primaryColor: '#264653', roofColor: '#72efdd',
     },
 });
 

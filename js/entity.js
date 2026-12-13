@@ -117,7 +117,12 @@ export class Entity {
         this.poisonTimer = 0;
         this.frozenTimer = 0;
         this.isBannerBearer = false;
-        this.corralId = null; // Anchors herded animals inside a village Corral
+        this.corralId = null;
+        /** Scout role memory: intel carried back physically to Town Hall before reporting to King */
+        this.scoutPhase = 'depart'; // 'depart' | 'explore' | 'return'
+        this.scoutMemory = [];
+        this.scoutGoal = null;
+        this.scoutTimer = 0; // Anchors herded animals inside a village Corral
         this.dead = false;
         // 4-Tier AI Brain Memory & Readable Intent
         this.memory = {
@@ -472,6 +477,12 @@ export class Entity {
         }
 
         // Contextual Role-Based Utility AI:
+        // 0. Scouts explore fog/unmapped sectors, record rare ores/land/threats, and return to report to the King!
+        if (this.role === 'scout') {
+            this._updateScout(dt, ai, village);
+            return;
+        }
+
         // 1. War response (soldiers & leaders rally immediately; workers help only occasionally)
         if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.72 : this.role === 'leader' ? 0.45 : 0.14)) {
             const enemy = ai.findWarTargetForVillage(village);
@@ -583,6 +594,111 @@ export class Entity {
         // Dispersed stroll across the village radius (never clumping at center)
         this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, 6.5);
         this.stateTimer = 1.6 + Math.random() * 2.0;
+    }
+
+    /** Honest 4-phase Scout cycle: DEPART -> EXPLORE -> RETURN -> REPORT (unreported intel is lost if Scout dies). */
+    _updateScout(dt, ai, village) {
+        const w = ai.world;
+        const hx = village.centerX + 0.5;
+        const hy = village.centerY + 0.5;
+        const hasScoutPost = village.countBuildings(BuildingType.SCOUT_POST) > 0;
+        const maxRange = hasScoutPost ? 28 : 19;
+
+        if (this.scoutPhase === 'depart') {
+            let best = null;
+            for (let attempt = 0; attempt < 12; attempt++) {
+                const ang = Math.random() * Math.PI * 2;
+                const rad = 10 + Math.random() * (maxRange - 10);
+                const tx = Math.max(2, Math.min(w.width - 3, Math.floor(hx + Math.cos(ang) * rad)));
+                const ty = Math.max(2, Math.min(w.height - 3, Math.floor(hy + Math.sin(ang) * rad)));
+                const secKey = `${Math.floor(tx / 8)},${Math.floor(ty / 8)}`;
+                const tile = w.getTile(tx, ty);
+                if (!tile || tile.type === TileType.LAVA) continue;
+                if (!this.canSail(ai) && tile.isWater()) continue;
+                best = { x: tx + 0.5, y: ty + 0.5, secKey };
+                if (!village.exploredCells.has(secKey)) break;
+            }
+            if (!best) {
+                this._pickRandomStep(ai, hx, hy, 7);
+                this.stateTimer = 2.0;
+                return;
+            }
+            this.scoutGoal = best;
+            this.scoutPhase = 'explore';
+            this.scoutTimer = 0;
+            this.memory.intent = 'scout';
+            this.memory.intentReason = `Scouting (${Math.floor(best.x)},${Math.floor(best.y)})`;
+            this._moveToward(dt, ai, best.x, best.y);
+            this.stateTimer = 1.4;
+            return;
+        }
+
+        if (this.scoutPhase === 'explore') {
+            this.scoutTimer += dt;
+            const tx = Math.floor(this.x);
+            const ty = Math.floor(this.y);
+            village.exploredCells.add(`${Math.floor(tx / 8)},${Math.floor(ty / 8)}`);
+
+            // Scan surrounding tiles for rare ores, fertile expansion land, or threats
+            for (let dy = -6; dy <= 6; dy += 2) {
+                for (let dx = -6; dx <= 6; dx += 2) {
+                    const st = w.getTile(tx + dx, ty + dy);
+                    if (!st) continue;
+                    if (st.resource === 'gold' || st.resource === 'iron' || st.resource === 'crystal') {
+                        const dup = this.scoutMemory.some((m) => m.kind === st.resource && Math.hypot(m.x - st.x, m.y - st.y) <= 3);
+                        if (!dup) this.scoutMemory.push({ kind: st.resource, x: st.x, y: st.y });
+                    }
+                }
+            }
+            const threat = ai.findNearestPredator(this, 7);
+            if (threat) {
+                this.scoutMemory.push({ kind: 'threat', x: Math.floor(threat.x), y: Math.floor(threat.y) });
+                this.scoutPhase = 'return';
+                this.memory.intent = 'report';
+                this.memory.intentReason = 'Reporting threat to King';
+                this._moveToward(dt, ai, hx, hy);
+                this.stateTimer = 1.1;
+                return;
+            }
+
+            const reached = this.scoutGoal && dist(this.x, this.y, this.scoutGoal.x, this.scoutGoal.y) < 2.2;
+            if (reached || this.scoutMemory.length >= 2 || this.scoutTimer >= 14 || this.hp < this.maxHp * 0.45) {
+                this.scoutPhase = 'return';
+                this.memory.intent = 'report';
+                this.memory.intentReason = this.scoutMemory.length > 0 ? `Reporting ${this.scoutMemory.length} finds` : 'Returning to Town Hall';
+                this._moveToward(dt, ai, hx, hy);
+                this.stateTimer = 1.2;
+                return;
+            }
+
+            this.memory.intent = 'scout';
+            this.memory.intentReason = `Scouting (${Math.floor(this.scoutGoal.x)},${Math.floor(this.scoutGoal.y)})`;
+            this._moveToward(dt, ai, this.scoutGoal.x, this.scoutGoal.y);
+            this.stateTimer = 1.2;
+            return;
+        }
+
+        // 'return' phase: physically travel all the way back to Town Hall to deliver report
+        const dHome = dist(this.x, this.y, hx, hy);
+        if (dHome <= 2.6) {
+            const added = village.recordScoutReport(this.scoutMemory, w);
+            if (added > 0) {
+                const first = this.scoutMemory[0];
+                w.logEvent('scout', 'event.scoutReport', `${this.name}: ${first.kind} (${first.x},${first.y})`);
+                village.addTech(2.0 + added * 0.8, w);
+                this.gainXp(8 + added * 4);
+                ai.vfx?.spawnBurst(hx * w.tileSize, hy * w.tileSize - 8, 5, { color: '#ffd166', minSpeed: 10, maxSpeed: 26, size: 1.5, life: 0.6, gravity: -18 });
+            }
+            this.scoutMemory = [];
+            this.scoutGoal = null;
+            this.scoutPhase = 'depart';
+            this.stateTimer = 2.0;
+            return;
+        }
+        this.memory.intent = 'report';
+        this.memory.intentReason = 'Returning to report';
+        this._moveToward(dt, ai, hx, hy);
+        this.stateTimer = 1.2;
     }
 
     _stateGather(dt, ai, village) {
@@ -773,6 +889,11 @@ export class Entity {
             }
             if (!pen) {
                 this.corralId = null;
+        /** Scout role memory: intel carried back physically to Town Hall before reporting to King */
+        this.scoutPhase = 'depart'; // 'depart' | 'explore' | 'return'
+        this.scoutMemory = [];
+        this.scoutGoal = null;
+        this.scoutTimer = 0;
             } else {
                 const cx = pen.x + 0.5;
                 const cy = pen.y + 0.5;

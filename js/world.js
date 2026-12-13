@@ -101,6 +101,7 @@ export class World {
             expansion: true,
             plagueSpread: true,
             bloodEffects: true,
+            fastEvolution: false,
         };
 
         /** WorldBox-style rotating Historical Ages */

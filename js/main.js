@@ -26,7 +26,7 @@ function toolBelongsToTab(tool, tabId) {
     return TAB_CATEGORIES[tabId]?.includes(tool.category) ?? false;
 }
 
-const LAW_KEYS = ['diplomacy', 'hunger', 'aging', 'fireSpread', 'expansion', 'plagueSpread', 'bloodEffects'];
+const LAW_KEYS = ['diplomacy', 'hunger', 'aging', 'fireSpread', 'expansion', 'plagueSpread', 'bloodEffects', 'fastEvolution'];
 
 function init() {
     const i18n = new I18n();
@@ -72,6 +72,7 @@ function init() {
         if (textKey === 'event.tech' || textKey === 'event.age') return getIcon('inspire');
         if (textKey === 'event.festival' || textKey === 'event.seasonCycle' || textKey === 'event.groveSinging' || textKey === 'event.replant' || textKey === 'event.breeding') return getIcon('tab_flora');
         if (textKey === 'event.oreVein') return getIcon('tab_terrain');
+        if (textKey === 'event.scoutReport') return getIcon('target');
         return getIcon('tab_blessings');
     };
     const eventVariantFor = (textKey) => {
@@ -97,7 +98,7 @@ function init() {
             textKey === 'event.trade' ||
             textKey === 'event.phoenixRebirth'
         ) return 'peace';
-        if (textKey === 'event.ufo' || textKey === 'event.tech' || textKey === 'event.boats' || textKey === 'event.age' || textKey === 'event.oreVein') return 'ufo';
+        if (textKey === 'event.ufo' || textKey === 'event.tech' || textKey === 'event.boats' || textKey === 'event.age' || textKey === 'event.oreVein' || textKey === 'event.scoutReport') return 'ufo';
         return '';
     };
 
