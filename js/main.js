@@ -5,12 +5,12 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=8.3';
-import { Engine } from './engine.js?v=8.3';
-import { SaveManager } from './saveManager.js?v=8.3';
-import { I18n } from './i18n.js?v=8.3';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=8.4';
+import { Engine } from './engine.js?v=8.4';
+import { SaveManager } from './saveManager.js?v=8.4';
+import { I18n } from './i18n.js?v=8.4';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
-import { getIcon } from './icons.js';
+import { getIcon } from './icons.js?v=8.4';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 
 const TAB_CATEGORIES = Object.freeze({
@@ -626,7 +626,7 @@ function init() {
             btn.dataset.tool = tool.id;
             btn.title = label + (tool.hotkey ? ` (${tool.hotkey})` : '');
             btn.innerHTML = `
-                <span class="tool-icon" ${tool.swatch ? `style="box-shadow: inset 0 -3px 0 ${tool.swatch}"` : ''}>${getIcon(tool.id)}</span>
+                <span class="tool-icon">${getIcon(tool.id)}</span>
                 <span class="tool-label">${label}</span>
             `;
             btn.addEventListener('click', () => {

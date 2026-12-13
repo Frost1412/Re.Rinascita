@@ -739,7 +739,9 @@ body {
     font-variant-numeric: tabular-nums;
 }
 
-/* Sleek Floating Bottom Toolbar */
+/* =====================================================================
+   Imperial Divine Altar Toolbar (Royal Gold & Velvet Obsidian)
+   ===================================================================== */
 .bottom-dock {
     position: fixed;
     bottom: 14px;
@@ -748,83 +750,151 @@ body {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     max-width: calc(100vw - 20px);
     z-index: 20;
 }
 
 .dock-tabs {
+    position: relative;
     display: inline-flex;
+    align-items: center;
     gap: 4px;
-    background: linear-gradient(180deg, rgba(16, 28, 40, 0.9) 0%, rgba(9, 17, 25, 0.95) 100%);
-    border: 1px solid rgba(240, 201, 108, 0.42);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    padding: 4px;
+    background: linear-gradient(180deg, rgba(28, 22, 16, 0.94) 0%, rgba(12, 14, 20, 0.97) 100%);
+    border: 1.5px solid #d4a644;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    padding: 4px 10px;
     border-radius: 99px;
     box-shadow:
-        inset 0 1px 0 rgba(255, 240, 186, 0.16),
-        0 8px 24px rgba(0, 0, 0, 0.52);
+        inset 0 1px 0 rgba(255, 240, 186, 0.45),
+        inset 0 -1px 0 rgba(138, 92, 22, 0.55),
+        0 0 0 1px rgba(0, 0, 0, 0.72),
+        0 8px 26px rgba(0, 0, 0, 0.65),
+        0 0 22px rgba(240, 195, 86, 0.18);
+}
+
+.tab-finial {
+    color: #ffe8a3;
+    font-size: 12px;
+    padding: 0 3px;
+    text-shadow: 0 0 10px rgba(255, 214, 102, 0.9);
+    pointer-events: none;
+    user-select: none;
 }
 
 .dock-tab {
     border: 1px solid transparent;
     background: transparent;
-    color: rgba(235, 224, 198, 0.72);
-    font-family: var(--font-ui);
-    font-size: 11.5px;
+    color: rgba(246, 232, 196, 0.78);
+    font-family: var(--font-display);
+    font-size: 12px;
     font-weight: 700;
-    line-height: 1.3;
+    letter-spacing: 0.03em;
+    line-height: 1.35;
     padding: 5px 13px;
     border-radius: 99px;
     cursor: pointer;
     white-space: nowrap;
     display: inline-flex;
     align-items: center;
-    transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+    transition: all 0.16s ease;
 }
 
 .dock-tab:hover {
-    color: #fff6d6;
-    background: rgba(255, 255, 255, 0.08);
+    color: #fff6d1;
+    background: rgba(240, 201, 108, 0.12);
+    border-color: rgba(240, 201, 108, 0.35);
 }
 
 .dock-tab.is-active {
-    background: linear-gradient(180deg, #fae297 0%, #d49a31 100%);
-    border-color: #fff0b8;
-    color: #1d1305;
-    box-shadow: 0 0 14px rgba(240, 201, 108, 0.45);
+    background: linear-gradient(180deg, #fff0b8 0%, #e0ab3e 55%, #9e6816 100%);
+    border-color: #fff7d6;
+    color: #1f1303;
+    text-shadow: 0 1px 0 rgba(255, 248, 220, 0.55);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 252, 235, 0.8),
+        0 0 18px rgba(245, 204, 96, 0.65);
 }
 
-/* Per-tab semantic accent halos */
-.dock-tab[data-tab="genesis"].is-active { background: linear-gradient(180deg, #72efdd, #2a9d8f); border-color: #c8fff4; color: #09201c; box-shadow: 0 0 14px rgba(72, 191, 227, 0.48); }
-.dock-tab[data-tab="flora"].is-active { background: linear-gradient(180deg, #8ce99a, #2f9e44); border-color: #d3f9d8; color: #0b2410; box-shadow: 0 0 14px rgba(82, 209, 152, 0.48); }
-.dock-tab[data-tab="fauna"].is-active { background: linear-gradient(180deg, #ffc078, #e8590c); border-color: #ffe8cc; color: #261004; box-shadow: 0 0 14px rgba(244, 162, 97, 0.48); }
-.dock-tab[data-tab="myths"].is-active { background: linear-gradient(180deg, #d0bfff, #7950f2); border-color: #ede5ff; color: #160a33; box-shadow: 0 0 14px rgba(179, 136, 255, 0.5); }
-.dock-tab[data-tab="cataclysm"].is-active { background: linear-gradient(180deg, #ff8787, #c92a2a); border-color: #ffd8d8; color: #290707; box-shadow: 0 0 14px rgba(255, 95, 109, 0.52); }
+/* Royal jewel accents when specific domain tab is selected */
+.dock-tab[data-tab="genesis"].is-active { background: linear-gradient(180deg, #b8fff2 0%, #3bc9bd 55%, #167a75 100%); border-color: #e6fffb; color: #052120; box-shadow: 0 0 18px rgba(72, 219, 205, 0.62); }
+.dock-tab[data-tab="flora"].is-active { background: linear-gradient(180deg, #d3f9d8 0%, #40c057 55%, #1c6b31 100%); border-color: #ebfbee; color: #07240e; box-shadow: 0 0 18px rgba(82, 209, 130, 0.62); }
+.dock-tab[data-tab="fauna"].is-active { background: linear-gradient(180deg, #ffe8cc 0%, #f7973c 55%, #a8490b 100%); border-color: #fff4e6; color: #260f02; box-shadow: 0 0 18px rgba(247, 151, 60, 0.62); }
+.dock-tab[data-tab="myths"].is-active { background: linear-gradient(180deg, #efe8ff 0%, #9b72ff 55%, #5125b5 100%); border-color: #f6f2ff; color: #160738; box-shadow: 0 0 18px rgba(155, 114, 255, 0.66); }
+.dock-tab[data-tab="cataclysm"].is-active { background: linear-gradient(180deg, #ffd8d8 0%, #ff5a5f 55%, #a1141c 100%); border-color: #fff0f0; color: #2b0507; box-shadow: 0 0 18px rgba(255, 90, 95, 0.68); }
 
 .dock-tray {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 7px;
-    background: linear-gradient(180deg, rgba(14, 24, 34, 0.9) 0%, rgba(8, 15, 22, 0.94) 100%);
-    border: 1.5px solid rgba(240, 201, 108, 0.48);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    padding: 7px 10px;
+    gap: 8px;
+    background:
+        radial-gradient(ellipse 65% 110% at 50% 0%, rgba(240, 198, 92, 0.14) 0%, transparent 72%),
+        linear-gradient(180deg, rgba(24, 21, 18, 0.94) 0%, rgba(10, 13, 19, 0.97) 100%);
+    border: 2px solid #d4a644;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    padding: 9px 14px 8px;
     border-radius: 16px;
     box-shadow:
-        inset 0 1px 0 rgba(255, 240, 186, 0.2),
-        0 12px 32px rgba(0, 0, 0, 0.58),
-        0 0 24px rgba(240, 201, 108, 0.08);
+        inset 0 1px 0 rgba(255, 243, 196, 0.5),
+        inset 0 0 0 1px rgba(120, 82, 20, 0.55),
+        inset 0 -8px 20px rgba(0, 0, 0, 0.5),
+        0 0 0 2px rgba(9, 12, 16, 0.85),
+        0 14px 36px rgba(0, 0, 0, 0.72),
+        0 0 32px rgba(240, 195, 86, 0.22);
     max-width: calc(100vw - 20px);
-    overflow-x: auto;
+    overflow-x: visible;
+}
+
+/* Centerpiece royal crest diamond crowning the altar */
+.dock-crown-gem {
+    position: absolute;
+    top: -10px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 20px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    color: #fff3b8;
+    background: linear-gradient(180deg, #3a2a10 0%, #12151c 100%);
+    border: 1.5px solid #f2cf70;
+    border-radius: 50%;
+    box-shadow: 0 0 12px rgba(255, 214, 102, 0.85);
+    pointer-events: none;
+    z-index: 3;
+}
+
+/* Sculpted antique-gold corner brackets */
+.dock-orn {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+    border: 2.5px solid #ffe494;
+    filter: drop-shadow(0 0 6px rgba(245, 204, 96, 0.7));
+    z-index: 2;
+}
+.dock-orn-tl { top: -3px; left: -3px; border-right: none; border-bottom: none; border-top-left-radius: 14px; }
+.dock-orn-tr { top: -3px; right: -3px; border-left: none; border-bottom: none; border-top-right-radius: 14px; }
+.dock-orn-bl { bottom: -3px; left: -3px; border-right: none; border-top: none; border-bottom-left-radius: 14px; }
+.dock-orn-br { bottom: -3px; right: -3px; border-left: none; border-top: none; border-bottom-right-radius: 14px; }
+
+.dock-sep {
+    width: 1.5px;
+    height: 44px;
+    background: linear-gradient(180deg, transparent, rgba(240, 201, 108, 0.72), transparent);
+    margin: 0 3px;
 }
 
 .tool-list {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
 }
 
 .tool-btn {
@@ -833,91 +903,122 @@ body {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    min-width: 60px;
-    height: 54px;
-    padding: 4px 7px;
+    gap: 3px;
+    min-width: 64px;
+    height: 60px;
+    padding: 5px 7px 4px;
     border-radius: 11px;
-    border: 1px solid rgba(240, 201, 108, 0.14);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.02) 100%);
-    color: var(--text);
+    border: 1px solid rgba(212, 166, 68, 0.3);
+    background:
+        radial-gradient(circle at 50% 25%, rgba(255, 232, 160, 0.08) 0%, transparent 70%),
+        linear-gradient(180deg, rgba(28, 28, 34, 0.92) 0%, rgba(13, 15, 21, 0.96) 100%);
+    color: rgba(246, 236, 208, 0.92);
     cursor: pointer;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    transition: transform 0.12s ease, background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 236, 175, 0.2),
+        inset 0 -2px 6px rgba(0, 0, 0, 0.45),
+        0 3px 8px rgba(0, 0, 0, 0.45);
+    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.16s ease, color 0.14s ease;
 }
 
 .tool-btn:hover {
-    background: linear-gradient(180deg, rgba(240, 201, 108, 0.16) 0%, rgba(240, 201, 108, 0.06) 100%);
-    border-color: rgba(240, 201, 108, 0.45);
-    transform: translateY(-2px);
+    border-color: rgba(245, 210, 118, 0.78);
+    color: #fff6d1;
+    transform: translateY(-3px);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 243, 194, 0.45),
+        0 6px 14px rgba(0, 0, 0, 0.52),
+        0 0 14px rgba(240, 201, 108, 0.32);
 }
 
 .tool-btn.is-active {
-    background: linear-gradient(180deg, rgba(240, 201, 108, 0.3) 0%, rgba(184, 130, 40, 0.16) 100%);
-    border-color: #f3ce6c;
-    color: #fff2be;
-    transform: translateY(-3px);
+    background:
+        radial-gradient(circle at 50% 28%, rgba(255, 240, 172, 0.42) 0%, rgba(212, 156, 44, 0.18) 58%, rgba(20, 16, 10, 0.95) 100%);
+    border: 1.5px solid #ffe8a3;
+    color: #fff5c4;
+    transform: translateY(-5px) scale(1.03);
     box-shadow:
-        inset 0 1px 0 rgba(255, 245, 205, 0.36),
-        0 6px 16px rgba(0, 0, 0, 0.45),
-        0 0 14px rgba(240, 201, 108, 0.34);
+        inset 0 1px 0 rgba(255, 250, 224, 0.78),
+        0 8px 20px rgba(0, 0, 0, 0.6),
+        0 0 22px rgba(245, 204, 96, 0.62);
 }
 
 .tool-icon {
-    font-size: 18px;
-    line-height: 1.2;
-    padding: 1px 6px;
-    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    padding: 0;
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.68));
+}
+
+.tool-btn.is-active .tool-icon {
+    filter: drop-shadow(0 0 7px rgba(255, 224, 130, 0.75)) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.6));
 }
 
 .tool-label {
     font-size: 10px;
-    font-weight: 600;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: 0.01em;
     white-space: nowrap;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
 }
 
 .brush-list {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding-left: 2px;
+    gap: 5px;
+    padding-left: 4px;
     flex-shrink: 0;
 }
 
 .brush-lbl {
-    font-size: 9px;
+    font-family: var(--font-display);
+    font-size: 10px;
     font-weight: 700;
-    color: var(--muted);
-    letter-spacing: 0.06em;
-    margin-right: 2px;
+    color: #f0c96c;
+    letter-spacing: 0.1em;
+    margin-right: 3px;
+    text-shadow: 0 0 8px rgba(240, 201, 108, 0.5);
 }
 
 .brush-btn {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--text);
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(212, 166, 68, 0.36);
+    background: radial-gradient(circle at 50% 30%, rgba(40, 32, 20, 0.9), rgba(12, 14, 20, 0.96));
+    color: rgba(240, 208, 128, 0.8);
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: background 0.12s ease, border-color 0.12s ease;
+    box-shadow: inset 0 1px 0 rgba(255, 240, 186, 0.2), 0 3px 8px rgba(0, 0, 0, 0.5);
+    transition: all 0.14s ease;
 }
 
 .brush-btn:hover {
-    background: rgba(255, 255, 255, 0.13);
+    border-color: #f5d276;
+    color: #fff3c4;
+    transform: translateY(-1px);
+    box-shadow: 0 0 12px rgba(240, 201, 108, 0.38);
 }
 
 .brush-btn.is-active {
-    background: var(--gold-bg);
-    border-color: var(--gold);
+    background: radial-gradient(circle at 50% 35%, rgba(255, 232, 148, 0.36), rgba(122, 82, 18, 0.38));
+    border-color: #ffe8a3;
+    color: #fff6cf;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 248, 214, 0.6),
+        0 0 16px rgba(245, 204, 96, 0.62);
 }
 
 .brush-dot {
     border-radius: 50%;
-    background: currentColor;
+    background: radial-gradient(circle, rgba(255, 236, 168, 0.45) 0%, transparent 72%);
+    border: 1.5px solid currentColor;
+    box-shadow: 0 0 5px rgba(240, 201, 108, 0.45);
     display: block;
 }
 
@@ -1719,8 +1820,8 @@ body {
 }
 
 .tool-icon .px-icon {
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
 }
 
 .dock-tab .px-icon {

@@ -167,15 +167,112 @@ export const ICONS = Object.freeze({
     village: svg(`<rect x="3" y="7" width="10" height="7" fill="#d4a373"/><rect x="2" y="4" width="12" height="4" fill="#e63946"/><rect x="6" y="10" width="4" height="4" fill="#2b1d12"/>`),
     fire_stat: svg(`<rect x="6" y="2" width="4" height="12" fill="#ff7b00"/><rect x="4" y="6" width="8" height="8" fill="#e63946"/><rect x="6" y="8" width="4" height="5" fill="#fff3b0"/>`),
 
-    // Tools
-    raise: svg(`<rect x="7" y="2" width="2" height="10" fill="#e9ecef"/><rect x="5" y="4" width="6" height="2" fill="#e9ecef"/><rect x="3" y="6" width="10" height="2" fill="#e9ecef"/><rect x="2" y="12" width="12" height="2" fill="#737d88"/>`),
-    lower: svg(`<rect x="2" y="2" width="12" height="2" fill="#2a8ab5"/><rect x="7" y="4" width="2" height="9" fill="#e9ecef"/><rect x="5" y="9" width="6" height="2" fill="#e9ecef"/><rect x="3" y="7" width="10" height="2" fill="#e9ecef"/>`),
-    sand: svg(`<rect x="1" y="6" width="14" height="8" fill="#18120e"/><rect x="2" y="7" width="12" height="6" fill="#e6c467"/><rect x="4" y="8" width="6" height="2" fill="#f5dfa0"/><rect x="9" y="10" width="2" height="2" fill="#c49642"/>`),
-    grass: svg(`<rect x="1" y="7" width="14" height="7" fill="#18120e"/><rect x="2" y="8" width="12" height="5" fill="#449e63"/><rect x="4" y="5" width="2" height="4" fill="#62bd71"/><rect x="8" y="4" width="2" height="5" fill="#7cd98e"/><rect x="11" y="6" width="2" height="3" fill="#62bd71"/>`),
-    forest: svg(`<rect x="7" y="10" width="2" height="4" fill="#5c3d28"/><rect x="2" y="7" width="12" height="4" fill="#1b5139"/><rect x="4" y="4" width="8" height="4" fill="#2d7352"/><rect x="6" y="1" width="4" height="4" fill="#58c283"/>`),
-    mountain: svg(`<rect x="1" y="9" width="14" height="5" fill="#474f58"/><rect x="3" y="6" width="10" height="5" fill="#737d88"/><rect x="5" y="3" width="6" height="4" fill="#a0a9b2"/><rect x="6" y="2" width="4" height="2" fill="#f4f8fc"/>`),
-    snow: svg(`<rect x="7" y="1" width="2" height="14" fill="#b4cfe3"/><rect x="1" y="7" width="14" height="2" fill="#b4cfe3"/><rect x="3" y="3" width="10" height="10" fill="none"/><rect x="4" y="4" width="2" height="2" fill="#ffffff"/><rect x="10" y="4" width="2" height="2" fill="#ffffff"/><rect x="4" y="10" width="2" height="2" fill="#ffffff"/><rect x="10" y="10" width="2" height="2" fill="#ffffff"/>`),
-    lava: svg(`<rect x="1" y="5" width="14" height="9" fill="#541205"/><rect x="2" y="6" width="12" height="7" fill="#d9480f"/><rect x="4" y="7" width="8" height="4" fill="#ff7b00"/><rect x="6" y="8" width="4" height="2" fill="#ffe066"/>`),
+    // Artisan Full-Bleed Genesis & Terrain Pixel-Art Icons (layered sel-out shading)
+    raise: svg(`
+        <rect x="1" y="10" width="14" height="5" rx="1" fill="#1e293b"/>
+        <rect x="2" y="11" width="12" height="3" fill="#475569"/>
+        <rect x="4" y="8" width="8" height="4" fill="#64748b"/>
+        <rect x="5" y="9" width="4" height="2" fill="#94a3b8"/>
+        <path d="M8 1l5 6h-3v4H6V7H3z" fill="#92600e"/>
+        <path d="M8 2.4L11.2 6H9v4H7V6H4.8z" fill="#facc15"/>
+        <path d="M8 2.4L11.2 6H8z" fill="#fef08a"/>
+    `),
+    lower: svg(`
+        <rect x="1" y="10" width="14" height="5" rx="1" fill="#0c2d48"/>
+        <rect x="2" y="11" width="12" height="3" fill="#1e6091"/>
+        <rect x="3" y="12" width="10" height="1" fill="#56cfe1"/>
+        <path d="M6 1h4v4h3l-5 6-5-6h3z" fill="#0e3a5c"/>
+        <path d="M7 2h2v4h2.2L8 9.6 4.8 6H7z" fill="#4cc9f0"/>
+        <path d="M7 2h1v7.6L4.8 6H7z" fill="#caf0f8"/>
+    `),
+    deep_water: svg(`
+        <rect x="1" y="2" width="14" height="12" rx="2" fill="#071a26"/>
+        <rect x="2" y="3" width="12" height="10" rx="1" fill="#0f344d"/>
+        <rect x="2" y="3" width="12" height="4" fill="#184e77"/>
+        <path d="M2 6h3v1H2zm5-1h4v1H7zm5 2h2v1h-2z" fill="#4ea8de"/>
+        <path d="M3 10h4v1H3zm6 1h3v1H9z" fill="#34a0a4"/>
+        <rect x="4" y="4" width="2" height="1" fill="#90e0ef"/>
+    `),
+    shallow_water: svg(`
+        <rect x="1" y="2" width="14" height="12" rx="2" fill="#0b3954"/>
+        <rect x="2" y="3" width="12" height="10" rx="1" fill="#168aad"/>
+        <rect x="2" y="3" width="12" height="5" fill="#34a0a4"/>
+        <path d="M2 5h4v1H2zm6 1h5v1H8z" fill="#ade8f4"/>
+        <path d="M4 9h4v1H4zm5 2h4v1H9z" fill="#90e0ef"/>
+        <rect x="3" y="4" width="2" height="1" fill="#ffffff"/>
+        <rect x="10" y="9" width="2" height="1" fill="#ffffff"/>
+    `),
+    sand: svg(`
+        <rect x="1" y="2" width="14" height="12" rx="2" fill="#5c3e12"/>
+        <rect x="2" y="3" width="12" height="10" rx="1" fill="#d9a441"/>
+        <path d="M2 6c3-2 7-2 12 1v6H2z" fill="#e9c46a"/>
+        <path d="M2 8c4-1 8 0 12 2v3H2z" fill="#f4df9e"/>
+        <rect x="4" y="9" width="2" height="1" fill="#c48a2c"/>
+        <rect x="9" y="10" width="2" height="2" fill="#b97f26"/>
+        <rect x="5" y="4" width="3" height="2" fill="#2a9d8f"/>
+        <rect x="11" y="5" width="2" height="2" fill="#ff6b6b"/>
+    `),
+    grass: svg(`
+        <rect x="1" y="2" width="14" height="12" rx="2" fill="#143a24"/>
+        <rect x="2" y="3" width="12" height="10" rx="1" fill="#2d6a4f"/>
+        <rect x="2" y="5" width="12" height="8" rx="1" fill="#40916c"/>
+        <rect x="2" y="6" width="12" height="3" fill="#52b788"/>
+        <path d="M4 5V3h1v2zm3 1V2h1v4zm3 0V3h1v3zm2 1V4h1v3z" fill="#95d5b2"/>
+        <rect x="4" y="10" width="2" height="2" fill="#ffd166"/>
+        <rect x="5" y="10" width="1" height="1" fill="#ffffff"/>
+        <rect x="10" y="9" width="2" height="2" fill="#ff99ac"/>
+    `),
+    forest: svg(`
+        <rect x="1" y="12" width="14" height="3" rx="1" fill="#102a1d"/>
+        <rect x="2" y="12" width="12" height="2" fill="#2d6a4f"/>
+        <rect x="7" y="9" width="2" height="4" fill="#5c3d28"/>
+        <path d="M2 10l6-5 6 5z" fill="#113624"/>
+        <path d="M3 10l5-4 5 4z" fill="#1f6f4a"/>
+        <path d="M3 7l5-4 5 4z" fill="#16422c"/>
+        <path d="M4 7l4-3.5L12 7z" fill="#2d9b65"/>
+        <path d="M5 4l3-3 3 3z" fill="#52b788"/>
+        <rect x="6" y="2" width="2" height="2" fill="#95d5b2"/>
+    `),
+    mountain: svg(`
+        <path d="M1 14L6 4l3 4 2-3 4 9z" fill="#1e293b"/>
+        <path d="M2 13L6 5l4 8z" fill="#64748b"/>
+        <path d="M2 13L6 5v8z" fill="#94a3b8"/>
+        <path d="M8 13l3-7 3 7z" fill="#475569"/>
+        <path d="M8 13l3-7v7z" fill="#718096"/>
+        <path d="M4.6 7.8L6 5l1.4 2.8-1.4-.6z" fill="#f8fafc"/>
+        <path d="M9.9 8.2L11 6l1.1 2.2-1.1-.5z" fill="#e2e8f0"/>
+    `),
+    snow: svg(`
+        <rect x="1" y="2" width="14" height="12" rx="2" fill="#1e3a5f"/>
+        <rect x="2" y="3" width="12" height="10" rx="1" fill="#dbeafe"/>
+        <rect x="2" y="3" width="12" height="4" fill="#f8fafc"/>
+        <path d="M7 2h2v12H7zM2 7h12v2H2z" fill="#60a5fa"/>
+        <path d="M7.5 3h1v10h-1zM3 7.5h10v1H3z" fill="#ffffff"/>
+        <rect x="4" y="4" width="2" height="2" fill="#93c5fd"/>
+        <rect x="10" y="4" width="2" height="2" fill="#93c5fd"/>
+        <rect x="4" y="10" width="2" height="2" fill="#93c5fd"/>
+        <rect x="10" y="10" width="2" height="2" fill="#93c5fd"/>
+    `),
+    lava: svg(`
+        <rect x="1" y="2" width="14" height="12" rx="2" fill="#3a0a04"/>
+        <rect x="2" y="3" width="12" height="10" rx="1" fill="#9d1709"/>
+        <path d="M2 5h12v8H2z" fill="#d9480f"/>
+        <path d="M3 6c3-1 6 2 10-1v6H3z" fill="#ff7b00"/>
+        <rect x="4" y="7" width="4" height="3" rx="1" fill="#ffd166"/>
+        <rect x="9" y="8" width="3" height="2" fill="#ffaa00"/>
+        <rect x="5" y="7" width="2" height="1" fill="#fff9db"/>
+        <rect x="10" y="3" width="2" height="2" fill="#ffb703"/>
+    `),
+    ash: svg(`
+        <rect x="1" y="2" width="14" height="12" rx="2" fill="#181414"/>
+        <rect x="2" y="3" width="12" height="10" rx="1" fill="#3f3a3a"/>
+        <rect x="2" y="3" width="12" height="4" fill="#524c4c"/>
+        <path d="M3 9l3-2 2 3 3-2 2 2" stroke="#1c1917" stroke-width="1.2" fill="none"/>
+        <rect x="4" y="6" width="2" height="2" fill="#f97316"/>
+        <rect x="10" y="10" width="2" height="2" fill="#ea580c"/>
+        <rect x="10" y="10" width="1" height="1" fill="#fde047"/>
+        <rect x="7" y="4" width="2" height="1" fill="#a8a29e"/>
+    `),
     fire: svg(`<rect x="4" y="6" width="8" height="8" fill="#e63946"/><rect x="5" y="3" width="6" height="10" fill="#ff7b00"/><rect x="6" y="7" width="4" height="5" fill="#fff3b0"/>`),
     rain: svg(`<rect x="2" y="3" width="12" height="5" fill="#cbd5e1"/><rect x="4" y="2" width="8" height="2" fill="#f1f5f9"/><rect x="4" y="10" width="2" height="4" fill="#4cc9f0"/><rect x="8" y="11" width="2" height="3" fill="#4cc9f0"/><rect x="11" y="9" width="2" height="4" fill="#4cc9f0"/>`),
     lightning: svg(`<rect x="7" y="1" width="4" height="5" fill="#ffd166"/><rect x="5" y="5" width="6" height="3" fill="#fff3b0"/><rect x="6" y="8" width="4" height="3" fill="#ffd166"/><rect x="5" y="11" width="3" height="4" fill="#fff3b0"/>`),
@@ -225,14 +322,10 @@ export const ICONS = Object.freeze({
     ufo: svg(`<rect x="5" y="3" width="6" height="3" fill="#72efdd"/><rect x="2" y="6" width="12" height="4" fill="#adb5bd"/><rect x="4" y="5" width="8" height="1" fill="#e9ecef"/><rect x="4" y="8" width="2" height="1" fill="#ffd166"/><rect x="7" y="8" width="2" height="1" fill="#ffd166"/><rect x="10" y="8" width="2" height="1" fill="#ffd166"/><rect x="6" y="10" width="4" height="5" fill="rgba(114,239,221,0.55)"/>`),
     event_war: svg(`<rect x="3" y="3" width="2" height="2" fill="#e9ecef"/><rect x="5" y="5" width="2" height="2" fill="#e9ecef"/><rect x="7" y="7" width="2" height="2" fill="#ffd166"/><rect x="9" y="5" width="2" height="2" fill="#e9ecef"/><rect x="11" y="3" width="2" height="2" fill="#e9ecef"/><rect x="5" y="9" width="2" height="2" fill="#8d5524"/><rect x="9" y="9" width="2" height="2" fill="#8d5524"/>`),
     event_peace: svg(`<rect x="4" y="5" width="8" height="6" fill="#52d198"/><rect x="6" y="3" width="4" height="10" fill="#b7e4c7"/>`),
-    // New 6-Tab Icons
-    tab_flora: svg(`<rect x="7" y="9" width="2" height="6" fill="#2d6a4f"/><rect x="3" y="5" width="10" height="5" fill="#40916c"/><rect x="5" y="2" width="6" height="4" fill="#ffd166"/><rect x="7" y="3" width="2" height="2" fill="#fff3b0"/>`),
-    tab_realms: svg(`<rect x="2" y="9" width="12" height="4" fill="#d4a34a"/><rect x="3" y="5" width="2" height="4" fill="#ffd166"/><rect x="7" y="3" width="2" height="6" fill="#ffd166"/><rect x="11" y="5" width="2" height="4" fill="#ffd166"/><rect x="6" y="10" width="4" height="2" fill="#e63946"/>`),
-    tab_myths: svg(`<rect x="1" y="5" width="4" height="4" fill="#9b2226"/><rect x="11" y="5" width="4" height="4" fill="#9b2226"/><rect x="4" y="4" width="8" height="8" fill="#d00000"/><rect x="5" y="2" width="2" height="2" fill="#ffd166"/><rect x="9" y="2" width="2" height="2" fill="#ffd166"/><rect x="6" y="6" width="4" height="2" fill="#fff3b0"/>`),
-    // New Terrain Tiles
-    deep_water: svg(`<rect x="1" y="3" width="14" height="11" fill="#0f2838"/><rect x="2" y="5" width="12" height="2" fill="#1b4259"/><rect x="4" y="9" width="8" height="2" fill="#24668c"/>`),
-    shallow_water: svg(`<rect x="1" y="3" width="14" height="11" fill="#206c94"/><rect x="2" y="5" width="12" height="2" fill="#4cc9f0"/><rect x="5" y="9" width="6" height="2" fill="#b4e4f7"/>`),
-    ash: svg(`<rect x="1" y="5" width="14" height="9" fill="#3d3738"/><rect x="3" y="7" width="6" height="2" fill="#241f20"/><rect x="9" y="9" width="2" height="2" fill="#f45b20"/>`),
+    // New 6-Tab Icons (refined 3-layer sel-out)
+    tab_flora: svg(`<rect x="7" y="9" width="2" height="6" fill="#143a24"/><rect x="3" y="5" width="10" height="5" rx="1" fill="#2d6a4f"/><rect x="4" y="5" width="8" height="3" fill="#52b788"/><rect x="5" y="2" width="6" height="4" rx="1" fill="#ca8a04"/><rect x="6" y="2" width="4" height="3" fill="#facc15"/><rect x="7" y="3" width="2" height="1" fill="#fef9c3"/>`),
+    tab_realms: svg(`<rect x="2" y="10" width="12" height="4" rx="1" fill="#92600e"/><rect x="2" y="5" width="3" height="5" fill="#eab308"/><rect x="6" y="3" width="4" height="7" fill="#facc15"/><rect x="11" y="5" width="3" height="5" fill="#eab308"/><rect x="7" y="5" width="2" height="2" fill="#fef08a"/><rect x="6" y="10" width="4" height="2" fill="#ef4444"/>`),
+    tab_myths: svg(`<rect x="1" y="5" width="4" height="5" fill="#7f1d1d"/><rect x="11" y="5" width="4" height="5" fill="#7f1d1d"/><rect x="4" y="4" width="8" height="8" rx="1" fill="#dc2626"/><rect x="5" y="1" width="2" height="3" fill="#facc15"/><rect x="9" y="1" width="2" height="3" fill="#facc15"/><rect x="5" y="6" width="2" height="2" fill="#fef9c3"/><rect x="9" y="6" width="2" height="2" fill="#fef9c3"/>`),
     // Paintable Resource Icons
     'res:gold': svg(`<rect x="3" y="6" width="10" height="7" fill="#5a3d10"/><rect x="4" y="5" width="8" height="6" fill="#ffd166"/><rect x="5" y="6" width="3" height="2" fill="#fff3b0"/>`),
     'res:iron': svg(`<rect x="3" y="6" width="10" height="7" fill="#252a30"/><rect x="4" y="5" width="8" height="6" fill="#adb5bd"/><rect x="5" y="6" width="3" height="2" fill="#e9ecef"/>`),
