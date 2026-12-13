@@ -47,11 +47,12 @@ export class Renderer {
             phase: i * 1.1,
         }));
 
-        // Ambient fireflies / pollen motes
-        this.motes = Array.from({ length: 42 }, (_, i) => ({
+        // Ambient fireflies / butterflies / seasonal petals & snowflakes
+        this.motes = Array.from({ length: 84 }, (_, i) => ({
             x: SeededRandom.hash2D(i, 3, 19) * world.pixelWidth,
             y: SeededRandom.hash2D(i, 9, 41) * world.pixelHeight,
             phase: i * 0.7,
+            kind: i % 5 === 0 ? 'butterfly' : 'mote',
         }));
 
         // Offscreen cached terrain buffer (re-baked incrementally on dirty tiles)
@@ -242,31 +243,58 @@ export class Renderer {
                 if (down && (down.type === TileType.SAND || down.isWater())) ctx.fillRect(px, py + ts - 3, ts, 3);
                 if (right && (right.type === TileType.SAND || right.isWater())) ctx.fillRect(px + ts - 2, py, 2, ts);
 
-                // Rich meadow details: wildflower clusters, grass tufts, tiny pebbles
-                if (h4 > 0.89) {
+                // Rich meadow details: multi-layer wildflowers, clover, fallen leaves, snowdrifts & stones
+                if (h4 > 0.85) {
                     const fc = WILDFLOWER_COLORS[Math.floor(h1 * WILDFLOWER_COLORS.length)];
                     const fx = px + 3 + Math.floor(h2 * 8);
                     const fy = py + 3 + Math.floor(h3 * 8);
-                    ctx.fillStyle = '#2b6e42';
-                    ctx.fillRect(fx, fy + 2, 2, 1);
-                    ctx.fillStyle = fc;
-                    ctx.fillRect(fx, fy, 2, 2);
-                    if (h1 > 0.55) {
-                        ctx.fillRect(fx + 3, fy + 2, 2, 2);
+                    if (sn === 'winter') {
+                        // Crisp wind-swept snowdrift mound
+                        ctx.fillStyle = '#9bb8cb';
+                        ctx.fillRect(fx - 1, fy + 2, 5, 2);
+                        ctx.fillStyle = '#f5fafe';
+                        ctx.fillRect(fx - 1, fy, 4, 2);
+                    } else if (sn === 'autumn') {
+                        // Scattered amber & crimson fallen leaves
+                        ctx.fillStyle = h1 > 0.5 ? '#d96b27' : '#e9b44c';
+                        ctx.fillRect(fx, fy, 2, 1);
+                        ctx.fillRect(fx + 3, fy + 2, 2, 1);
+                        ctx.fillStyle = '#a42423';
+                        ctx.fillRect(fx - 1, fy + 3, 2, 1);
+                    } else {
+                        // 3-layer flower cluster: leaf shadow + stem + petals + bright center
+                        ctx.fillStyle = '#25613a';
+                        ctx.fillRect(fx - 1, fy + 2, 4, 2);
+                        ctx.fillStyle = fc;
+                        ctx.fillRect(fx, fy, 3, 2);
+                        ctx.fillRect(fx + 1, fy - 1, 1, 3);
+                        ctx.fillStyle = '#fff9db';
+                        ctx.fillRect(fx + 1, fy, 1, 1);
+                        if (h1 > 0.52) {
+                            ctx.fillStyle = WILDFLOWER_COLORS[(Math.floor(h3 * 5) + 1) % WILDFLOWER_COLORS.length];
+                            ctx.fillRect(fx + 4, fy + 2, 2, 2);
+                        }
                     }
-                } else if (h3 > 0.80 && tile.vegetation > 0.3) {
-                    ctx.fillStyle = '#7cd98e';
-                    const gx = px + 4 + Math.floor(h1 * 7);
-                    const gy = py + 6 + Math.floor(h2 * 5);
+                } else if (h3 > 0.78 && tile.vegetation > 0.28) {
+                    // Lush swaying grass blades & clover tufts
+                    ctx.fillStyle = sn === 'winter' ? '#b9d1e0' : sn === 'autumn' ? '#b89f4b' : '#7cd98e';
+                    const gx = px + 3 + Math.floor(h1 * 8);
+                    const gy = py + 5 + Math.floor(h2 * 6);
                     ctx.fillRect(gx, gy, 1, 4);
                     ctx.fillRect(gx + 2, gy + 1, 1, 3);
                     ctx.fillRect(gx + 4, gy - 1, 1, 4);
-                } else if (h2 > 0.94) {
-                    // Small sunlit meadow stone
-                    ctx.fillStyle = '#495057';
+                    if (sn !== 'winter' && h2 > 0.55) {
+                        ctx.fillStyle = sn === 'autumn' ? '#8f7531' : '#358c55';
+                        ctx.fillRect(gx + 1, gy + 3, 3, 1);
+                    }
+                } else if (h2 > 0.935) {
+                    // Small sunlit mossy meadow stone
+                    ctx.fillStyle = '#3f474f';
                     ctx.fillRect(px + 5, py + 8, 5, 3);
                     ctx.fillStyle = '#adb5bd';
                     ctx.fillRect(px + 6, py + 7, 3, 2);
+                    ctx.fillStyle = sn === 'winter' ? '#f0f7fc' : '#52b788';
+                    ctx.fillRect(px + 5, py + 7, 2, 1);
                 }
                 break;
             }
@@ -732,8 +760,35 @@ export class Renderer {
                         ctx.fillRect(cx - 4, cy - 13, 3, 2);
                     }
                 } else if (tile.type === TileType.GRASS) {
-                    // Sparse lively bushes & shrubs breaking up wide meadows!
-                    if (h > 0.945) {
+                    const nearWater =
+                        this.world.getTile(x, y - 1)?.isWater() ||
+                        this.world.getTile(x, y + 1)?.isWater() ||
+                        this.world.getTile(x - 1, y)?.isWater() ||
+                        this.world.getTile(x + 1, y)?.isWater();
+                    // Sparse lively bushes, reeds, willow trees, wildflowers & ancient ruins breaking up wide meadows!
+                    if (nearWater && h > 0.82 && h <= 0.91) {
+                        // Swaying waterside reeds / cattails
+                        ctx.fillStyle = '#2d6a4f';
+                        ctx.fillRect(cx - 3, cy - 3, 1, 6);
+                        ctx.fillRect(cx + 1 + sway, cy - 5, 1, 8);
+                        ctx.fillRect(cx + 4, cy - 2, 1, 5);
+                        ctx.fillStyle = '#6f4518';
+                        ctx.fillRect(cx + 1 + sway, cy - 6, 2, 3);
+                    } else if (nearWater && h > 0.965) {
+                        // Graceful riverside weeping willow
+                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+                        ctx.fillRect(cx - 6, cy + 2, 12, 3);
+                        ctx.fillStyle = '#5a3d28';
+                        ctx.fillRect(cx - 1, cy - 3, 3, 6);
+                        ctx.fillStyle = '#1d4d32';
+                        ctx.fillRect(cx - 6 + sway, cy - 10, 12, 8);
+                        ctx.fillStyle = '#52b788';
+                        ctx.fillRect(cx - 5 + sway, cy - 9, 10, 6);
+                        ctx.fillStyle = '#74c69d';
+                        ctx.fillRect(cx - 5 + sway, cy - 5, 2, 5);
+                        ctx.fillRect(cx + 3 + sway, cy - 4, 2, 4);
+                    } else if (h > 0.945 && h <= 0.985) {
+                        // Lush flowering meadow shrub
                         ctx.fillStyle = 'rgba(0,0,0,0.2)';
                         ctx.fillRect(cx - 5, cy + 1, 10, 3);
                         ctx.fillStyle = '#143322';
@@ -742,9 +797,39 @@ export class Renderer {
                         ctx.fillRect(cx - 4, cy - 3, 8, 4);
                         ctx.fillStyle = '#74d680';
                         ctx.fillRect(cx - 3, cy - 3, 4, 2);
+                        if (h2 > 0.5) {
+                            ctx.fillStyle = '#ffd166';
+                            ctx.fillRect(cx - 2, cy - 2, 1, 1);
+                            ctx.fillRect(cx + 2, cy - 1, 1, 1);
+                        }
+                    } else if (h > 0.992) {
+                        // Ancient moss-covered stone pillar / ruin (environmental storytelling)
+                        ctx.fillStyle = 'rgba(0,0,0,0.24)';
+                        ctx.fillRect(cx - 4, cy + 2, 9, 3);
+                        ctx.fillStyle = '#495057';
+                        ctx.fillRect(cx - 3, cy - 8, 6, 11);
+                        ctx.fillStyle = '#adb5bd';
+                        ctx.fillRect(cx - 2, cy - 7, 4, 9);
+                        ctx.fillStyle = '#dee2e6';
+                        ctx.fillRect(cx - 4, cy - 9, 8, 2);
+                        ctx.fillStyle = '#52b788';
+                        ctx.fillRect(cx - 2, cy - 3, 2, 3);
+                    }
+                } else if (tile.type === TileType.SHALLOW_WATER && h > 0.935) {
+                    // Floating lily pad with occasional pink lotus blossom
+                    const bobY = Math.round(Math.sin(windBase * 0.9 + x + y) * 0.7);
+                    ctx.fillStyle = '#1f5e3b';
+                    ctx.fillRect(cx - 3, cy - 1 + bobY, 6, 3);
+                    ctx.fillStyle = '#40916c';
+                    ctx.fillRect(cx - 2, cy - 1 + bobY, 4, 2);
+                    if (h2 > 0.65) {
+                        ctx.fillStyle = '#ff99ac';
+                        ctx.fillRect(cx - 1, cy - 2 + bobY, 2, 2);
+                        ctx.fillStyle = '#fff3b0';
+                        ctx.fillRect(cx, cy - 2 + bobY, 1, 1);
                     }
                 } else if (tile.type === TileType.SAND) {
-                    // Iconic coastal palm trees scattered sparingly along sunlit beaches!
+                    // Iconic coastal palm trees near shore & desert cacti further inland!
                     if (h > 0.92 && tile.elevation > 0.36) {
                         ctx.fillStyle = 'rgba(0,0,0,0.18)';
                         ctx.fillRect(cx - 5, cy + 2, 11, 3);
@@ -758,7 +843,29 @@ export class Renderer {
                         ctx.fillRect(cx - 5 + sway, cy - 14, 12, 2);
                         ctx.fillRect(cx - 7 + sway, cy - 11, 3, 2);
                         ctx.fillRect(cx + 6 + sway, cy - 11, 3, 2);
+                    } else if (h < 0.045 && tile.elevation > 0.42) {
+                        // Sun-baked Saguaro Cactus
+                        ctx.fillStyle = 'rgba(0,0,0,0.16)';
+                        ctx.fillRect(cx - 3, cy + 2, 7, 2);
+                        ctx.fillStyle = '#1e5631';
+                        ctx.fillRect(cx - 1, cy - 9, 3, 12);
+                        ctx.fillRect(cx - 4, cy - 5, 3, 2);
+                        ctx.fillRect(cx - 4, cy - 8, 2, 4);
+                        ctx.fillRect(cx + 2, cy - 6, 3, 2);
+                        ctx.fillRect(cx + 3, cy - 9, 2, 4);
+                        ctx.fillStyle = '#52b788';
+                        ctx.fillRect(cx, cy - 8, 1, 9);
                     }
+                } else if (tile.type === TileType.SNOW && h > 0.94) {
+                    // Sparkling alpine ice crystal spire
+                    ctx.fillStyle = 'rgba(50, 95, 130, 0.25)';
+                    ctx.fillRect(cx - 4, cy + 1, 9, 3);
+                    ctx.fillStyle = '#4895ef';
+                    ctx.fillRect(cx - 2, cy - 8, 4, 10);
+                    ctx.fillStyle = '#90e0ef';
+                    ctx.fillRect(cx - 1, cy - 10, 2, 11);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(cx - 1, cy - 9, 1, 4);
                 } else if (tile.type === TileType.MOUNTAIN) {
                     // Dramatic sculpted peak spires breaking up flat mountain plateaus!
                     if (h > 0.87) {
@@ -824,22 +931,35 @@ export class Renderer {
     _drawMotes(ctx, elapsedTime, nightFactor) {
         const isNight = nightFactor > 0.25;
         const ts = this.world.tileSize;
+        const bfColors = ['#ffe066', '#ff99ac', '#72efdd', '#ffd166'];
         for (let i = 0; i < this.motes.length; i++) {
             const m = this.motes[i];
             const pulse = Math.sin(elapsedTime * 2.2 + m.phase);
-            if (pulse < 0.05) continue;
-            const mx = m.x + Math.sin(elapsedTime * 0.6 + m.phase) * 14;
-            const my = m.y + Math.cos(elapsedTime * 0.5 + m.phase) * 10;
+            const mx = m.x + Math.sin(elapsedTime * 0.65 + m.phase) * 18;
+            const my = m.y + Math.cos(elapsedTime * 0.55 + m.phase) * 12;
             const tile = this.world.getTile(Math.floor(mx / ts), Math.floor(my / ts));
             const sn = this.world.getEffectiveSeason(tile);
+
+            // Fluttering meadow butterflies in daytime spring/summer
+            if (m.kind === 'butterfly' && !isNight && tile && (tile.type === TileType.GRASS || tile.type === TileType.FOREST) && (sn === 'spring' || sn === 'summer')) {
+                const flap = Math.sin(elapsedTime * 14 + m.phase) > 0 ? 1 : 0;
+                ctx.fillStyle = bfColors[i % bfColors.length];
+                ctx.fillRect(mx - 1, my, 1, 1 + flap);
+                ctx.fillRect(mx + 1, my, 1, 1 + flap);
+                ctx.fillStyle = '#1f2421';
+                ctx.fillRect(mx, my, 1, 1);
+                continue;
+            }
+
+            if (pulse < 0.05) continue;
             if (isNight) {
                 ctx.fillStyle = 'rgba(255, 240, 120, 0.85)';
             } else if (sn === 'spring') {
                 ctx.fillStyle = 'rgba(255, 179, 198, 0.85)'; // drifting pink petals
             } else if (sn === 'autumn') {
-                ctx.fillStyle = 'rgba(247, 127, 0, 0.8)'; // falling amber leaves
+                ctx.fillStyle = 'rgba(247, 127, 0, 0.82)'; // falling amber leaves
             } else if (sn === 'winter') {
-                ctx.fillStyle = 'rgba(240, 248, 255, 0.9)'; // snowflakes
+                ctx.fillStyle = 'rgba(240, 248, 255, 0.92)'; // snowflakes
             } else {
                 ctx.fillStyle = 'rgba(255, 250, 210, 0.45)'; // golden summer pollen
             }
@@ -866,22 +986,47 @@ export class Renderer {
                     ctx.fillStyle = 'rgba(220, 248, 255, 0.34)';
                 }
                 if (tile.type === TileType.DEEP_WATER || tile.type === TileType.SHALLOW_WATER) {
-                    if ((x * 7 + y * 13 + shimmerStep) % 21 === 0) {
+                    if ((x * 7 + y * 13 + shimmerStep) % 19 === 0) {
+                        ctx.fillStyle = 'rgba(220, 248, 255, 0.38)';
                         ctx.fillRect(x * ts + 3, y * ts + 6, 5, 2);
                     }
+                    // Breathing animated coastal surf wave lapping against land
+                    if (tile.type === TileType.SHALLOW_WATER) {
+                        const waveShift = Math.round((Math.sin(elapsedTime * 2.6 + x * 0.7 + y * 0.5) + 1) * 1.4);
+                        ctx.fillStyle = 'rgba(232, 249, 255, 0.52)';
+                        if (this.world.getTile(x, y - 1)?.isLand()) ctx.fillRect(x * ts + 1, y * ts + waveShift, ts - 2, 1);
+                        if (this.world.getTile(x, y + 1)?.isLand()) ctx.fillRect(x * ts + 1, y * ts + ts - 1 - waveShift, ts - 2, 1);
+                        if (this.world.getTile(x - 1, y)?.isLand()) ctx.fillRect(x * ts + waveShift, y * ts + 1, 1, ts - 2);
+                        if (this.world.getTile(x + 1, y)?.isLand()) ctx.fillRect(x * ts + ts - 1 - waveShift, y * ts + 1, 1, ts - 2);
+                    }
+                } else if (tile.type === TileType.ASH && (x * 11 + y * 5) % 9 === 0) {
+                    // Subtle drifting wisp of smoke off charred ash ground
+                    const rise = (elapsedTime * 8 + x * 3 + y * 7) % 12;
+                    ctx.fillStyle = `rgba(180, 180, 190, ${(0.22 * (1 - rise / 12)).toFixed(2)})`;
+                    ctx.fillRect(x * ts + 7 + Math.round(Math.sin(rise * 0.6)), y * ts + 8 - rise, 2, 2);
                 }
             }
         }
 
         if (this.world.lavaTiles.size > 0) {
             const pulse = Math.floor(elapsedTime * 5);
+            const glowAlpha = (0.14 + 0.08 * Math.sin(elapsedTime * 3.2)).toFixed(2);
             for (const tile of this.world.lavaTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;
                 const px = tile.x * ts;
                 const py = tile.y * ts;
+                // Warm thermal halo pulsing onto adjacent edges
+                ctx.fillStyle = `rgba(255, 110, 20, ${glowAlpha})`;
+                ctx.fillRect(px - 2, py - 2, ts + 4, ts + 4);
                 const offset = (tile.x * 5 + tile.y * 7 + pulse) % 4;
                 ctx.fillStyle = offset < 2 ? '#fff3b0' : '#ff9f1c';
                 ctx.fillRect(px + 3 + offset, py + 5 + (offset % 2) * 3, 4, 3);
+                // Occasional rising glowing ember bubble
+                if ((tile.x * 3 + tile.y * 11) % 3 === 0) {
+                    const lift = (elapsedTime * 10 + tile.x * 5 + tile.y) % 10;
+                    ctx.fillStyle = `rgba(255, 224, 102, ${(0.85 * (1 - lift / 10)).toFixed(2)})`;
+                    ctx.fillRect(px + 6 + Math.round(Math.sin(lift)), py + 6 - lift, 2, 2);
+                }
             }
         }
 
@@ -940,12 +1085,14 @@ export class Renderer {
             ctx.stroke();
 
             if (this.camera.zoom >= 0.42) {
-                ctx.globalAlpha = 0.94;
-                ctx.font = '700 11px Inter, ui-sans-serif, sans-serif';
+                ctx.globalAlpha = 0.96;
+                ctx.font = '700 11px "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif';
                 ctx.textAlign = 'center';
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = 2.8;
+                ctx.strokeStyle = 'rgba(0,0,0,0.85)';
                 const label = `${v.name} (${v.population})`;
-                ctx.fillStyle = 'rgba(0,0,0,0.8)';
-                ctx.fillText(label, (v.centerX + 0.5) * ts + 1, v.centerY * ts - 7);
+                ctx.strokeText(label, (v.centerX + 0.5) * ts, v.centerY * ts - 8);
                 ctx.fillStyle = v.isAtWar() ? '#ff7b7b' : '#fff3b0';
                 ctx.fillText(label, (v.centerX + 0.5) * ts, v.centerY * ts - 8);
             }
@@ -2344,11 +2491,13 @@ export class Renderer {
 
             // Floating compact name tag on hover or camera lock
             if (isHovered || isFocused) {
-                ctx.font = '700 9px Inter, ui-sans-serif, sans-serif';
+                ctx.font = '700 9px "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif';
                 ctx.textAlign = 'center';
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = 2.4;
+                ctx.strokeStyle = 'rgba(0,0,0,0.86)';
                 const tag = isFocused ? `⌖ ${e.name}` : e.name;
-                ctx.fillStyle = 'rgba(0,0,0,0.82)';
-                ctx.fillText(tag, wx + 1, wy - 14 + bob);
+                ctx.strokeText(tag, wx, wy - 15 + bob);
                 ctx.fillStyle = isFocused ? '#72efdd' : '#ffd166';
                 ctx.fillText(tag, wx, wy - 15 + bob);
             }

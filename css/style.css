@@ -9,8 +9,9 @@
     --muted: #9aa5b4;
     --danger: #f25f6a;
     --ok: #52d198;
-    --font-ui: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
-    --font-pixel: "Press Start 2P", ui-monospace, monospace;
+    --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+    --font-ui: "Be Vietnam Pro", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-pixel: "VT323", "Be Vietnam Pro", ui-monospace, monospace;
 }
 
 * {
@@ -1321,10 +1322,11 @@ body {
 .loading-subtitle {
     position: relative;
     z-index: 2;
-    font-family: "Cinzel", Georgia, "Times New Roman", serif;
+    font-family: var(--font-display);
     font-size: clamp(11px, 1.4vw, 13.5px);
     font-weight: 700;
-    letter-spacing: 0.34em;
+    letter-spacing: 0.24em;
+    line-height: 1.4;
     color: #f6df9d;
     text-shadow:
         0 2px 10px rgba(0, 0, 0, 0.95),
@@ -1562,10 +1564,11 @@ body {
     position: relative;
     overflow: hidden;
     flex-shrink: 0;
-    font-family: "Cinzel", Georgia, var(--font-ui), serif;
-    font-size: 13.5px;
+    font-family: var(--font-display);
+    font-size: 14px;
     font-weight: 800;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.06em;
+    line-height: 1.35;
     padding: 13px 26px;
     border-radius: 12px;
     border: 2px solid #ffe8a3;
@@ -1804,6 +1807,20 @@ body {
 @keyframes slideInRight {
     from { opacity: 0; transform: translateX(28px); }
     to { opacity: 1; transform: translateX(0); }
+}
+
+/* Photo Mode (F): hide all HUD chrome to admire the living pixel world */
+body.is-photo-mode .top-bar,
+body.is-photo-mode .bottom-dock,
+body.is-photo-mode .minimap-panel,
+body.is-photo-mode .hover-chip,
+body.is-photo-mode .hud-hint,
+body.is-photo-mode .event-feed,
+body.is-photo-mode .floating-modal,
+body.is-photo-mode .hud-toast {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: opacity 0.25s ease;
 }
 
 /* Mobile / Compact Responsive */

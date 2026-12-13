@@ -1138,6 +1138,24 @@ function init() {
         fxRaf = requestAnimationFrame(tickFx);
     }
 
+    // Photo Mode (F): hide/show all HUD chrome to admire the living pixel world
+    window.addEventListener('keydown', (e) => {
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+        if (e.key === 'f' || e.key === 'F') {
+            if (!loadingScreen.classList.contains('is-done')) return;
+            document.body.classList.toggle('is-photo-mode');
+            const on = document.body.classList.contains('is-photo-mode');
+            if (!on) showToast('Photo Mode OFF (F)');
+        }
+    });
+
+    // Ensure Canvas Vietnamese labels re-render crisply once web fonts finish loading
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => {
+            engine.world.needsFullRedraw = true;
+        });
+    }
+
     engine.start();
     window.reRinascita = engine;
     window.worldBoxMini = engine;
