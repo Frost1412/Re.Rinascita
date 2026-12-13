@@ -73,9 +73,11 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
     if (startX === goalX && startY === goalY) return [];
     if (!world.inBounds(goalX, goalY)) return [];
 
-    // Fast path: short straight distance without obstacles
+    // Fast path: short straight distance only when midpoint is also walkable (no clipping across narrow gaps)
     if (Math.abs(goalX - startX) <= 2 && Math.abs(goalY - startY) <= 2) {
-        if (isTileWalkable(world, goalX, goalY, fireImmune, canSail)) {
+        const midX = Math.floor((startX + goalX) * 0.5);
+        const midY = Math.floor((startY + goalY) * 0.5);
+        if (isTileWalkable(world, goalX, goalY, fireImmune, canSail) && isTileWalkable(world, midX, midY, fireImmune, canSail)) {
             return [{ x: goalX + 0.5, y: goalY + 0.5 }];
         }
     }

@@ -10,6 +10,7 @@ import { SeededRandom } from './noise.js';
 import { BUILDING_DEFS, BuildingType } from './building.js';
 import { RaceId, RACES } from './race.js';
 import { EntityState } from './entity.js';
+import { VESSEL_SPECS } from './vessel.js';
 
 const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ff99ac', '#a8dadc', '#f4a261'];
 
@@ -640,6 +641,7 @@ export class Renderer {
                 this._drawVillageBorders(ctx, ai);
             }
             this._drawBuildings(ctx, ai, elapsedTime, nightFactor);
+            this._drawVessels(ctx, ai, elapsedTime);
             this._drawEntities(ctx, ai, elapsedTime, uiState);
         }
 
@@ -2488,20 +2490,100 @@ export class Renderer {
             }
             case BuildingType.BRIDGE: {
                 const ts = this.world.tileSize;
-                // Wooden plank bridge (T1-T2) evolving into arched stone bridge (T3+)
-                if (v.techLevel >= 3) {
-                    ctx.fillStyle = '#495057'; ctx.fillRect(px, py + 3, ts, 10);
-                    ctx.fillStyle = '#adb5bd'; ctx.fillRect(px, py + 4, ts, 8);
-                    ctx.fillStyle = '#dee2e6'; ctx.fillRect(px, py + 3, ts, 2); ctx.fillRect(px, py + 11, ts, 2);
+                const bx = b.x;
+                const by = b.y;
+                const isBridgeAt = (tx, ty) => {
+                    const t = this.world.getTile(tx, ty);
+                    if (!t) return false;
+                    return Boolean(t.hasStilts || v.getBuildingAt?.(tx, ty)?.type === BuildingType.BRIDGE);
+                };
+                const isLandAt = (tx, ty) => Boolean(this.world.getTile(tx, ty)?.isLand());
+                const nB = isBridgeAt(bx, by - 1);
+                const sB = isBridgeAt(bx, by + 1);
+                const eB = isBridgeAt(bx + 1, by);
+                const wB = isBridgeAt(bx - 1, by);
+                const nL = isLandAt(bx, by - 1);
+                const sL = isLandAt(bx, by + 1);
+                const eL = isLandAt(bx + 1, by);
+                const wL = isLandAt(bx - 1, by);
+                const vScore = (nB ? 2 : 0) + (sB ? 2 : 0) + (nL ? 1 : 0) + (sL ? 1 : 0);
+                const hScore = (eB ? 2 : 0) + (wB ? 2 : 0) + (eL ? 1 : 0) + (wL ? 1 : 0);
+                const vertical = vScore > hScore;
+                const isStone = v.techLevel >= 3;
+
+                if (vertical) {
+                    // Vertical bridge (North-South planks & side rails)
+                    if (isStone) {
+                        ctx.fillStyle = '#495057'; ctx.fillRect(px + 3, py, 10, ts);
+                        ctx.fillStyle = '#adb5bd'; ctx.fillRect(px + 4, py, 8, ts);
+                        ctx.fillStyle = '#dee2e6'; ctx.fillRect(px + 3, py, 2, ts); ctx.fillRect(px + 11, py, 2, ts);
+                    } else {
+                        ctx.fillStyle = '#3b2416'; ctx.fillRect(px + 4, py, 8, ts);
+                        ctx.fillStyle = '#a47148'; ctx.fillRect(px + 5, py, 6, ts);
+                        ctx.fillStyle = '#6f4518';
+                        ctx.fillRect(px + 5, py + 3, 6, 1);
+                        ctx.fillRect(px + 5, py + 7, 6, 1);
+                        ctx.fillRect(px + 5, py + 11, 6, 1);
+                    }
                 } else {
-                    ctx.fillStyle = '#3b2416'; ctx.fillRect(px, py + 4, ts, 8);
-                    ctx.fillStyle = '#a47148'; ctx.fillRect(px + 1, py + 5, ts - 2, 6);
-                    ctx.fillStyle = '#6f4518';
-                    ctx.fillRect(px + 4, py + 5, 1, 6);
-                    ctx.fillRect(px + 8, py + 5, 1, 6);
-                    ctx.fillRect(px + 12, py + 5, 1, 6);
+                    // Horizontal bridge (East-West planks & rails)
+                    if (isStone) {
+                        ctx.fillStyle = '#495057'; ctx.fillRect(px, py + 3, ts, 10);
+                        ctx.fillStyle = '#adb5bd'; ctx.fillRect(px, py + 4, ts, 8);
+                        ctx.fillStyle = '#dee2e6'; ctx.fillRect(px, py + 3, ts, 2); ctx.fillRect(px, py + 11, ts, 2);
+                    } else {
+                        ctx.fillStyle = '#3b2416'; ctx.fillRect(px, py + 4, ts, 8);
+                        ctx.fillStyle = '#a47148'; ctx.fillRect(px, py + 5, ts, 6);
+                        ctx.fillStyle = '#6f4518';
+                        ctx.fillRect(px + 3, py + 5, 1, 6);
+                        ctx.fillRect(px + 7, py + 5, 1, 6);
+                        ctx.fillRect(px + 11, py + 5, 1, 6);
+                    }
                 }
                 break;
+            }
+        }
+    }
+
+    _drawVessels(ctx, ai, elapsedTime = 0) {
+        if (!ai?.vessels || ai.vessels.length === 0) return;
+        const ts = this.world.tileSize;
+        for (const s of ai.vessels) {
+            const spec = VESSEL_SPECS[s.race] || VESSEL_SPECS.human;
+            const bob = Math.sin(elapsedTime * 3.8 + s.id * 1.7) * 1.0;
+            const sx = Math.round(s.x * ts);
+            const sy = Math.round(s.y * ts + bob);
+            const f = s.facing >= 0 ? 1 : -1;
+
+            // Gentle wake ripple behind moving vessels
+            if (s.state !== 'docked') {
+                ctx.fillStyle = 'rgba(224, 247, 250, 0.45)';
+                ctx.fillRect(sx - f * 7, sy + 2, 4, 1);
+                ctx.fillRect(sx - f * 10, sy + 3, 2, 1);
+            }
+
+            // Hull shadow & body
+            ctx.fillStyle = 'rgba(0,0,0,0.28)';
+            ctx.fillRect(sx - 5, sy + 3, 10, 2);
+            ctx.fillStyle = spec.hull;
+            ctx.fillRect(sx - 5, sy, 10, 3);
+            ctx.fillRect(sx - 6, sy - 1, 12, 1);
+            ctx.fillStyle = spec.trim;
+            ctx.fillRect(sx + f * 5, sy - 2, 1, 2);
+
+            // Mast & billowing sail (bigger sail on trader/explorer vessels)
+            const sailH = s.kind === 'trader' ? 6 : 4;
+            ctx.fillStyle = '#3b2416';
+            ctx.fillRect(sx, sy - sailH - 2, 1, sailH + 2);
+            ctx.fillStyle = spec.sail;
+            ctx.fillRect(sx + (f > 0 ? 1 : -4), sy - sailH - 1, 3, sailH);
+            if (s.kind === 'fishing' && s.state === 'returning') {
+                // Visual fish catch gleam on deck when returning full!
+                ctx.fillStyle = '#72efdd';
+                ctx.fillRect(sx - f * 3, sy - 1, 2, 1);
+            } else if (s.kind === 'trader' && s.state === 'returning') {
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(sx - f * 3, sy - 1, 2, 1);
             }
         }
     }
@@ -2660,7 +2742,15 @@ export class Renderer {
                 }
             }
 
-            this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge, elapsedTime);
+            if (e.isChild?.()) {
+                ctx.save();
+                ctx.translate(wx, wy);
+                ctx.scale(0.72, 0.72);
+                this._drawSingleEntitySprite(ctx, e, 0, 0, bob, step, fighting, ai, lunge, elapsedTime);
+                ctx.restore();
+            } else {
+                this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge, elapsedTime);
+            }
 
             // Dynamic NPC activity animations (chopping trees, mining, harvesting, building, fighting, sleeping!)
             if (e.state === EntityState.GATHER && !isSailing) {

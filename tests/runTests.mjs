@@ -194,7 +194,7 @@ test('SaveManager v3 round-trip preserves resources, tech, traits, personality, 
 
     const fakeEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const snap = SaveManager.serialize(fakeEngine);
-    assert.equal(snap.version, 3);
+    assert.equal(snap.version, 4);
 
     // Mutate and restore
     w.ageIndex = 0;
@@ -355,6 +355,7 @@ test('Scout records ore intel & delivers report upon returning to Town Hall', ()
     const v = new Village('human', 20, 20, w);
     ai.villages.push(v);
     ai.villageMap.set(v.id, v);
+    ai.villageMap.set(v.id, v);
     const scout = new Entity('human', 20.5, 20.5, v.id);
     scout.role = 'scout';
     scout.scoutPhase = 'return';
@@ -411,10 +412,14 @@ test('v9.5 Paved roads, automatic shallow-water bridges & marine resources (fish
     bridgeTile.paved = 0;
     bridgeTile.hasStilts = false;
     w.getTile(22, 20).type = TileType.GRASS;
+    w.getTile(20, 20).type = TileType.GRASS;
     v.pavePathToTownHall(22, 20, w, 2);
-    assert.strictEqual(bridgeTile.hasStilts, true, 'Shallow water gap should gain stilts/bridge support');
+    assert.strictEqual(bridgeTile.hasStilts, false, 'Roads must stop at water instead of spamming bridges');
     assert.strictEqual(bridgeTile.paved, 0);
-    assert.ok(v.countBuildings(BuildingType.BRIDGE) >= 1, 'Village should auto-place BRIDGE over shallow gap');
+    v.resources.wood = 40;
+    v.tiles = new Set(['20,20']);
+    const built = v.tryBuildSmartBridge(w);
+    assert.ok(built >= 1 && v.countBuildings(BuildingType.BRIDGE) >= 1, 'Smart bridge should place BRIDGE over shallow gap');
 });
 
 test('v10.0 sanitizeTileForBiome, race Vessel capacities & 5-tier diplomacy/barter trade', () => {
@@ -461,6 +466,7 @@ test('v11.0 Living Civilization Brain: decrees, exclusive taskBoard & skill leve
     const ai = new AISystem(w, new AudioEngine());
     const v = new Village('human', 10, 10, w);
     ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
 
     // Decree reacts to famine
     v.population = 10;
@@ -491,6 +497,142 @@ test('v11.0 Living Civilization Brain: decrees, exclusive taskBoard & skill leve
     assert.strictEqual(e1.skillLevel, 1);
     assert.strictEqual(e1.gainSkillXp(30), true, '30 skillXp should promote Lv1 -> Lv2');
     assert.strictEqual(e1.skillLevel, 2);
+});
+
+test('v11.1 Bridge anti-spam & live fishing/explorer Vessel fleet', () => {
+    const w = new World(30, 30, 16);
+    for (let y = 0; y < 30; y++) {
+        for (let x = 0; x < 30; x++) {
+            const t = w.getTile(x, y);
+            t.type = (x >= 10 && x <= 12) ? TileType.SHALLOW_WATER : TileType.GRASS;
+            t.hasStilts = false;
+            t.resource = null;
+        }
+    }
+    const ai = new AISystem(w, new AudioEngine());
+    const v = new Village('human', 8, 15, w);
+    v.population = 10;
+    v.resources.wood = 40;
+    for (let y = 12; y <= 18; y++) v.tiles.add(`9,${y}`);
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+
+    // Build first crossing; verify wood deducted and a second parallel crossing is blocked nearby
+    const built1 = v.tryBuildSmartBridge(w);
+    if (built1 > 0) {
+        assert.strictEqual(v.resources.wood, 40 - built1 * 2, 'Smart bridge must deduct 2 wood per tile');
+        assert.strictEqual(v.tryBuildSmartBridge(w), 0, 'Must not stack parallel bridges across the same strait');
+    }
+
+    // Coastal fishing vessel spawns from constructed FISHING_HUT and delivers fish
+    w.getTile(11, 15).resource = 'fish';
+    v.buildings.push({ id: 777, type: 'fishing_hut', x: 9, y: 15, constructed: true, progress: 100 });
+    const startFood = v.resources.food;
+    ai._updateVessels(0.1);
+    assert.strictEqual(ai.vessels.length, 1, 'Coastal village with Fishing Hut must launch a fishing vessel');
+    assert.strictEqual(ai.vessels[0].kind, 'fishing');
+    for (let i = 0; i < 60; i++) ai._updateVessels(0.5);
+    assert.ok(v.resources.food > startFood, 'Fishing vessel must actually harvest and deliver fish to village food');
+});
+
+test('v11.2 Social Family System: marriage pairing, childbirth, inheritance & widowed cleanup', () => {
+    const w = new World(30, 30, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const v = new Village('human', 10, 10, w);
+    v.maxPop = 6;
+    v.resources.food = 25;
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+
+    const a = new Entity('human', 10, 10, v.id);
+    const b = new Entity('human', 11, 10, v.id);
+    a.gender = 'm';
+    b.gender = 'f';
+    a.age = a.maxAge * 0.3;
+    b.age = b.maxAge * 0.3;
+    a.traits = ['wise'];
+    b.traits = ['strong'];
+    ai.entities.push(a, b);
+
+    // Cycle 1: marry + conceive a child
+    ai._updateFamilies();
+    assert.strictEqual(a.spouseId, b.id, 'Eligible adults must marry');
+    assert.strictEqual(b.spouseId, a.id, 'Marriage link must be symmetric');
+    assert.strictEqual(ai.entities.length, 3, 'Married couple with food & housing must bear a child');
+    assert.strictEqual(v.resources.food, 21, 'Childbirth must deduct 4 food');
+    assert.strictEqual(a.childrenCount, 1);
+    assert.strictEqual(b.childrenCount, 1);
+
+    const child = ai.entities[2];
+    assert.strictEqual(child.age, 0, 'Newborn starts at age 0');
+    assert.deepStrictEqual(child.parentIds, [a.id, b.id]);
+
+    // Deceased spouse frees surviving partner
+    b.dead = true;
+    ai._updateFamilies();
+    assert.strictEqual(a.spouseId, null, 'Surviving spouse must be cleared on death');
+    assert.strictEqual(a.spouseName, null);
+});
+
+test('v12.0 Full System Parity: SaveManager v4 (family/trust/decree/vessels), child speed & dynasty succession', () => {
+    const w = new World(32, 32, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const v1 = new Village('human', 8, 8, w);
+    const v2 = new Village('dwarf', 20, 20, w);
+    v1.activeDecree = 'golden_renaissance';
+    v1.adjustTrust(v2.kingdomId, 42);
+    ai.villages.push(v1, v2);
+    ai.villageMap.set(v1.id, v1);
+    ai.villageMap.set(v2.id, v2);
+
+    const p1 = new Entity('human', 8, 8, v1.id);
+    const p2 = new Entity('human', 9, 8, v1.id);
+    p1.profession = 'scholar';
+    p1.skillLevel = 4;
+    p1.skillXp = 15;
+    p1.age = p1.maxAge * 0.4;
+    p2.age = p2.maxAge * 0.4;
+    p1.spouseId = p2.id;
+    p2.spouseId = p1.id;
+    p1.spouseName = p2.name;
+    p2.spouseName = p1.name;
+    p1.childrenCount = 1;
+    p2.childrenCount = 1;
+
+    const child = new Entity('human', 8.5, 8, v1.id);
+    child.age = 0;
+    child.parentIds = [p1.id, p2.id];
+    ai.entities.push(p1, p2, child);
+    ai.vessels.push(new Vessel('human', 'fishing', v1.id, 10, 10));
+
+    // Child speed < adult speed
+    assert.ok(child.isChild() && child.getSpeed(ai) < p1.getSpeed(ai), 'Children must move slower than adults');
+
+    // Dynasty bloodline bonus favors monarch's biological child
+    v1.leaderId = p1.id;
+    child.leaderStats = { stewardship: 6, wisdom: 6, warfare: 6, diplomacy: 6 };
+    p2.leaderStats = { stewardship: 6, wisdom: 6, warfare: 6, diplomacy: 6 };
+    const heir = v1.electNewLeader([p2, child], w, true);
+    assert.strictEqual(heir.id, child.id, 'Monarch child should win close succession via bloodline bonus');
+
+    // SaveManager v4 round-trip preserves decree, trust, profession, skillLevel, spouse, parents & vessels
+    const mockEngine = { world: w, ai, camera: { fitToWorld() {} } };
+    const saved = JSON.parse(JSON.stringify(SaveManager.serialize(mockEngine)));
+    assert.strictEqual(saved.version, 4);
+
+    const w2 = new World(32, 32, 16);
+    const ai2 = new AISystem(w2, new AudioEngine());
+    SaveManager.deserialize({ world: w2, ai: ai2, camera: { fitToWorld() {} } }, saved);
+    const rv1 = ai2.villages.find((x) => x.race === 'human');
+    const rv2 = ai2.villages.find((x) => x.race === 'dwarf');
+    assert.strictEqual(rv1.activeDecree, 'golden_renaissance');
+    assert.strictEqual(rv1.getTrust(rv2.kingdomId), 42, 'Trust map must survive Save/Load v4');
+    assert.strictEqual(ai2.vessels.length, 1, 'Active vessels must survive Save/Load v4');
+    const rp1 = ai2.entities.find((x) => x.profession === 'scholar');
+    assert.ok(rp1 && rp1.skillLevel === 4 && rp1.skillXp === 15);
+    assert.ok(rp1.spouseId !== null && rp1.spouseName === p2.name, 'Remapped spouseId must survive Save/Load v4');
+    const rchild = ai2.entities.find((x) => x.parentIds.length === 2);
+    assert.ok(rchild, 'Remapped parentIds must survive Save/Load v4');
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

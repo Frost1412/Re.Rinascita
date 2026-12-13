@@ -80,6 +80,7 @@ export class Village {
         this.rulerStatus = 'stable'; // 'golden' | 'stable' | 'stagnant' | 'crisis'
         this.successionCount = 1;
         this.leaderId = null;
+        this.lastLeaderId = null;
         this.leaderName = '';
         this.leaderRating = 5.5;
         this.tradeTimer = 0;
@@ -342,6 +343,7 @@ export class Village {
         const markets = this.countBuildings(BuildingType.MARKET);
         const workshops = this.countBuildings(BuildingType.WORKSHOP);
         const harbors = this.countBuildings(BuildingType.HARBOR);
+        const fishingHuts = this.countBuildings(BuildingType.FISHING_HUT);
         const walls = this.countBuildings(BuildingType.WALL);
         const academies = this.countBuildings(BuildingType.ACADEMY);
         const wonders = this.countBuildings(BuildingType.WONDER);
@@ -383,7 +385,13 @@ export class Village {
         }
 
         if (!desired) {
-            if (style === 'nature') {
+            // Coastal villages prioritize building a Fishing Hut (T1+) & Harbor (T2+) to exploit the sea!
+            const isCoastal = this._hasCoastTile(world);
+            if (isCoastal && fishingHuts < 1 && this.population >= 3) {
+                desired = BuildingType.FISHING_HUT;
+            } else if (isCoastal && harbors < 1 && this.techLevel >= 2 && this.population >= 5) {
+                desired = BuildingType.HARBOR;
+            } else if (style === 'nature') {
                 if (farms < Math.max(2, Math.floor(this.population / 3))) desired = BuildingType.FARM;
                 else if (this.population >= this.maxPop - 1 && houses < 9) desired = BuildingType.HOUSE;
                 else if (temples < 1 && this.population >= 4) desired = BuildingType.TEMPLE;
@@ -467,7 +475,7 @@ export class Village {
             if (this.getBuildingAt(tx, ty)) continue;
             if ((desired === BuildingType.FARM || desired === BuildingType.CORRAL) && (tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW)) continue;
             if (desired === BuildingType.MINE && tile.type === TileType.SAND) continue;
-            if (desired === BuildingType.HARBOR && !this._isAdjacentToWater(world, tx, ty)) continue;
+            if ((desired === BuildingType.HARBOR || desired === BuildingType.FISHING_HUT) && !this._isAdjacentToWater(world, tx, ty)) continue;
 
             const r = Math.hypot(tx - this.centerX, ty - this.centerY);
             let targetR = 4.0;
@@ -536,8 +544,29 @@ export class Village {
         return 'neutral';
     }
 
-    /** Smart Bridge Builder: automatically bridges narrow 1..5 tile shallow straits (1..7 for Dwarves!). */
+    /** Checks if any bridge or stilt tile already exists near a proposed crossing span (prevents parallel lake spam!). */
+    _hasParallelBridgeNear(world, span, dx, dy) {
+        const px = -dy;
+        const py = dx;
+        for (const wt of span) {
+            if (wt.hasStilts || this.getBuildingAt(wt.x, wt.y)?.type === BuildingType.BRIDGE) return true;
+            for (let off = -6; off <= 6; off++) {
+                if (off === 0) continue;
+                const nt = world.getTile(wt.x + px * off, wt.y + py * off);
+                if (!nt) continue;
+                if (nt.hasStilts || this.getBuildingAt(nt.x, nt.y)?.type === BuildingType.BRIDGE) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Smart Bridge Builder: builds a SINGLE clean straight crossing across narrow 1..5 tile shallow straits (1..7 for Dwarves!). */
     tryBuildSmartBridge(world) {
+        const existingBridges = this.countBuildings(BuildingType.BRIDGE);
+        const maxBridgeTiles = Math.min(16, 5 + Math.floor(this.population / 4));
+        if (existingBridges >= maxBridgeTiles) return 0;
+        if (this.resources.wood < 12) return 0;
+
         const maxSpan = this.race === 'dwarf' ? 7 : 5;
         const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
         const sample = Array.from(this.tiles);
@@ -553,17 +582,20 @@ export class Village {
                     if (nt.type === TileType.SHALLOW_WATER) {
                         span.push(nt);
                     } else if (nt.isLand() && span.length >= 1 && span.length <= maxSpan) {
+                        // Cost & anti-spam guards: never stack parallel bridges across the same lake!
+                        if (existingBridges + span.length > maxBridgeTiles) break;
+                        if (this.resources.wood < span.length * 2 + 4) break;
+                        if (this._hasParallelBridgeNear(world, span, dx, dy)) break;
                         let built = 0;
                         for (const wt of span) {
-                            if (!wt.hasStilts) {
-                                wt.hasStilts = true;
-                                world.markDirty(wt);
-                                if (!this.getBuildingAt(wt.x, wt.y)) {
-                                    this.buildings.push(new Building(BuildingType.BRIDGE, wt.x, wt.y, this.id, true));
-                                }
-                                built++;
+                            wt.hasStilts = true;
+                            world.markDirty(wt);
+                            if (!this.getBuildingAt(wt.x, wt.y)) {
+                                this.buildings.push(new Building(BuildingType.BRIDGE, wt.x, wt.y, this.id, true));
                             }
+                            built++;
                         }
+                        this.resources.wood = Math.max(0, this.resources.wood - built * 2);
                         if (built > 0) return built;
                         break;
                     } else {
@@ -677,7 +709,7 @@ export class Village {
         return null;
     }
 
-    /** Lays a connected paved road (or wooden/stone bridge across shallow gaps!) back to Town Hall. */
+    /** Lays a connected paved road back to Town Hall on land (stops at water — bridges are built intentionally by tryBuildSmartBridge). */
     pavePathToTownHall(sx, sy, world, paveTier = 1) {
         let cx = sx;
         let cy = sy;
@@ -687,22 +719,11 @@ export class Village {
             if (cx !== this.centerX) cx += cx < this.centerX ? 1 : -1;
             else if (cy !== this.centerY) cy += cy < this.centerY ? 1 : -1;
             const t = world.getTile(cx, cy);
-            if (!t || t.type === TileType.LAVA || t.type === TileType.DEEP_WATER) continue;
-            if (t.type === TileType.SHALLOW_WATER) {
-                // Automatically build bridge/stilt support across narrow shallow channels!
-                if (!t.hasStilts) {
-                    t.hasStilts = true;
-                    world.markDirty(t);
-                    if (!this.getBuildingAt(cx, cy)) {
-                        this.buildings.push(new Building(BuildingType.BRIDGE, cx, cy, this.id, true));
-                    }
-                }
-            } else {
-                t.cleared = true;
-                if ((t.paved || 0) < paveTier) {
-                    t.paved = paveTier;
-                    world.markDirty(t);
-                }
+            if (!t || t.type === TileType.LAVA || t.isWater()) break;
+            t.cleared = true;
+            if ((t.paved || 0) < paveTier) {
+                t.paved = paveTier;
+                world.markDirty(t);
             }
         }
     }
@@ -755,15 +776,19 @@ export class Village {
     electNewLeader(members, world, isSuccession = false) {
         if (!members || members.length === 0) {
             this.leaderId = null;
+        this.lastLeaderId = null;
             this.leaderName = '';
             return null;
         }
+        const prevLeaderId = this.leaderId;
+        if (prevLeaderId !== null) this.lastLeaderId = prevLeaderId;
         const scoreFn = (m) => {
             const st = m.leaderStats;
-            if (this.race === 'elf') return st.wisdom * 2 + (m.age / Math.max(1, m.maxAge)) * 12;
-            if (this.race === 'dwarf') return st.stewardship * 2 + m.level * 1.8;
-            if (this.race === 'orc') return st.warfare * 2.2 + m.kills * 2.5;
-            return st.wisdom + st.stewardship + m.level * 0.8;
+            const bloodBonus = (this.lastLeaderId !== null && Array.isArray(m.parentIds) && m.parentIds.includes(this.lastLeaderId)) ? 2.5 : 0;
+            if (this.race === 'elf') return st.wisdom * 2 + (m.age / Math.max(1, m.maxAge)) * 12 + bloodBonus;
+            if (this.race === 'dwarf') return st.stewardship * 2 + m.level * 1.8 + bloodBonus;
+            if (this.race === 'orc') return st.warfare * 2.2 + m.kills * 2.5 + bloodBonus;
+            return st.wisdom + st.stewardship + m.level * 0.8 + bloodBonus;
         };
         const ranked = [...members].sort((a, b) => scoreFn(b) - scoreFn(a));
         const heir = ranked[0];

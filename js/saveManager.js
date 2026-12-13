@@ -7,6 +7,7 @@ import { TileType } from './config.js';
 import { Village } from './village.js';
 import { Building } from './building.js';
 import { Entity } from './entity.js';
+import { Vessel } from './vessel.js';
 
 const STORAGE_KEY = 'worldbox_mini_save_v1';
 const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
@@ -56,6 +57,9 @@ export class SaveManager {
             successionCount: v.successionCount,
             leaderName: v.leaderName,
             leaderRating: v.leaderRating,
+            lastLeaderId: v.lastLeaderId ?? null,
+            activeDecree: v.activeDecree || 'expand_realm',
+            trust: v.trust ? Array.from(v.trust.entries()) : [],
             knownNodes: Array.isArray(v.knownNodes) ? v.knownNodes.slice(0, 48) : [],
             resources: { ...v.resources },
             tiles: Array.from(v.tiles),
@@ -71,6 +75,7 @@ export class SaveManager {
         }));
 
         const entities = ai.entities.map((e) => ({
+            id: e.id,
             race: e.race,
             name: e.name,
             x: Number(e.x.toFixed(2)),
@@ -84,6 +89,14 @@ export class SaveManager {
             xp: e.xp,
             role: e.role,
             caste: e.caste,
+            profession: e.profession ?? 'builder',
+            skillLevel: e.skillLevel ?? 1,
+            skillXp: e.skillXp ?? 0,
+            gender: e.gender ?? 'm',
+            spouseId: e.spouseId ?? null,
+            spouseName: e.spouseName ?? null,
+            parentIds: Array.isArray(e.parentIds) ? [...e.parentIds] : [],
+            childrenCount: e.childrenCount ?? 0,
             personality: e.personality,
             leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
             hasReborn: Boolean(e.hasReborn),
@@ -97,8 +110,22 @@ export class SaveManager {
             inventory: { ...e.inventory },
         }));
 
+        const vessels = (ai.vessels || []).map((s) => ({
+            race: s.race,
+            kind: s.kind,
+            villageId: s.villageId,
+            x: Number(s.x.toFixed(2)),
+            y: Number(s.y.toFixed(2)),
+            homeX: Number(s.homeX.toFixed(2)),
+            homeY: Number(s.homeY.toFixed(2)),
+            tx: Number(s.tx.toFixed(2)),
+            ty: Number(s.ty.toFixed(2)),
+            state: s.state,
+            cargo: { ...s.cargo },
+        }));
+
         return {
-            version: 3,
+            version: 4,
             savedAt: new Date().toISOString(),
             world: {
                 width: w.width,
@@ -117,6 +144,7 @@ export class SaveManager {
             },
             villages,
             entities,
+            vessels,
         };
     }
 
@@ -215,6 +243,7 @@ export class SaveManager {
                 if (typeof sv.successionCount === 'number') v.successionCount = sv.successionCount;
                 if (sv.leaderName) v.leaderName = sv.leaderName;
                 if (typeof sv.leaderRating === 'number') v.leaderRating = sv.leaderRating;
+                if (sv.activeDecree) v.activeDecree = sv.activeDecree;
                 if (Array.isArray(sv.knownNodes)) v.knownNodes = sv.knownNodes;
                 v.resources = { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, ...sv.resources };
                 idMap.set(sv.id, v.id);
@@ -257,14 +286,22 @@ export class SaveManager {
                         if (otherNewId) v.setRelation(otherNewId, status);
                     }
                 }
+                if (Array.isArray(sv.trust)) {
+                    for (const [oldKingdomId, score] of sv.trust) {
+                        const newKingdomId = idMap.get(oldKingdomId);
+                        if (newKingdomId) v.trust.set(newKingdomId, score);
+                    }
+                }
             }
         }
 
-        // Restore entities
+        // Restore entities (with ID remapping so family links stay intact!)
+        const entityIdMap = new Map();
         if (Array.isArray(data.entities)) {
             for (const se of data.entities) {
                 const mappedVillageId = se.villageId !== null ? (idMap.get(se.villageId) ?? null) : null;
                 const e = new Entity(se.race, se.x, se.y, mappedVillageId);
+                if (typeof se.id === 'number') entityIdMap.set(se.id, e.id);
                 e.name = se.name || e.name;
                 e.maxHp = se.maxHp ?? e.maxHp;
                 e.hp = se.hp ?? e.maxHp;
@@ -275,6 +312,12 @@ export class SaveManager {
                 e.xp = se.xp ?? 0;
                 e.role = se.role ?? e.role;
                 if (se.caste) e.caste = se.caste;
+                if (se.profession) e.profession = se.profession;
+                if (typeof se.skillLevel === 'number') e.skillLevel = se.skillLevel;
+                if (typeof se.skillXp === 'number') e.skillXp = se.skillXp;
+                if (se.gender) e.gender = se.gender;
+                if (se.spouseName) e.spouseName = se.spouseName;
+                if (typeof se.childrenCount === 'number') e.childrenCount = se.childrenCount;
                 if (se.personality !== undefined) e.personality = se.personality;
                 if (se.leaderStats) e.leaderStats = { ...e.leaderStats, ...se.leaderStats };
                 e.hasReborn = Boolean(se.hasReborn);
@@ -285,8 +328,46 @@ export class SaveManager {
                 if (Array.isArray(se.traits)) e.traits = [...se.traits];
                 e.infected = Boolean(se.infected);
                 if (se.inventory) e.inventory = { ...e.inventory, ...se.inventory };
+                e._rawSpouseId = se.spouseId ?? null;
+                e._rawParentIds = Array.isArray(se.parentIds) ? se.parentIds : [];
                 ai.entities.push(e);
                 ai.entityMap.set(e.id, e);
+            }
+            // Second pass: remap spouseId, parentIds & village lastLeaderId
+            for (const e of ai.entities) {
+                if (e._rawSpouseId !== null && entityIdMap.has(e._rawSpouseId)) {
+                    e.spouseId = entityIdMap.get(e._rawSpouseId);
+                }
+                if (e._rawParentIds.length > 0) {
+                    e.parentIds = e._rawParentIds.map((pid) => entityIdMap.get(pid)).filter((x) => typeof x === 'number');
+                }
+                delete e._rawSpouseId;
+                delete e._rawParentIds;
+            }
+            if (Array.isArray(data.villages)) {
+                for (const sv of data.villages) {
+                    const v = ai.villageMap.get(idMap.get(sv.id));
+                    if (v && typeof sv.lastLeaderId === 'number' && entityIdMap.has(sv.lastLeaderId)) {
+                        v.lastLeaderId = entityIdMap.get(sv.lastLeaderId);
+                    }
+                }
+            }
+        }
+
+        // Restore active Vessels
+        ai.vessels = [];
+        if (Array.isArray(data.vessels)) {
+            for (const sv of data.vessels) {
+                const mappedVillageId = idMap.get(sv.villageId);
+                if (!mappedVillageId) continue;
+                const s = new Vessel(sv.race, sv.kind, mappedVillageId, sv.x, sv.y);
+                s.homeX = sv.homeX ?? sv.x;
+                s.homeY = sv.homeY ?? sv.y;
+                s.tx = sv.tx ?? sv.x;
+                s.ty = sv.ty ?? sv.y;
+                s.state = sv.state || 'docked';
+                if (sv.cargo) s.cargo = { ...s.cargo, ...sv.cargo };
+                ai.vessels.push(s);
             }
         }
 

@@ -38,6 +38,7 @@ export class AISystem {
         this.maxEntities = 260;
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
+        this.familyTimer = 0;
         /** @type {Vessel[]} Race-specific multi-passenger & fishing vessels */
         this.vessels = [];
     }
@@ -430,7 +431,11 @@ export class AISystem {
                 v.expansionTimer = 0;
                 if (this.world.laws.expansion) {
                     v.tryExpand(this.world);
-                    v.tryBuildSmartBridge(this.world);
+                    v._bridgeCooldown = (v._bridgeCooldown || 0) + 1;
+                    if (v._bridgeCooldown >= 3) {
+                        v._bridgeCooldown = 0;
+                        v.tryBuildSmartBridge(this.world);
+                    }
                 }
             }
 
@@ -712,7 +717,8 @@ export class AISystem {
             const ageGrowth = (this.world.currentAge?.growthMult ?? 1) * (inFestival ? 1.3 : 1);
             if (v.growthTimer >= 7.5 / ageGrowth) {
                 v.growthTimer = 0;
-                if (v.population < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
+                // Organic family growth handles >= 4 pop; keep light immigration fallback only for tiny starter camps
+                if (v.population < 4 && v.population < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
                     v.resources.food -= 4;
                     this.spawnEntity(v.race, v.centerX + 0.5, v.centerY + 0.5, v.id);
                 }
@@ -764,6 +770,252 @@ export class AISystem {
         if (this.diplomacyTimer >= 10.0) {
             this.diplomacyTimer = 0;
             this._updateDiplomacy();
+        }
+        this.familyTimer += dt;
+        if (this.familyTimer >= 3.5) {
+            this.familyTimer = 0;
+            this._updateFamilies();
+        }
+        this._updateVessels(dt);
+    }
+
+    _findWaterTileNear(bx, by) {
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+        for (const [dx, dy] of dirs) {
+            const t = this.world.getTile(bx + dx, by + dy);
+            if (t && t.isWater()) return { x: t.x + 0.5, y: t.y + 0.5 };
+        }
+        return null;
+    }
+
+    _findMarineTarget(vessel, maxRadius = 18) {
+        const w = this.world;
+        const cx = Math.floor(vessel.homeX);
+        const cy = Math.floor(vessel.homeY);
+        let best = null;
+        let bestDist = Infinity;
+        for (let dy = -maxRadius; dy <= maxRadius; dy += 2) {
+            for (let dx = -maxRadius; dx <= maxRadius; dx += 2) {
+                const t = w.getTile(cx + dx, cy + dy);
+                if (!t || !t.isWater()) continue;
+                const isRich = t.resource === 'fish' || t.resource === 'pearl' || t.resource === 'kelp';
+                if (vessel.kind === 'fishing' && !isRich) continue;
+                const d = Math.hypot(dx, dy);
+                if (vessel.kind === 'trader' && d < 5) continue;
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = { x: t.x + 0.5, y: t.y + 0.5, resource: t.resource || 'fish' };
+                }
+            }
+        }
+        if (!best) {
+            for (let i = 0; i < 16; i++) {
+                const ang = Math.random() * Math.PI * 2;
+                const rad = 3 + Math.random() * 9;
+                const tx = Math.floor(cx + Math.cos(ang) * rad);
+                const ty = Math.floor(cy + Math.sin(ang) * rad);
+                const t = w.getTile(tx, ty);
+                if (t && t.isWater()) return { x: t.x + 0.5, y: t.y + 0.5, resource: t.resource || 'fish' };
+            }
+        }
+        return best;
+    }
+
+    /** Spawns & simulates race-specific fishing & exploration Vessels from Fishing Huts & Harbors. */
+    _updateVessels(dt) {
+        if (this.vessels.length < 18) {
+            for (const v of this.villages) {
+                const docks = v.buildings.filter((b) =>
+                    b.constructed && (b.type === BuildingType.FISHING_HUT || b.type === BuildingType.HARBOR)
+                );
+                if (docks.length === 0) continue;
+                v.hasBoats = true;
+                const owned = this.vessels.filter((s) => s.villageId === v.id);
+                const hasFisher = owned.some((s) => s.kind === 'fishing');
+                const hasTrader = owned.some((s) => s.kind === 'trader');
+
+                if (!hasFisher) {
+                    const dock = docks.find((b) => b.type === BuildingType.FISHING_HUT) || docks[0];
+                    const waterPt = this._findWaterTileNear(dock.x, dock.y);
+                    if (waterPt) {
+                        this.vessels.push(new Vessel(v.race, 'fishing', v.id, waterPt.x, waterPt.y));
+                    }
+                } else if (!hasTrader && v.techLevel >= 2 && docks.some((b) => b.type === BuildingType.HARBOR)) {
+                    const harbor = docks.find((b) => b.type === BuildingType.HARBOR);
+                    const waterPt = this._findWaterTileNear(harbor.x, harbor.y);
+                    if (waterPt) {
+                        this.vessels.push(new Vessel(v.race, 'trader', v.id, waterPt.x, waterPt.y));
+                    }
+                }
+            }
+        }
+
+        for (let i = this.vessels.length - 1; i >= 0; i--) {
+            const s = this.vessels[i];
+            const v = this.villageMap.get(s.villageId);
+            if (!v) {
+                this.vessels.splice(i, 1);
+                continue;
+            }
+            const curTile = this.world.getTile(Math.floor(s.x), Math.floor(s.y));
+            if (!curTile || !curTile.isWater()) {
+                const rescue = this._findWaterTileNear(Math.floor(s.homeX), Math.floor(s.homeY));
+                if (!rescue) {
+                    this.vessels.splice(i, 1);
+                    continue;
+                }
+                s.x = rescue.x;
+                s.y = rescue.y;
+                s.homeX = rescue.x;
+                s.homeY = rescue.y;
+            }
+
+            if (s.state === 'docked') {
+                s.timer += dt;
+                if (s.timer >= 2.2) {
+                    s.timer = 0;
+                    const tgt = this._findMarineTarget(s, s.kind === 'trader' ? 22 : 16);
+                    if (tgt) {
+                        s.tx = tgt.x;
+                        s.ty = tgt.y;
+                        s.targetResource = tgt.resource;
+                        s.state = 'outbound';
+                    }
+                }
+            } else if (s.state === 'outbound') {
+                const arrived = s.stepToward(dt, this.world, s.tx, s.ty);
+                s.timer += dt;
+                if (arrived || s.timer >= 14) {
+                    s.timer = 0;
+                    if (s.kind === 'fishing') {
+                        const mult = s.cargoMult || 1;
+                        if (s.targetResource === 'pearl') s.cargo.pearl += Math.round(2 * mult);
+                        else if (s.targetResource === 'kelp') s.cargo.kelp += Math.round(4 * mult);
+                        else s.cargo.fish += Math.round(5 * mult);
+                    } else {
+                        s.cargo.gold += Math.round(3 * (s.cargoMult || 1));
+                        s.cargo.fish += 2;
+                        if (v.knownNodes && v.knownNodes.length < 18) {
+                            v.knownNodes.push({ kind: s.targetResource || 'fish', x: Math.floor(s.x), y: Math.floor(s.y) });
+                        }
+                    }
+                    s.state = 'returning';
+                }
+            } else if (s.state === 'returning') {
+                const back = s.stepToward(dt, this.world, s.homeX, s.homeY);
+                s.timer += dt;
+                if (back || s.timer >= 16) {
+                    s.timer = 0;
+                    const foodGain = s.cargo.fish + s.cargo.kelp;
+                    const goldGain = s.cargo.gold + s.cargo.pearl;
+                    if (foodGain > 0) v.resources.food += foodGain;
+                    if (goldGain > 0) v.resources.gold += goldGain;
+                    if (foodGain > 0 || goldGain > 0) {
+                        const label = goldGain > 0 ? `+${foodGain}f +${goldGain}g` : `+${foodGain}f`;
+                        this.vfx?.spawnText?.(s.homeX * this.world.tileSize, s.homeY * this.world.tileSize - 6, label, goldGain > 0 ? '#ffd166' : '#72efdd', 1.0);
+                    }
+                    s.cargo.fish = 0;
+                    s.cargo.kelp = 0;
+                    s.cargo.pearl = 0;
+                    s.cargo.gold = 0;
+                    s.state = 'docked';
+                }
+            }
+        }
+    }
+
+    /** Social Family System (v11.2): marriage pairing, widowed cleanup & trait-inheriting childbirth. */
+    _updateFamilies() {
+        const entityById = new Map();
+        const villageMembers = new Map();
+        for (const e of this.entities) {
+            if (!e.isAlive()) continue;
+            entityById.set(e.id, e);
+            if (e.villageId !== null && e.raceDef.isCivilized) {
+                if (!villageMembers.has(e.villageId)) villageMembers.set(e.villageId, []);
+                villageMembers.get(e.villageId).push(e);
+            }
+        }
+
+        // 1. Clean up deceased spouses (allow widowed adults to remarry later)
+        for (const e of entityById.values()) {
+            if (e.spouseId !== null && !entityById.has(e.spouseId)) {
+                e.spouseId = null;
+                e.spouseName = null;
+            }
+        }
+
+        // 2. Per-village marriages & childbirth
+        for (const v of this.villages) {
+            const members = villageMembers.get(v.id);
+            if (!members || members.length < 2) continue;
+
+            // A) Match one unmarried adult couple per cycle
+            const singles = members.filter((m) => m.canMarry());
+            if (singles.length >= 2) {
+                const a = singles[0];
+                const b = singles.find((o) => o.id !== a.id && o.gender !== a.gender) || singles[1];
+                if (b && b.id !== a.id) {
+                    a.spouseId = b.id;
+                    b.spouseId = a.id;
+                    a.spouseName = b.name;
+                    b.spouseName = a.name;
+                    this.vfx?.spawnBurst?.(a.x * this.world.tileSize, a.y * this.world.tileSize - 6, 4, {
+                        color: '#ff8fab',
+                        minSpeed: 6,
+                        maxSpeed: 16,
+                        size: 1.5,
+                        life: 0.7,
+                        gravity: -16,
+                    });
+                    this.world.logEvent('village', 'event.marriage', `${a.name} ♥ ${b.name} (${v.name})`);
+                }
+            }
+
+            // B) One married couple may bear a child if housing & food allow
+            if (members.length < v.maxPop && v.resources.food >= 14) {
+                const coupleA = members.find((m) => {
+                    if (m.spouseId === null || m.isElder() || m.hunger >= 65 || m.childrenCount >= 4) return false;
+                    const sp = entityById.get(m.spouseId);
+                    return Boolean(sp && sp.villageId === v.id && !sp.isElder() && sp.hunger < 65 && m.id < sp.id);
+                });
+                if (coupleA) {
+                    const coupleB = entityById.get(coupleA.spouseId);
+                    v.resources.food = Math.max(0, v.resources.food - 4);
+                    const cx = Math.max(0.5, Math.min(this.world.width - 0.5, (coupleA.x + coupleB.x) * 0.5));
+                    const cy = Math.max(0.5, Math.min(this.world.height - 0.5, (coupleA.y + coupleB.y) * 0.5));
+                    const child = new Entity(v.race, cx, cy, v.id);
+                    child.age = 0;
+                    child.parentIds = [coupleA.id, coupleB.id];
+                    if (coupleA.leaderStats && coupleB.leaderStats) {
+                        for (const k of ['stewardship', 'wisdom', 'warfare', 'diplomacy']) {
+                            const avg = Math.round((coupleA.leaderStats[k] + coupleB.leaderStats[k]) / 2);
+                            const jitter = Math.floor(Math.random() * 3) - 1;
+                            child.leaderStats[k] = Math.max(1, Math.min(10, avg + jitter));
+                        }
+                    }
+                    const parentTraits = [...new Set([...(coupleA.traits || []), ...(coupleB.traits || [])])];
+                    if (parentTraits.length > 0 && Math.random() < 0.45) {
+                        const inherited = parentTraits[Math.floor(Math.random() * parentTraits.length)];
+                        if (!child.traits.includes(inherited)) child.traits.push(inherited);
+                    }
+                    if (Math.random() < 0.5 && coupleA.personality) {
+                        child.personality = Math.random() < 0.5 ? coupleA.personality : (coupleB.personality || coupleA.personality);
+                    }
+                    coupleA.childrenCount++;
+                    coupleB.childrenCount++;
+                    this.entities.push(child);
+                    this.vfx?.spawnBurst?.(cx * this.world.tileSize, cy * this.world.tileSize - 6, 5, {
+                        color: '#ffd166',
+                        minSpeed: 6,
+                        maxSpeed: 18,
+                        size: 1.5,
+                        life: 0.75,
+                        gravity: -18,
+                    });
+                    this.world.logEvent('village', 'event.birth', `${child.name} (${coupleA.name} & ${coupleB.name})`);
+                }
+            }
         }
     }
 
@@ -908,6 +1160,12 @@ export class AISystem {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
                         this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
+                    } else if (tier === 'trade_pact' && prevTier === 'trade_pact' && Math.random() < 0.28) {
+                        // Royal Marriage cements a trade pact into a deep bloodline alliance!
+                        a.adjustTrust(b.kingdomId, 25);
+                        b.adjustTrust(a.kingdomId, 25);
+                        this.audio?.playPeaceTreaty?.();
+                        this.world.logEvent('👑', 'event.royalMarriage', `${a.kingdomName} ♥ ${b.kingdomName}`);
                     } else if (tier === 'trade_pact' || tier === 'allied') {
                         this._executeSpecialtyBarter(a, b);
                     }

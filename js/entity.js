@@ -55,6 +55,11 @@ export class Entity {
         this.profession = def.isCivilized ? 'builder' : 'wild';
         this.skillLevel = 1;
         this.skillXp = 0;
+        this.gender = Math.random() < 0.5 ? 'm' : 'f';
+        this.spouseId = null;
+        this.spouseName = null;
+        this.parentIds = [];
+        this.childrenCount = 0;
         this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
@@ -165,7 +170,8 @@ export class Entity {
 
     getSpeed(ai = null) {
         const techSpd = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techNode?.speedMult ?? 1) : 1;
-        return this.raceDef.speed * this._traitMult('speedMult') * techSpd;
+        const ageMult = this.isChild() ? 0.68 : (this.isElder() ? 0.8 : 1.0);
+        return this.raceDef.speed * this._traitMult('speedMult') * techSpd * ageMult;
     }
 
     gainXp(amount) {
@@ -206,6 +212,22 @@ export class Entity {
 
     isElder() {
         return this.age >= this.maxAge * 0.75;
+    }
+
+    isChild() {
+        return this.raceDef.isCivilized && this.age < this.maxAge * 0.14;
+    }
+
+    canMarry() {
+        return (
+            this.isAlive() &&
+            this.raceDef.isCivilized &&
+            this.villageId !== null &&
+            this.spouseId === null &&
+            !this.isChild() &&
+            !this.isElder() &&
+            this.hunger < 70
+        );
     }
 
     getLeaderScore() {
@@ -436,6 +458,29 @@ export class Entity {
     // =========================================================================
     _updateCitizenFSM(dt, ai) {
         const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
+
+        // Children don't fight, build, or mine — they play safely near parents & study at knowledge sites!
+        if (this.isChild()) {
+            this.state = EntityState.IDLE;
+            this._followPath(dt, ai);
+            if (this.stateTimer <= 0) {
+                const school = village?.buildings.find((b) =>
+                    b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY)
+                );
+                if (school && Math.random() < 0.65) {
+                    this.path = [{ x: school.x + 0.5, y: school.y + 0.5 }];
+                    this.memory.intent = 'study';
+                    this.memory.intentReason = 'Learning';
+                    this.gainSkillXp(2);
+                } else {
+                    this._pickRandomStep(ai, village ? village.centerX + 0.5 : this.x, village ? village.centerY + 0.5 : this.y, 4);
+                    this.memory.intent = 'play';
+                    this.memory.intentReason = 'Playing';
+                }
+                this.stateTimer = 2.4 + Math.random() * 1.8;
+            }
+            return;
+        }
 
         // Self-preservation influenced by NPC personality (brave/berserker never flee, coward flees early!)
         const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
