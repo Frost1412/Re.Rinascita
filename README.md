@@ -11,52 +11,53 @@
 
 ## 📜 Lời Tựa Từ Người Ghi Sử
 
-**RE.Rinascita** là một tựa game mô phỏng thần thánh (*God Simulator*) mang linh hồn nghệ thuật **Pixel Art Phục Hưng**, được đúc kết hoàn toàn bằng **HTML5 2D Canvas**, **ES6+ JavaScript thuần** và **CSS** — **không phụ thuộc bất kỳ thư viện ngoài nào**, vận hành nhẹ tựa lông hồng nhưng chứa đựng cả một vũ trụ sống động biết thở, biết chiến đấu, biết yêu thương, biết phản bội và biết tự viết nên lịch sử của chính mình.
+**RE.Rinascita** là một tựa game mô phỏng thần thánh (*God Simulator*) mang linh hồn nghệ thuật **Pixel Art Phục Hưng**, được đúc kết hoàn toàn bằng **HTML5 2D Canvas**, **ES6+ JavaScript thuần** và **CSS** — **không phụ thuộc bất kỳ thư viện ngoài nào**, vận hành nhẹ tựa lông hồng nhưng chứa đựng cả một vũ trụ sống động biết thở, biết chiến đấu, biết mưu cầu, biết phản bội và tự viết nên lịch sử của chính mình.
 
-Từ một ngọn lửa trại sơ khai nơi con người kể lại huyền thoại đầu tiên, đến những **Thư Viện giấy da**, **Học Viện đồng hồ vàng**, **Cổng Năng Lượng Lượng Tử** và **Kỳ Quan Thời Đại** rực sáng — mỗi thế giới bạn tạo ra là một bản sử thi độc nhất vô nhị.
+Từ một ngọn lửa trại sơ khai nơi con người kể lại huyền thoại đầu tiên, đến những **Thư Viện giấy da**, **Cối Xay Gió**, **Học Viện**, **Vườn Ươm Ánh Trăng**, **Chuồng Gia Súc**, **Cổng Năng Lượng** và **Kỳ Quan Thời Đại** rực sáng — mỗi thế giới bạn tạo ra là một bản sử thi độc nhất vô nhị.
 
 ---
 
-## 🏛 Những Kỳ Tích Của Thế Giới RE.Rinascita (`v5.0`)
+## 🏛 Những Kỳ Tích Của Thế Giới RE.Rinascita (`v7.5`)
 
-### Ⅰ. Sáng Thế & Bốn Mùa Luân Phiên
-- **Bốn vùng địa hình khởi nguyên** với bản xem trước trực tiếp (*Live Preview* & *Seed Reroll*): **Continents** (Đại Lục), **Archipelago** (Quần Đảo), **Pangaea** (Siêu Lục Địa) và **Desert World** (Hoang Mạc).
-- **Chuyển cảnh Cổng Vàng (*Golden Portal Swoop-In*)** đưa ánh nhìn của Đấng Tạo Hóa hạ dần từ tầng mây xuống lục địa sống.
-- **Vật lý tự nhiên & Tế bào tự động (*Cellular Automata*)**: rừng lan tỏa, lửa cháy theo chiều gió hóa đất tro tàn, **dung nham chạm nước đông đặc thành núi đá**, và **bốn mùa Xuân – Hạ – Thu – Đông xoay tua khắp 4 góc lục địa mỗi 7 phút thời gian thực**, kéo theo những mùa lễ hội rực rỡ.
+### Ⅰ. Màn Hình Khai Mở & Sáng Thế Bốn Mùa
+- **Màn hình chờ Phục Hưng điện ảnh**: huy hiệu vàng **`RE.Rinascita`** trong suốt nổi trên nền lục địa chuyển động chậm (*Ken Burns*), tia nắng xiên, bụi vàng & tàn lửa bay trực tiếp, thanh bệ chọn thế giới viền vàng cổ với **bản xem trước trực tiếp (*Live Preview* & *Seed Reroll*)** cho **Continents**, **Archipelago**, **Pangaea** và **Desert World**.
+- **Chuyển cảnh Cổng Vàng (*Golden Portal Swoop-In*)** đưa ánh nhìn của Đấng Tạo Hóa hạ dần xuống lục địa sống.
+- **Bộ font chuẩn 3 ngôn ngữ (`VI / EN / IT`)**: **`Playfair Display`**, **`Be Vietnam Pro`** và **`VT323`**, hiển thị trọn vẹn dấu tiếng Việt cả trên HUD lẫn nhãn Canvas.
+- **Đồng hồ mô phỏng thống nhất**: **Năm** (`120` tick = `6s` ở `1×`), **Mùa** (`10` năm = `1200` tick), và **Thời Đại** (`30` năm = `3600` tick) đều chạy chung theo tốc độ `0× / 1× / 2× / 5×`.
+- **Thiên nhiên chi tiết & Vật lý tự động**: cụm hoa 3 lớp, đụn tuyết/lá rụng theo mùa, bông súng & hoa sen, cỏ lau & liễu rủ, xương rồng, tinh thể băng, trụ đá cổ phủ rêu, **sóng vỗ bờ động**, **dung nham phát sáng nhiệt & bọt lửa**, khói tro `ASH`, đàn bướm ban ngày, đom đóm đêm và **dung nham chạm nước đông đặc thành núi đá**.
 
-### Ⅱ. Bốn Nền Văn Minh & 68 Kỳ Công Kiến Trúc
-Không giống loài nào rập khuôn giống loài nào. Cả **4 chủng tộc văn minh** đều mang kiến trúc, lối quy hoạch, tôn giáo và cây tiến hóa **6 thời kỳ (`T1 → T6`)** riêng biệt — từ **Nguyên Thủy → Trung Cổ → Phục Hưng → Công Nghiệp → Siêu Đô Thị Tương Lai**, trải dài **17 loại công trình × 4 tộc = 68 mẫu kiến trúc pixel riêng**:
+### Ⅱ. Bốn Nền Văn Minh, 21 Loại Công Trình & Cây Công Nghệ `T1 → T6`
+Mỗi chủng tộc sở hữu kiến trúc, lối quy hoạch **5 vành đai đồng tâm**, tôn giáo và lộ trình tiến hóa **6 thời kỳ (`T1 → T6`)** riêng biệt với **21 loại công trình** (gồm cả `corral`, `windmill`, `nursery`, `turret` phòng thủ 3 tầng và nhà ở nâng cấp đa tầng `T3 → T5 → T6`):
 
 | Chủng tộc | Bản sắc & Kiến trúc | Lộ trình tiến hóa | Triết lý tái tạo tài nguyên |
 | :--- | :--- | :--- | :--- |
-| **🧑 Human** | Pháo đài đá, nhà thờ kính màu, chợ bạt sọc, tháp đồng hồ vàng | *Bộ Lạc → Kỹ Nghệ Đá → Lâu Đài → Phục Hưng Cơ Khí → Công Nghiệp → **Cyberopolis*** | Lâm nghiệp trồng lại rừng non & luân canh lúa mì |
-| **🧝 Elf** | Cung điện Đại Thụ, hồ Ánh Trăng, đài thiên văn, hàng rào rễ gai | *Rễ Cây → Rừng Thì Thầm → Cung Bạc → Thánh Điện Tinh Tú → Quang Học → **Starlight Harmony*** | **Khúc Ca Rừng Xanh** — hồi sinh đất cháy, cấm kỵ chặt trụi rừng |
-| **⚒ Dwarf** | Thành trì núi đá, lò đúc hơi nước, lô cốt đại bác, kho báu vàng | *Hang Đá → Đúc Đồng → Cổ Tự → Hơi Nước → Cơ Giáp → **Plasma Bastion*** | **Cổ Ngữ Quặng** — kết tinh mạch sắt/vàng & nông nghiệp nấm phát sáng |
-| **👹 Orc** | Pháo đài đầu lâu ngà voi, lều da gai xương, đấu trường, tế đàn máu | *Xương Đá → Trống Chiến → Thép Đen → Đế Chế Đỏ → Chiến Xa → **Blood Crystal*** | **Chăn nuôi & Phối giống thú** khi thiếu thịt, mở rộng cưỡng bức khi cạn rừng |
+| **🧑 Human** | Pháo đài đá, nhà thờ kính màu, chợ bạt sọc, cối xay gió, tháp đồng hồ | *Bộ Lạc → Kỹ Nghệ Đá → Lâu Đài → Phục Hưng Cơ Khí → Công Nghiệp → **Cyberopolis*** | Lâm nghiệp trồng lại rừng non & luân canh lúa mì |
+| **🧝 Elf** | Cung điện Đại Thụ, vườn ươm ánh trăng, đài thiên văn, rễ gai | *Rễ Cây → Rừng Thì Thầm → Cung Bạc → Thánh Điện Tinh Tú → Quang Học → **Starlight Harmony*** | **Khúc Ca Rừng Xanh** — hồi sinh đất cháy, cấm kỵ chặt trụi rừng |
+| **⚒ Dwarf** | Thành trì núi đá, lò đúc hơi nước, pháo đài đại bác, kho báu vàng | *Hang Đá → Đúc Đồng → Cổ Tự → Hơi Nước → Cơ Giáp → **Plasma Bastion*** | **Cổ Ngữ Quặng** — kết tinh mạch sắt/vàng & nông nghiệp nấm phát sáng |
+| **👹 Orc** | Pháo đài đầu lâu ngà voi, chuồng gia súc, đấu trường, tế đàn máu | *Xương Đá → Trống Chiến → Thép Đen → Đế Chế Đỏ → Chiến Xa → **Blood Crystal*** | **Chăn nuôi & Phối giống thú** trong `Corral` khi thiếu thịt |
 
-- **Hệ thống đường phố liên kết (*L-shape Streets*)** tự động nối mọi công trình về Tòa Thị Chính (và hóa thành **mạch năng lượng cyan** ở Thời kỳ 6!).
-- **Tài nguyên hữu hạn**: chặt quá tay sẽ biến rừng thành đồng cỏ trống, đào cạn mỏ sẽ để lại vách đá trơ — buộc các vương quốc phải cân bằng khai thác và tái sinh.
-- **Lộ trình tri thức bắt buộc**: từ **`Lửa Trại Tri Thức` (`T1`)** → **`Thư Viện` (`T2–T3`)** → **`Học Viện` & `Đài Tưởng Niệm` (`T3–T4`)** → **`Cổng Năng Lượng` & `Kỳ Quan Thời Đại` (`T5–T6`)**.
+- **Hệ thống đường phố liên kết** tự động nối mọi công trình về Tòa Thị Chính; cây/bụi hoang tự dọn khỏi ô có công trình để làng mạc luôn rõ nét khi zoom gần.
+- **Tài nguyên hữu hạn & hành vi chân thực**: cư dân đi bộ lùa thú vào chuồng (`HERD`), chỉ cộng điểm nghiên cứu khi **đến tận nơi** tại `Campfire / Library / Academy` (`STUDY`), và không thể đi chéo cắt qua góc `lava` / `deep_water`.
 
-### Ⅲ. Đại Điển 33 Loài Sinh Vật & Thần Thú Huyền Thoại
-- **4 Nền văn minh**: `Human`, `Elf`, `Dwarf`, `Orc` (mỗi loài 4 ngoại hình cư dân, khuôn mặt biểu cảm động biết chớp mắt, cau mày khi đánh, nhắm mắt khi ngủ, già hóa tóc bạc, và **Quân Vương mặc áo choàng đỏ viền vàng đội vương miện ruby**).
-- **Động vật bản địa**: `Sheep`, `Chicken`, `Wolf`, `Bear`, `Crab`, `Deer`, `Boar`, `Fox`, `Rabbit`, `Penguin`, `Scorpion`, `Turtle`, `Slime` *(biết tách đôi khi chết!)*.
-- **Sinh vật phép thuật & Hộ vệ**: `Unicorn` *(chữa lành đồng loại)*, `Treant / Ent` *(trồng lại rừng nơi đi qua)*, `Griffin`, `Yeti`, `Direwolf`, `Wisp`, `Golem`, `Skeleton`, `Zombie`, `Demon`.
-- **Thần thú & Quái Boss**: `Dragon`, `Crabzilla`, **`Phoenix`** *(tự hồi sinh từ tro tàn 1 lần!)*, **`Kraken`** *(thủy quái biển sâu)*, **`Hydra`** *(3 đầu siêu hồi máu)*, **`Frost Wyrm`** *(đóng băng đất và kẻ địch!)*.
+### Ⅲ. Đại Điển 33 Loài Sinh Vật & Boss Tấn Công Thật
+- **4 Nền văn minh**: `Human`, `Elf`, `Dwarf`, `Orc` (mỗi loài 4 ngoại hình cư dân, khuôn mặt biểu cảm động, già hóa tóc bạc, **Quân Vương mặc áo choàng đỏ viền vàng**, **16 bộ tính cách riêng** ảnh hưởng trực tiếp tới hành vi AI, chiến đấu và chính trị).
+- **Động vật bản địa**: `Sheep`, `Chicken`, `Wolf`, `Bear`, `Crab`, `Deer`, `Boar`, `Fox`, `Rabbit`, `Penguin`, `Scorpion`, `Turtle`, `Slime` *(tách đôi khi chết!)*.
+- **Sinh vật phép thuật & Hộ vệ**: `Unicorn`, `Treant / Ent`, `Griffin`, `Yeti`, `Direwolf`, `Wisp`, **`Golem`** *(bảo vệ nền văn minh trước quái/undead, không tấn công `Orc`!)*, `Skeleton`, `Zombie`, `Demon`.
+- **Thần thú & Quái Boss (AI chiến đấu theo dữ liệu `isHostile / prey / aggression`)**: `Dragon`, `Crabzilla`, **`Phoenix`** *(hồi sinh từ tro tàn 1 lần!)*, **`Kraken`** *(sinh sống & bơi săn mồi thật ngoài biển sâu!)*, **`Hydra`** *(phun độc)*, **`Frost Wyrm`** *(đóng băng đất và kẻ địch!)*.
 
-### Ⅳ. Triều Đại, Chính Trị, Chiến Tranh & Giao Thương
-- **Bốn chỉ số lãnh đạo (`1–10`)**: 👑 Trị Quốc, 📖 Học Thức, ⚔ Quân Sự, 🕊 Ngoại Giao.
-- **Luật kế vị riêng theo từng tộc** khi Vua băng hà: **Minh Quân** mở ra **Thời Kỳ Hoàng Kim** (`+35%` nghiên cứu, `+25%` xây dựng); **Vua Bất Tài** kéo vương quốc vào **Trì Trệ**, tụt độ ổn định (`Stability %`), châm ngòi cho **Đảo Chính / Ám Sát** và **Nội Loạn Ly Khai**.
-- **Người cầm cờ (`Banner Bearer`)**, **Chiếm đóng thành phố (`Conquest`)** đổi màu biên giới theo vương quốc thắng trận, và **Tuyến giao thương đường biển (`Harbor ↔ Harbor`)**.
-- **Hoạt ảnh mượt mà 6–8 frame** (chặt cây, đào mỏ, thu hoạch, xây dựng, lái tàu buồm phồng gió, bơi lội, đánh nhau, ngủ) cùng **giọt máu pixel theo màu chủng tộc & vết máu chiến trường** (tùy chỉnh tắt/bật trong *World Laws*).
+### Ⅳ. Triều Đại, Ngoại Giao Cấp Vương Quốc & Nội Chiến Bền Vững
+- **Bốn chỉ số lãnh đạo (`1–10`)**: Trị Quốc, Học Thức, Quân Sự, Ngoại Giao cùng luật kế vị riêng cho từng tộc.
+- **Ngoại giao cấp `kingdomId`**: chinh phục thành phố sẽ sáp nhập làng vào vương quốc thắng trận và đồng bộ toàn bộ quan hệ ngoại giao (**không bao giờ tự tuyên chiến lại với chính mình**); thông tin `kingdomId` được lưu và remap đầy đủ qua **`SaveManager v3`**.
+- **Nội chiến thật**: các làng nổi loạn ly khai mang `kingdomId` riêng nên **duy trì chiến tranh qua nhiều chu kỳ ngoại giao**, không còn bị ép hòa bình tức thì.
+- **Biên niên sử 2 kênh**: tách bạch **`majorEvents`** (tối đa `80`: chiến tranh, chinh phục, nội loạn, đảo chính, kế vị, công nghệ, boss) và **`activityEvents`** (tối đa `40`, gộp trùng: trồng lại cây, ca hát rừng, giao thương đối xứng `+2 vàng / +4 thức ăn`, lễ hội).
 
-### Ⅴ. Quyền Năng Tối Thượng & Bảng Điều Khiển Nghệ Nhân
-- **67 công cụ với bộ icon pixel SVG `16×16` thủ công**, chia làm 6 danh mục (*Genesis, Flora & Riches, Realms, Mortals & Fauna, Myths & Terrors, Cataclysm*).
-- **Bảng Nhân Vật RPG & Avatar Pixel `48×48` trực tiếp**: rê chuột bọc viền nhân vật, click chế độ Target (`I`) để **camera tự zoom cận (`2.6x`) & khóa theo** (tự động hủy khóa ngay khi nhân vật ngã xuống!). Tích hợp **`Trait Editor`** để ban/gỡ đặc tính thần thánh (`immortal`, `blessed`, `strong`, `giant`, ...) trực tiếp.
-- **Minimap tương tác `120×120`** với 3 lớp bản đồ (`Terrain` / `Realms` / `Seasons`) và **Bảng Cây Công Nghệ (`T1 → T6`)**.
-- **Popup Biên Niên Sử trực tiếp** bên phải màn hình ghi nhận mọi biến cố chiến tranh, hòa ước, lên đời, đảo chính, lễ hội, Phượng Hoàng hồi sinh...
-- **Âm nhạc & Thanh âm sống động**: nhạc nền **Lo-Fi BGM** (`72 BPM`) êm dịu kèm **16+ hiệu ứng âm thanh tổng hợp bằng Web Audio API** (chim hót, gió núi, sóng biển, chặt gỗ, đào mỏ, tiếng gầm rồng, tiếng Phượng Hoàng, tù và Kraken...).
-- **Đa ngôn ngữ trọn vẹn**: chuyển đổi tức thì giữa **Tiếng Việt (`VI`)**, **English (`EN`)** và **Italiano (`IT`)** ngay từ màn hình chờ hoặc giữa ván chơi.
+### Ⅴ. Quyền Năng Tối Thượng, An Toàn Dữ Liệu & Tiện Ích
+- **67 công cụ với icon pixel SVG `16×16` thủ công**, chia làm 6 danh mục (*Genesis, Flora & Riches, Realms, Mortals & Fauna, Myths & Terrors, Cataclysm*).
+- **Bảng Nhân Vật RPG & AI Brain Inspector**: rê chuột bọc viền nhân vật, click chế độ Target (`I`) để **camera tự zoom cận (`2.6×`) & bám mượt 60 FPS** (tự hủy khóa khi nhân vật ngã xuống). Hiển thị Avatar `48×48`, tính cách, **`Intent` / `Fatigue` / `Morale`**, **`Trait Editor`**, và **`📖 Codex`**.
+- **Minimap `ImageData` `120×120`** với 3 lớp (`Terrain` / `Realms` / `Seasons`) và **Bảng Cây Công Nghệ (`T1 → T6`)**.
+- **An toàn dữ liệu**: hỏi xác nhận (`VI / EN / IT`) trước **`New World`**, **`Clear All`**, **`Load`** và khi đổi preset; **kiểm tra tính toàn vẹn JSON** trước khi ghi đè; **Autosave tự động mỗi 60 giây**.
+- **Âm thanh Web Audio API**: nhạc nền **Lo-Fi BGM** (`72 BPM`) kèm **16+ hiệu ứng âm thanh tổng hợp**.
+- **Hỗ trợ Accessibility**: cho phép zoom trình duyệt, có `:focus-visible` và `@media (prefers-reduced-motion: reduce)`.
 
 ---
 
@@ -72,18 +73,19 @@ Không giống loài nào rập khuôn giống loài nào. Cả **4 chủng tộ
 | Bật / Tắt lưới tọa độ | `G` |
 | Đưa camera về toàn cảnh | `R` |
 | Chế độ Mục Tiêu (*Target / Follow*) | `I` |
+| Chế độ Chụp Ảnh (*Photo Mode* — ẩn toàn bộ UI) | `F` |
 | Bật / Tắt SFX · Nhạc nền Lo-Fi | `M` · `B` |
 
 ---
 
 ## ⚙ Kiến Trúc & Hiệu Năng
 
-Được tối ưu hóa để vận hành êm ái ở **~0.25 – 0.37 ms/tick** với gần 200 thực thể:
-- **Offscreen Terrain Buffer & Dirty-Tile Sync**: chỉ vẽ lại đúng những ô vừa biến đổi địa hình.
-- **Frustum Culling & Batched Shadow Pass**: bỏ qua vật thể ngoài khung hình, gộp bóng đổ vào một lần vẽ.
-- **Spatial Hash Grid (`8×8`)**: truy vấn láng giềng, chiến đấu và đẩy tách chống dính chùm (*Boids-lite separation*) gần mức `O(1)`.
-- **Staggered AI Buckets**: cập nhật FSM luân phiên `20%` thực thể mỗi tick, giảm ~80% tải CPU.
-- **Object Pooling**: tái sử dụng `600` hạt VFX (nổ, mưa, lửa, máu, dấu chân, linh hồn) để tránh giật khung hình do Garbage Collection.
+Được tối ưu hóa để vận hành êm ái ở **~0.16 – 0.33 ms/tick** với ~190–200 thực thể:
+- **Nội suy chuyển động mượt 60 FPS (`visualX / visualY`)**: giữ nguyên tiết kiệm ~80% CPU của staggered AI buckets (`20%` thực thể/tick) mà vẫn mượt tuyệt đối.
+- **Offscreen Terrain Buffer & Dirty-Tile Sync**: chỉ vẽ lại đúng những ô vừa biến đổi.
+- **Frustum Culling & `ImageData` Minimap**: chỉ vẽ vật thể trong khung hình và cập nhật minimap một lượt bộ nhớ.
+- **Spatial Hash Grid (`8×8`) & Gom thành viên làng `O(N)`**: tránh vòng lặp `O(N²)` / `O(V·N)`.
+- **Object Pooling**: tái sử dụng `600` hạt VFX để tránh giật do Garbage Collection.
 
 ---
 
@@ -97,13 +99,15 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Để chạy bộ **13 bài kiểm thử tự động (Unit + System + Benchmark)**:
+Để chạy bộ **16 bài kiểm thử tự động (Unit + AI Behavior + System + Benchmark)**:
 
 ```bash
-node tests/runTests.mjs
+npm test
 ```
 
-Hoặc đo hiệu năng trực tiếp trong Console trình duyệt:
+*(hoặc `node tests/runTests.mjs` — đã cấu hình `"type": "module"` trong [package.json](./package.json) để chạy tương thích trên mọi bản Node LTS/Current).*
+
+Đo hiệu năng trực tiếp trong Console trình duyệt:
 
 ```js
 window.reRinascita.runBenchmark(200, 100);
@@ -111,12 +115,12 @@ window.reRinascita.runBenchmark(200, 100);
 
 ---
 
-## 🚀 Xuất Bản Lên GitHub Pages
+## 🚀 Xuất Bản Lên GitHub Pages (Có CI Test Gate)
 
 1. Đẩy mã nguồn lên nhánh `main` của kho lưu trữ GitHub.
 2. Vào **Settings → Pages → Build and deployment**.
-3. Chọn **Source** là **GitHub Actions** (hoặc nhánh `main / (root)`).
-4. Tệp [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) sẽ tự động đưa lục địa **RE.Rinascita** lên trực tuyến sau mỗi lần đẩy code.
+3. Chọn **Source** là **GitHub Actions**.
+4. Tệp [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) sẽ tự động chạy **`npm test`** trên **Node 24** trước khi triển khai trực tuyến lên GitHub Pages.
 
 ---
 
