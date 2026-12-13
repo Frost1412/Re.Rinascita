@@ -354,10 +354,14 @@ function init() {
         }
     };
 
+    let lastRankingSig = '';
     const renderRanking = () => {
         const list = [...engine.ai.villages].sort(
             (a, b) => (b.techLevel - a.techLevel) || (b.techPoints - a.techPoints) || (b.population - a.population)
         );
+        const sig = list.map((v) => `${v.id}:${v.techLevel}:${v.population}:${v.isAtWar() ? 1 : 0}:${v.isCapital ? 1 : 0}:${i18n.lang}`).join('|');
+        if (sig === lastRankingSig) return;
+        lastRankingSig = sig;
         if (list.length === 0) {
             rankingList.innerHTML = `<div class="history-empty">${t('ranking.empty')}</div>`;
             return;
@@ -464,7 +468,7 @@ function init() {
                     </div>` : ''}
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status} (${t(`caste.${entity.caste || 'worker'}`)})</strong></div>
                     ${entity.memory?.intentReason ? `<div class="insp-row"><span>${t('insp.intent')}</span><strong>${entity.memory.intentReason}</strong></div>` : ''}
-                    ${entity.memory ? `<div class="insp-row"><span>Fatigue / Morale</span><strong>${Math.round(entity.memory.fatigue ?? 0)}% / ${Math.round(entity.memory.morale ?? 70)}%</strong></div>` : ''}
+                    ${entity.memory ? `<div class="insp-row"><span>${t('insp.fatigueMorale')}</span><strong>${Math.round(entity.memory.fatigue ?? 0)}% / ${Math.round(entity.memory.morale ?? 70)}%</strong></div>` : ''}
                     <div class="insp-row"><span>${t('insp.gear')}</span><strong>${t(`gear.${entity.getGearTier?.(engine.ai) || 'wood'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
                     <div class="trait-editor-grid">${ALL_EDITABLE_TRAITS.map((id) => `<button type="button" class="trait-toggle${entity.traits.includes(id) ? ' is-on' : ''}" data-trait-id="${id}" title="${t(`trait.${id}`)}">${TRAIT_DEFS[id]?.icon ?? ''} ${t(`trait.${id}`)}</button>`).join('')}</div>
@@ -495,7 +499,7 @@ function init() {
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
-                    <div class="insp-row"><span>${t('insp.status')} · Decree</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.decree')}</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.boats')}</span><strong>${village.hasBoats ? t('status.ready') : t('status.locked')}</strong></div>
                     ${(() => {
                         const missing = village.getMissingBuildingsForNextTier?.() || [];
