@@ -157,12 +157,14 @@ test('Full ecosystem simulation (villages, roles, tech eras, ages)', () => {
     assert.ok(ai.villages.some((v) => v.techLevel >= 1 && v.techPoints >= 0));
 });
 
-test('SaveManager v2 round-trip preserves resources, tech, traits, roles, age, laws', () => {
+test('SaveManager v3 round-trip preserves resources, tech, traits, personality, blood, roles, age, laws', () => {
     const w = new World(40, 40, 16);
     w.generate('continents', 555);
     w.ageIndex = 3;
     w.laws.hunger = false;
     w.getTile(20, 20).resource = 'crystal';
+    w.getTile(20, 20).resourceAmount = 2;
+    w.getTile(21, 21).blood = 3;
 
     const ai = new AISystem(w, new AudioEngine());
     ai.seedStarterWorld();
@@ -182,17 +184,20 @@ test('SaveManager v2 round-trip preserves resources, tech, traits, roles, age, l
 
     const fakeEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const snap = SaveManager.serialize(fakeEngine);
-    assert.equal(snap.version, 2);
+    assert.equal(snap.version, 3);
 
     // Mutate and restore
     w.ageIndex = 0;
     w.laws.hunger = true;
     w.getTile(20, 20).resource = null;
+    w.getTile(21, 21).blood = 0;
     SaveManager.deserialize(fakeEngine, snap);
 
     assert.equal(w.ageIndex, 3);
     assert.equal(w.laws.hunger, false);
     assert.equal(w.getTile(20, 20).resource, 'crystal');
+    assert.equal(w.getTile(20, 20).resourceAmount, 2);
+    assert.equal(w.getTile(21, 21).blood, 3);
     if (ai.villages[0]) {
         assert.equal(ai.villages[0].techLevel, 5);
         assert.equal(ai.villages[0].techPoints, 123);

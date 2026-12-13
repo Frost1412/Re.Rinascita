@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=6.0" />
+    <link rel="stylesheet" href="./css/style.css?v=6.5" />
 </head>
 <body>
     <!-- Loading Screen Overlay -->
@@ -94,6 +94,7 @@
             <button type="button" class="icon-btn" id="btnTarget" title="Target / Inspect (I)"><span data-icon="target"></span></button>
             <span class="pill-sep"></span>
             <button type="button" class="icon-btn" id="btnRanking" title="Kingdom Ranking"><span data-icon="trophy"></span></button>
+            <button type="button" class="icon-btn" id="btnCodex" title="Codex / Lore" style="font-size:12px">📖</button>
             <button type="button" class="icon-btn" id="btnHistory" title="World Chronicle"><span data-icon="history"></span></button>
             <button type="button" class="icon-btn" id="btnLaws" title="World Laws & Map"><span data-icon="laws"></span></button>
             <button type="button" class="icon-btn is-active" id="btnSound" title="Toggle SFX (M)"></button>
@@ -190,6 +191,15 @@
         <div class="modal-body" id="techBody"></div>
     </aside>
 
+    <!-- In-Game Lore Codex Modal -->
+    <aside class="floating-modal modal-tech is-hidden" id="codexModal" aria-label="Codex of Realms">
+        <div class="modal-header">
+            <span id="lblCodexTitle">📖 Codex of Realms</span>
+            <button type="button" class="modal-close" id="btnCloseCodex" aria-label="Close codex">×</button>
+        </div>
+        <div class="modal-body" id="codexBody"></div>
+    </aside>
+
     <!-- Sleek Bottom Categorized Toolbar (WorldBox style) -->
     <footer class="bottom-dock" aria-label="God Powers Toolbar">
         <div class="dock-tabs" id="toolbarTabs" role="tablist">
@@ -212,6 +222,6 @@
 
     <div class="hud-hint" id="hudHint"></div>
 
-    <script type="module" src="./js/main.js?v=6.0"></script>
+    <script type="module" src="./js/main.js?v=6.5"></script>
 </body>
 </html>

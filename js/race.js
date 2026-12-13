@@ -64,6 +64,43 @@ export const TRAIT_DEFS = Object.freeze({
 
 export const ALL_EDITABLE_TRAITS = Object.freeze(['strong', 'giant', 'fast', 'wise', 'regen', 'fireproof', 'veteran', 'immortal', 'blessed']);
 
+/** 16 Distinct NPC Personalities affecting AI behavior, combat, research & politics. */
+export const PERSONALITY_DEFS = Object.freeze({
+    diligent:    { id: 'diligent',    icon: '⚒', gatherMult: 1.25, buildMult: 1.25 },
+    lazy:        { id: 'lazy',        icon: '💤', gatherMult: 0.78, buildMult: 0.78 },
+    scholar:     { id: 'scholar',     icon: '📚', wisdomBonus: 2, studyChance: 0.78 },
+    greedy:      { id: 'greedy',      icon: '💰', preferRare: true },
+    brave:       { id: 'brave',       icon: '🦁', dmgMult: 1.15, noFlee: true },
+    coward:      { id: 'coward',      icon: '😰', fleeHpRatio: 0.6 },
+    berserker:   { id: 'berserker',   icon: '🔥', dmgMult: 1.25, noFlee: true, detectBonus: 3.0 },
+    guardian:    { id: 'guardian',    icon: '🛡', preferPatrol: true },
+    ambitious:   { id: 'ambitious',   icon: '👑', coupMult: 2.2 },
+    charismatic: { id: 'charismatic', icon: '✨', diplomacyBonus: 2, stabilityBonus: 2 },
+    pacifist:    { id: 'pacifist',    icon: '🕊', warChanceMult: 0.45 },
+    paranoid:    { id: 'paranoid',    icon: '👁', detectBonus: 2.5, preferPatrol: true },
+    kind:        { id: 'kind',        icon: '💚', healMult: 1.3 },
+    cruel:       { id: 'cruel',       icon: '🗡', dmgMult: 1.1 },
+    explorer:    { id: 'explorer',    icon: '🧭', wanderRadius: 9.0 },
+    mystic:      { id: 'mystic',      icon: '🔮', wisdomBonus: 1, studyChance: 0.72 },
+});
+
+export const PERSONALITY_IDS = Object.freeze(Object.keys(PERSONALITY_DEFS));
+
+const RACE_PERSONALITY_BIAS = Object.freeze({
+    human: ['diligent', 'scholar', 'charismatic', 'greedy', 'explorer', 'kind'],
+    elf:   ['scholar', 'pacifist', 'mystic', 'kind', 'explorer', 'charismatic'],
+    dwarf: ['diligent', 'greedy', 'guardian', 'brave', 'paranoid', 'mystic'],
+    orc:   ['berserker', 'brave', 'ambitious', 'cruel', 'paranoid', 'lazy'],
+});
+
+export function pickPersonalityForRace(raceId) {
+    const bias = RACE_PERSONALITY_BIAS[raceId];
+    if (bias && Math.random() < 0.62) {
+        return bias[Math.floor(Math.random() * bias.length)];
+    }
+    return PERSONALITY_IDS[Math.floor(Math.random() * PERSONALITY_IDS.length)];
+}
+
 export const RANDOM_TRAIT_POOL = Object.freeze(['strong', 'giant', 'fast', 'wise', 'regen', 'fireproof']);
 
 export const WORLD_AGES = Object.freeze([

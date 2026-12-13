@@ -435,13 +435,15 @@ export class AISystem {
                 v.refreshRulerStatus(v.leaderRating);
 
                 // Royal Assassination / Coup when stability is critically low & ruler is weak!
-                const coupChance = v.race === RaceId.ORC ? 0.18 : 0.08;
+                const hasAmbitious = members.some((m) => m.id !== curLeader?.id && m.personality === 'ambitious');
+                const coupChance = (v.race === RaceId.ORC ? 0.18 : 0.08) * (hasAmbitious ? 2.0 : 1.0);
                 if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && Math.random() < coupChance) {
                     const challengers = members.filter((m) => m.id !== curLeader.id);
-                    challengers.sort((a, b) => (b.leaderStats.warfare + b.kills) - (a.leaderStats.warfare + a.kills));
+                    challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
                     const usurper = challengers[0];
                     if (usurper) {
                         this.world.logEvent('war', 'event.coup', `${v.name}: ${usurper.name} → ${curLeader.name}`);
+                        this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 0.7);
                         curLeader.role = 'soldier';
                         curLeader.caste = 'worker';
                         curLeader.takeDamage(curLeader.maxHp * 0.6);
@@ -453,6 +455,9 @@ export class AISystem {
                         v.stability = Math.min(100, v.stability + 15);
                         v.refreshRulerStatus(usurper.getLeaderScore());
                     }
+                }
+                if (curLeader && curLeader.personality === 'charismatic') {
+                    v.stability = Math.min(100, v.stability + 1.5);
                 }
             }
 
@@ -525,6 +530,7 @@ export class AISystem {
                     v.isCapital = false;
                     v.diplomacy.set(captor.id, 'peace');
                     captor.diplomacy.set(v.id, 'peace');
+                    this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 0.9);
                     this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name}`);
                 }
             }

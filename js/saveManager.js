@@ -23,13 +23,15 @@ export class SaveManager {
         const types = new Array(w.width * w.height);
         const elev = new Array(w.width * w.height);
         const resources = [];
+        const blood = [];
         let idx = 0;
         for (let y = 0; y < w.height; y++) {
             for (let x = 0; x < w.width; x++) {
                 const t = w.tiles[y][x];
                 types[idx] = TYPE_TO_IDX.get(t.type) ?? 0;
                 elev[idx] = Math.round(t.elevation * 100);
-                if (t.resource) resources.push([idx, t.resource]);
+                if (t.resource) resources.push([idx, t.resource, t.resourceAmount ?? 4]);
+                if (t.blood > 0) blood.push([idx, t.blood]);
                 idx++;
             }
         }
@@ -44,6 +46,15 @@ export class SaveManager {
             techLevel: v.techLevel,
             techPoints: v.techPoints,
             hasBoats: Boolean(v.hasBoats),
+            dynastyName: v.dynastyName,
+            kingdomId: v.kingdomId,
+            kingdomName: v.kingdomName,
+            isCapital: Boolean(v.isCapital),
+            stability: v.stability,
+            rulerStatus: v.rulerStatus,
+            successionCount: v.successionCount,
+            leaderName: v.leaderName,
+            leaderRating: v.leaderRating,
             resources: { ...v.resources },
             tiles: Array.from(v.tiles),
             diplomacy: Array.from(v.diplomacy.entries()),
@@ -70,6 +81,13 @@ export class SaveManager {
             level: e.level,
             xp: e.xp,
             role: e.role,
+            caste: e.caste,
+            personality: e.personality,
+            leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
+            hasReborn: Boolean(e.hasReborn),
+            poisonTimer: Number((e.poisonTimer ?? 0).toFixed(2)),
+            frozenTimer: Number((e.frozenTimer ?? 0).toFixed(2)),
+            isBannerBearer: Boolean(e.isBannerBearer),
             variant: e.variant ?? 0,
             traits: [...e.traits],
             infected: e.infected,
@@ -78,7 +96,7 @@ export class SaveManager {
         }));
 
         return {
-            version: 2,
+            version: 3,
             savedAt: new Date().toISOString(),
             world: {
                 width: w.width,
@@ -93,6 +111,7 @@ export class SaveManager {
                 types,
                 elev,
                 resources,
+                blood,
             },
             villages,
             entities,
@@ -141,11 +160,23 @@ export class SaveManager {
             }
         }
         if (Array.isArray(sw.resources)) {
-            for (const [rIdx, resType] of sw.resources) {
+            for (const entry of sw.resources) {
+                const [rIdx, resType, resAmt] = entry;
                 const ry = Math.floor(rIdx / w.width);
                 const rx = rIdx % w.width;
                 const rt = w.getTile(rx, ry);
-                if (rt) rt.resource = resType;
+                if (rt) {
+                    rt.resource = resType;
+                    if (typeof resAmt === 'number') rt.resourceAmount = resAmt;
+                }
+            }
+        }
+        if (Array.isArray(sw.blood)) {
+            for (const [bIdx, lvl] of sw.blood) {
+                const by = Math.floor(bIdx / w.width);
+                const bx = bIdx % w.width;
+                const bt = w.getTile(bx, by);
+                if (bt) bt.blood = lvl;
             }
         }
 
@@ -163,6 +194,14 @@ export class SaveManager {
                 v.techLevel = sv.techLevel ?? 1;
                 v.techPoints = sv.techPoints ?? 0;
                 v.hasBoats = Boolean(sv.hasBoats);
+                if (sv.dynastyName) v.dynastyName = sv.dynastyName;
+                if (sv.kingdomName) v.kingdomName = sv.kingdomName;
+                if (typeof sv.isCapital === 'boolean') v.isCapital = sv.isCapital;
+                if (typeof sv.stability === 'number') v.stability = sv.stability;
+                if (sv.rulerStatus) v.rulerStatus = sv.rulerStatus;
+                if (typeof sv.successionCount === 'number') v.successionCount = sv.successionCount;
+                if (sv.leaderName) v.leaderName = sv.leaderName;
+                if (typeof sv.leaderRating === 'number') v.leaderRating = sv.leaderRating;
                 v.resources = { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, ...sv.resources };
                 idMap.set(sv.id, v.id);
 
@@ -215,6 +254,13 @@ export class SaveManager {
                 e.level = se.level ?? 1;
                 e.xp = se.xp ?? 0;
                 e.role = se.role ?? e.role;
+                if (se.caste) e.caste = se.caste;
+                if (se.personality !== undefined) e.personality = se.personality;
+                if (se.leaderStats) e.leaderStats = { ...e.leaderStats, ...se.leaderStats };
+                e.hasReborn = Boolean(se.hasReborn);
+                e.poisonTimer = se.poisonTimer ?? 0;
+                e.frozenTimer = se.frozenTimer ?? 0;
+                e.isBannerBearer = Boolean(se.isBannerBearer);
                 e.variant = se.variant ?? 0;
                 if (Array.isArray(se.traits)) e.traits = [...se.traits];
                 e.infected = Boolean(se.infected);

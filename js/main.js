@@ -9,7 +9,7 @@ import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
 import { Engine } from './engine.js';
 import { SaveManager } from './saveManager.js';
 import { I18n } from './i18n.js';
-import { TRAIT_DEFS, ALL_EDITABLE_TRAITS } from './race.js';
+import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 
@@ -61,14 +61,14 @@ function init() {
     let lastEventCount = 0;
     let lastEventTopKey = '';
     const eventIconFor = (textKey) => {
-        if (textKey === 'event.war' || textKey === 'event.coup' || textKey === 'event.rebellion') return getIcon('event_war');
+        if (textKey === 'event.war' || textKey === 'event.coup' || textKey === 'event.rebellion' || textKey === 'event.conquest') return getIcon('event_war');
         if (textKey === 'event.peace') return getIcon('event_peace');
-        if (textKey === 'event.village' || textKey === 'event.boats') return getIcon('village');
+        if (textKey === 'event.village' || textKey === 'event.boats' || textKey === 'event.trade') return getIcon('village');
         if (textKey === 'event.crabzilla') return getIcon('crabzilla');
         if (textKey === 'event.ufo') return getIcon('ufo');
         if (textKey === 'event.blessed' || textKey === 'event.succession' || textKey === 'event.goldenRuler') return getIcon('crown');
         if (textKey === 'event.rulerDied' || textKey === 'event.weakRuler') return getIcon('skeleton');
-        if (textKey === 'event.nuke') return getIcon('nuke');
+        if (textKey === 'event.nuke' || textKey === 'event.phoenixRebirth') return getIcon('nuke');
         if (textKey === 'event.tech' || textKey === 'event.age') return getIcon('inspire');
         if (textKey === 'event.festival' || textKey === 'event.seasonCycle' || textKey === 'event.groveSinging' || textKey === 'event.replant' || textKey === 'event.breeding') return getIcon('tab_flora');
         if (textKey === 'event.oreVein') return getIcon('tab_terrain');
@@ -79,6 +79,7 @@ function init() {
             textKey === 'event.war' ||
             textKey === 'event.coup' ||
             textKey === 'event.rebellion' ||
+            textKey === 'event.conquest' ||
             textKey === 'event.rulerDied' ||
             textKey === 'event.weakRuler' ||
             textKey === 'event.crabzilla' ||
@@ -92,7 +93,9 @@ function init() {
             textKey === 'event.festival' ||
             textKey === 'event.groveSinging' ||
             textKey === 'event.replant' ||
-            textKey === 'event.breeding'
+            textKey === 'event.breeding' ||
+            textKey === 'event.trade' ||
+            textKey === 'event.phoenixRebirth'
         ) return 'peace';
         if (textKey === 'event.ufo' || textKey === 'event.tech' || textKey === 'event.boats' || textKey === 'event.age' || textKey === 'event.oreVein') return 'ufo';
         return '';
@@ -174,6 +177,56 @@ function init() {
     const btnCloseTech = document.getElementById('btnCloseTech');
     if (btnCloseTech) {
         btnCloseTech.addEventListener('click', () => techModal.classList.add('is-hidden'));
+    }
+    const btnCodex = document.getElementById('btnCodex');
+    const codexModal = document.getElementById('codexModal');
+    const codexBody = document.getElementById('codexBody');
+    const lblCodexTitle = document.getElementById('lblCodexTitle');
+    const btnCloseCodex = document.getElementById('btnCloseCodex');
+    const renderCodex = () => {
+        if (!codexBody) return;
+        lblCodexTitle.textContent = `📖 ${t('codex.title')}`;
+        const lang = i18n.lang;
+        const lore = lang === 'vi'
+            ? [
+                ['🧑 Human — Solis', 'Quân chủ lập hiến & thương hội. Dễ ký hiệp ước với Dwarf/Elf. Tái tạo rừng bằng lâm nghiệp.'],
+                ['🧝 Elf — Seluna', 'Nghị viện trưởng lão. Tôn trọng thiên nhiên, cấm kỵ chặt trụi rừng, dùng Khúc Ca Rừng Xanh hồi sinh đất cháy.'],
+                ['⚒ Dwarf — Kragor', 'Liên minh lò rèn cổ ngữ. Giữ chữ tín, kết tinh lại mạch sắt/vàng và trồng nấm hang động.'],
+                ['👹 Orc — Gorgath', 'Luật lưỡi rìu: mạnh nhất làm vua, dễ đảo chính nếu vua yếu. Phối giống đàn thú khi thiếu thịt.'],
+                ['✨ 16 Tính Cách', 'Mỗi cư dân có 1 tính cách riêng (Chăm chỉ, Hiếu học, Dũng cảm, Nhút nhát, Tham quyền, Lôi cuốn, Cuồng chiến, Huyền bí...) tác động trực tiếp đến AI, sát thương và chính trị.'],
+            ]
+            : lang === 'it'
+            ? [
+                ['🧑 Umani — Solis', 'Monarchia costituzionale e gilde mercantili. Alleati naturali dei Nani.'],
+                ['🧝 Elfi — Seluna', 'Consiglio degli anziani. Proteggono le foreste con il Canto del Bosco.'],
+                ['⚒ Nani — Kragor', 'Alleanza delle fucine runiche. Forgiano nuove vene di ferro e oro.'],
+                ['👹 Orchi — Gorgath', 'Legge dell’ascia: il più forte governa; facili colpi di stato se il capo è debole.'],
+                ['✨ 16 Personalità', 'Ogni cittadino ha una personalità unica che influenza IA, combattimento e politica.'],
+            ]
+            : [
+                ['🧑 Human — Solis', 'Constitutional monarchy & trade guilds. Natural allies of Dwarves; replant forests via forestry.'],
+                ['🧝 Elf — Seluna', 'Elder council. Protect forests via Grove Singing and never clear-cut living roots.'],
+                ['⚒ Dwarf — Kragor', 'Rune-forge alliance. Crystallize new ore veins on mountains and farm cave mushrooms.'],
+                ['👹 Orc — Gorgath', 'Law of the axe: strongest rules, high coup risk under weak leaders, breed livestock for meat.'],
+                ['✨ 16 Personalities', 'Every citizen carries a distinct personality affecting AI behavior, combat, research, and politics.'],
+            ];
+        codexBody.innerHTML = lore.map(([title, desc]) =>
+            `<div class="insp-section"><div class="insp-section-title">${title}</div><div style="font-size:11px;line-height:1.45;color:var(--text)">${desc}</div></div>`
+        ).join('');
+    };
+    if (btnCodex && codexModal) {
+        btnCodex.addEventListener('click', () => {
+            engine.audio.playClick();
+            const closed = codexModal.classList.toggle('is-hidden');
+            btnCodex.classList.toggle('is-active', !closed);
+            if (!closed) renderCodex();
+        });
+    }
+    if (btnCloseCodex && codexModal) {
+        btnCloseCodex.addEventListener('click', () => {
+            codexModal.classList.add('is-hidden');
+            btnCodex?.classList.remove('is-active');
+        });
     }
     const openTechModal = (v) => {
         if (!v || !techModal) return;
@@ -299,7 +352,7 @@ function init() {
                     <span class="history-year">#${i + 1}</span>
                     <span>${getIcon(`spawn:${v.race}`)}</span>
                     <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                        <strong style="color:${v.color}">${v.name}</strong> · T${v.techLevel} (${v.population})
+                        <strong style="color:${v.color}">${v.isCapital ? '★ ' : ''}${v.name}</strong> · T${v.techLevel} (${v.population})
                     </span>
                     <span style="font-size:10px;opacity:.85">${status}</span>
                 </div>`;
@@ -358,6 +411,7 @@ function init() {
                             <div class="char-badge-row">
                                 <span class="char-lv-badge">Lv.${entity.level}</span>
                                 <span class="char-role-badge">${entity.role === 'leader' ? '👑 ' : ''}${t(`role.${entity.role}`)}</span>
+                                ${entity.personality ? `<span class="char-lv-badge">${PERSONALITY_DEFS[entity.personality]?.icon ?? ''} ${t(`personality.${entity.personality}`)}</span>` : ''}
                             </div>
                         </div>
                     </div>

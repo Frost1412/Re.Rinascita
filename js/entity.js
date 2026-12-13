@@ -10,7 +10,7 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL } from './race.js';
+import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace } from './race.js';
 import { BuildingType } from './building.js';
 import { dist, findPath, isTileWalkable } from './pathfinding.js';
 
@@ -52,18 +52,21 @@ export class Entity {
         this.xp = 0;
         this.role = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'soldier' | 'worker' | 'wild'
         this.caste = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'noble' | 'soldier' | 'worker' | 'wild'
+        this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
         this.hitFlashTimer = 0;
         // 4-stat royal leadership profile (1..10) driving kingdom prosperity & succession
-        const wiseBonus = def.innateTraits?.includes('wise') ? 1 : 0;
+        const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+        const wiseBonus = (def.innateTraits?.includes('wise') ? 1 : 0) + (pDef?.wisdomBonus ?? 0);
         const warBonus = def.innateTraits?.includes('strong') ? 1 : 0;
+        const dipBonus = pDef?.diplomacyBonus ?? 0;
         const rollStat = (bonus = 0) => Math.max(1, Math.min(10, Math.floor(2 + Math.random() * 8) + bonus));
         this.leaderStats = {
             stewardship: rollStat(0),
             wisdom: rollStat(wiseBonus),
             warfare: rollStat(warBonus),
-            diplomacy: rollStat(0),
+            diplomacy: rollStat(dipBonus),
         };
         this.traits = [];
         // Grant innate species traits first
@@ -134,7 +137,8 @@ export class Entity {
 
     getDamage(ai = null) {
         const techDmg = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techNode?.dmgMult ?? 1) : 1;
-        return Math.round(this.raceDef.damage * this._traitMult('dmgMult') * techDmg * (1 + (this.level - 1) * 0.14));
+        const pDmg = this.personality ? (PERSONALITY_DEFS[this.personality]?.dmgMult ?? 1) : 1;
+        return Math.round(this.raceDef.damage * this._traitMult('dmgMult') * pDmg * techDmg * (1 + (this.level - 1) * 0.14));
     }
 
     getSpeed(ai = null) {
@@ -374,12 +378,13 @@ export class Entity {
     _updateCitizenFSM(dt, ai) {
         const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
 
-        // Self-preservation: badly hurt workers flee home to heal instead of fighting to death
-        if (this.role === 'worker' && this.hp < this.maxHp * 0.35 && village) {
+        // Self-preservation influenced by NPC personality (brave/berserker never flee, coward flees early!)
+        const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+        const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (this.role === 'worker' ? 0.35 : 0));
+        if (fleeRatio > 0 && this.hp < this.maxHp * fleeRatio && village) {
             this.state = EntityState.REST;
         } else {
-            // Soldiers & leaders actively intercept threats further out
-            const detectRange = this.role === 'soldier' || this.role === 'leader' ? 8.5 : 5.5;
+            const detectRange = (this.role === 'soldier' || this.role === 'leader' ? 8.5 : 5.5) + (pDef?.detectBonus ?? 0);
             const threat = ai.findNearestEnemyFor(this, detectRange);
             if (threat) {
                 this.state = EntityState.DEFEND;
