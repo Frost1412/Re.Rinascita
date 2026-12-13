@@ -1,6 +1,6 @@
 /**
- * World serialization manager supporting LocalStorage Save/Load
- * and JSON file Export/Import for WorldBox Mini.
+ * World serialization manager supporting LocalStorage Save/Load (with autosave & slots)
+ * and JSON file Export/Import for RE.Rinascita.
  */
 
 import { TileType } from './config.js';
@@ -9,6 +9,7 @@ import { Building } from './building.js';
 import { Entity } from './entity.js';
 
 const STORAGE_KEY = 'worldbox_mini_save_v1';
+const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
 
 // Compact integer mapping to keep save files small & fast
 const TYPE_LIST = Object.values(TileType);
@@ -131,6 +132,17 @@ export class SaveManager {
         if (sw.width !== w.width || sw.height !== w.height) {
             throw new Error(`Incompatible grid size (${sw.width}x${sw.height}, expected ${w.width}x${w.height}).`);
         }
+        // Validate full payload integrity BEFORE mutating live world state
+        const expectedCells = w.width * w.height;
+        if (sw.types.length !== expectedCells) {
+            throw new Error(`Corrupt save terrain length (${sw.types.length}, expected ${expectedCells}).`);
+        }
+        if (data.villages !== undefined && !Array.isArray(data.villages)) {
+            throw new Error('Corrupt save: villages must be an array.');
+        }
+        if (data.entities !== undefined && !Array.isArray(data.entities)) {
+            throw new Error('Corrupt save: entities must be an array.');
+        }
 
         w.seed = sw.seed ?? w.seed;
         w.preset = sw.preset ?? 'continents';
@@ -227,11 +239,17 @@ export class SaveManager {
                 ai.villages.push(v);
                 ai.villageMap.set(v.id, v);
             }
-            // Restore diplomacy links after all villages exist
+            // Restore kingdomId & diplomacy links after all villages exist
             for (const sv of data.villages) {
                 const newId = idMap.get(sv.id);
                 const v = ai.villageMap.get(newId);
-                if (v && Array.isArray(sv.diplomacy)) {
+                if (!v) continue;
+                if (typeof sv.kingdomId === 'number' && idMap.has(sv.kingdomId)) {
+                    v.kingdomId = idMap.get(sv.kingdomId);
+                } else {
+                    v.kingdomId = v.id;
+                }
+                if (Array.isArray(sv.diplomacy)) {
                     for (const [otherOldId, status] of sv.diplomacy) {
                         const otherNewId = idMap.get(otherOldId);
                         if (otherNewId) v.setRelation(otherNewId, status);
@@ -280,8 +298,18 @@ export class SaveManager {
         return payload;
     }
 
+    static saveAutosave(engine) {
+        try {
+            const payload = SaveManager.serialize(engine);
+            localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(payload));
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     static loadFromLocalStorage(engine) {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(AUTOSAVE_KEY);
         if (!raw) throw new Error('No saved world found in LocalStorage.');
         const data = JSON.parse(raw);
         SaveManager.deserialize(engine, data);

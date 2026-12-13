@@ -243,28 +243,44 @@ function init() {
         }).join('');
         techModal.classList.remove('is-hidden');
     };
+    let minimapImg = null;
+    const _hexToRgb = (hex) => {
+        const clean = (hex || '#132a38').replace('#', '');
+        const num = parseInt(clean.length === 3 ? clean.replace(/(.)/g, '$1$1') : clean, 16);
+        return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+    };
     const renderMinimap = () => {
         if (!minimapCtx || !minimapCanvas) return;
         const w = engine.world;
         const mw = minimapCanvas.width;
         const mh = minimapCanvas.height;
+        if (!minimapImg || minimapImg.width !== mw || minimapImg.height !== mh) {
+            minimapImg = minimapCtx.createImageData(mw, mh);
+        }
+        const data = minimapImg.data;
         const seasonCols = { spring: '#f2b8c6', summer: '#e9d87b', autumn: '#e08e45', winter: '#dcebf5' };
+        let p = 0;
         for (let y = 0; y < mh; y++) {
             const ty = Math.min(w.height - 1, Math.floor((y / mh) * w.height));
+            const row = w.tiles[ty];
             for (let x = 0; x < mw; x++) {
                 const tx = Math.min(w.width - 1, Math.floor((x / mw) * w.width));
-                const tile = w.tiles[ty][tx];
+                const tile = row[tx];
+                let hex = PALETTE[tile.type] || '#132a38';
                 if (minimapLayer === 'realms' && tile.zoneOwner !== null) {
-                    const v = engine.ai.getVillage(tile.zoneOwner);
-                    minimapCtx.fillStyle = v ? v.color : (PALETTE[tile.type] || '#132a38');
+                    const v = engine.ai.villageMap.get(tile.zoneOwner);
+                    if (v) hex = v.color;
                 } else if (minimapLayer === 'seasons' && tile.isLand()) {
-                    minimapCtx.fillStyle = seasonCols[w.getEffectiveSeason(tile)] || '#40916c';
-                } else {
-                    minimapCtx.fillStyle = PALETTE[tile.type] || '#132a38';
+                    hex = seasonCols[w.getEffectiveSeason(tile)] || '#40916c';
                 }
-                minimapCtx.fillRect(x, y, 1, 1);
+                const rgb = _hexToRgb(hex);
+                data[p++] = rgb[0];
+                data[p++] = rgb[1];
+                data[p++] = rgb[2];
+                data[p++] = 255;
             }
         }
+        minimapCtx.putImageData(minimapImg, 0, 0);
         // Camera viewport rectangle
         const b = engine.camera.getVisibleBounds();
         const rx = (b.left / w.pixelWidth) * mw;
@@ -865,17 +881,42 @@ function init() {
         engine.audio.playClick();
         engine.camera.fitToWorld();
     });
+    const confirmAction = (viMsg, enMsg, itMsg) => {
+        const msg = i18n.lang === 'vi' ? viMsg : i18n.lang === 'it' ? itMsg : enMsg;
+        return window.confirm(msg);
+    };
+    let lastConfirmedPreset = presetSelect.value || 'continents';
     btnNewWorld.addEventListener('click', () => {
+        if (!confirmAction(
+            'Tạo thế giới mới? Tiến trình chưa lưu sẽ bị mất.',
+            'Generate a new world? Unsaved progress will be lost.',
+            'Generare un nuovo mondo? I progressi non salvati andranno persi.'
+        )) return;
         engine.audio.playClick();
+        lastConfirmedPreset = presetSelect.value;
         engine.regenerateWorld(presetSelect.value);
         showToast(t('toast.newWorld'));
     });
     presetSelect.addEventListener('change', () => {
+        if (!confirmAction(
+            'Đổi loại bản đồ sẽ tạo lại thế giới. Bạn có chắc không?',
+            'Changing the map preset will regenerate the world. Continue?',
+            'Cambiare tipo di mappa rigenererà il mondo. Continuare?'
+        )) {
+            presetSelect.value = lastConfirmedPreset;
+            return;
+        }
         engine.audio.playClick();
+        lastConfirmedPreset = presetSelect.value;
         engine.regenerateWorld(presetSelect.value);
         showToast(`${t('toast.preset')}: ${t(`preset.${presetSelect.value}`)}`);
     });
     btnClearAll.addEventListener('click', () => {
+        if (!confirmAction(
+            'Xóa sạch toàn bộ thế giới hiện tại?',
+            'Clear the entire current world?',
+            'Cancellare l’intero mondo attuale?'
+        )) return;
         engine.audio.playClick();
         engine.clearAll();
         showToast(t('toast.cleared'));
@@ -912,8 +953,14 @@ function init() {
         }
     });
     btnLoad.addEventListener('click', () => {
+        if (!confirmAction(
+            'Tải bản lưu sẽ ghi đè thế giới hiện tại. Tiếp tục?',
+            'Loading a save will overwrite the current world. Continue?',
+            'Caricare un salvataggio sovrascriverà il mondo attuale. Continuare?'
+        )) return;
         try {
             SaveManager.loadFromLocalStorage(engine);
+            lastConfirmedPreset = engine.world.preset;
             presetSelect.value = engine.world.preset;
             engine.audio.playClick();
             showToast(t('toast.loaded'));
@@ -1145,9 +1192,23 @@ function init() {
             if (!loadingScreen.classList.contains('is-done')) return;
             document.body.classList.toggle('is-photo-mode');
             const on = document.body.classList.contains('is-photo-mode');
-            if (!on) showToast('Photo Mode OFF (F)');
+            if (!on) {
+                const offMsg = i18n.lang === 'vi'
+                    ? 'Đã tắt chế độ Chụp Ảnh (F)'
+                    : i18n.lang === 'it'
+                    ? 'Modalità Foto DISATTIVATA (F)'
+                    : 'Photo Mode OFF (F)';
+                showToast(offMsg);
+            }
         }
     });
+
+    // Silent Autosave every 60 seconds once inside the live world
+    setInterval(() => {
+        if (loadingScreen && loadingScreen.classList.contains('is-done') && engine.ai.entities.length > 0) {
+            SaveManager.saveAutosave(engine);
+        }
+    }, 60000);
 
     // Ensure Canvas Vietnamese labels re-render crisply once web fonts finish loading
     if (document.fonts && document.fonts.ready) {

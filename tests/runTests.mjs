@@ -18,6 +18,8 @@ import { AudioEngine } from '../js/audio.js';
 import { ParticleSystem } from '../js/vfx.js';
 import { GodPowers } from '../js/godPowers.js';
 import { SaveManager } from '../js/saveManager.js';
+import { Entity } from '../js/entity.js';
+import { Village } from '../js/village.js';
 
 let passed = 0;
 let failed = 0;
@@ -246,6 +248,69 @@ test('Performance benchmark: 200 entities x 100 ticks stays well under 16.67ms/t
     const avgMs = (performance.now() - t0) / 100;
     console.log(`        (avg ${avgMs.toFixed(3)} ms/tick for ${ai.entities.length} entities)`);
     assert.ok(avgMs < 8.0, `Expected <8ms/tick, got ${avgMs.toFixed(3)}ms`);
+});
+
+test('Data-driven hostility: all hostile bosses/monsters attack valid prey & Golem spares Orcs', () => {
+    const w = new World(40, 40, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const human = new Entity('human', 10, 10, null);
+    const orc = new Entity('orc', 11, 10, null);
+    const sheep = new Entity('sheep', 12, 10, null);
+    const chicken = new Entity('chicken', 13, 10, null);
+    const golem = new Entity('golem', 14, 10, null);
+
+    // Every hostile non-civilized species must be hostile to at least one valid prey
+    for (const [id, def] of Object.entries(RACES)) {
+        if (!def.isHostile || def.isCivilized) continue;
+        const unit = new Entity(id, 10, 11, null);
+        const candidates = [human, sheep, chicken, orc];
+        const hitsAny = candidates.some((c) => c.race !== id && ai._isHostilePair(unit, c));
+        assert.ok(hitsAny, `Hostile race '${id}' failed to target any valid prey`);
+    }
+    // Golem guards against monsters, NOT civilized Orcs
+    assert.strictEqual(ai._isHostilePair(golem, orc), false, 'Golem must not attack civilized Orcs');
+    const dragon = new Entity('dragon', 15, 10, null);
+    assert.strictEqual(ai._isHostilePair(golem, dragon), true, 'Golem should defend against Dragon');
+});
+
+test('Kraken spawns cleanly in Deep Ocean & stays aquatic', () => {
+    const w = new World(40, 40, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    w.getTile(10, 10).type = TileType.DEEP_WATER;
+    w.getTile(10, 10).elevation = 0.1;
+    const kraken = ai.spawnEntity('kraken', 10.5, 10.5);
+    assert.ok(kraken !== null, 'Kraken should spawn on DEEP_WATER');
+    assert.ok(kraken.isAquatic(), 'Kraken must report isAquatic() === true');
+});
+
+test('Civil war persists across diplomacy cycles & SaveManager preserves kingdomId', () => {
+    const w = new World(50, 50, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const v1 = new Village('human', 10, 10, w);
+    const v2 = new Village('human', 30, 30, w);
+    // Distinct kingdomIds (rebellion!) at war
+    v2.kingdomId = v2.id;
+    v1.setRelation(v2.id, 'war');
+    v2.setRelation(v1.id, 'war');
+    ai.villages.push(v1, v2);
+    ai.villageMap.set(v1.id, v1);
+    ai.villageMap.set(v2.id, v2);
+
+    // Run diplomacy: same-race war must NOT be forcibly wiped to peace
+    const origRand = Math.random;
+    Math.random = () => 0.99; // prevent random peace roll
+    ai._updateDiplomacy();
+    Math.random = origRand;
+    assert.ok(v1.isAtWarWith(v2.id), 'Same-race civil war between distinct kingdoms must persist');
+
+    // Conquered village shares captor kingdomId across SaveManager v3 round-trip
+    v2.kingdomId = v1.kingdomId;
+    const snap = SaveManager.serialize({ world: w, ai, camera: { fitToWorld() {} } });
+    const w2 = new World(50, 50, 16);
+    const ai2 = new AISystem(w2, new AudioEngine());
+    SaveManager.deserialize({ world: w2, ai: ai2, camera: { fitToWorld() {} } }, snap);
+    assert.strictEqual(ai2.villages.length, 2);
+    assert.strictEqual(ai2.villages[0].kingdomId, ai2.villages[1].kingdomId, 'kingdomId must persist & remap across save/load');
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

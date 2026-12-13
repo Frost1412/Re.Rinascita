@@ -85,6 +85,8 @@ export class Entity {
         }
         this.x = x;
         this.y = y;
+        this.visualX = x;
+        this.visualY = y;
 
         this.maxHp = Math.round(def.maxHp * this._traitMult('hpMult'));
         this.hp = this.maxHp;
@@ -517,12 +519,10 @@ export class Entity {
             );
             if (wild) {
                 wild.corralId = corral.id;
-                wild.x = corral.x + 0.3 + Math.random() * 0.4;
-                wild.y = corral.y + 0.3 + Math.random() * 0.4;
-                wild.path = [];
+                wild.path = [{ x: corral.x + 0.5, y: corral.y + 0.5 }];
                 this.memory.intent = 'herd';
                 this.memory.intentReason = 'Herding livestock';
-                this.path = [{ x: corral.x + 0.5, y: corral.y + 0.5 }];
+                this.path = [{ x: wild.x, y: wild.y }, { x: corral.x + 0.5, y: corral.y + 0.5 }];
                 this.stateTimer = 2.6;
                 ai.vfx?.spawnBurst(wild.x * ai.world.tileSize, wild.y * ai.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.65, gravity: -14 });
                 return;
@@ -568,9 +568,14 @@ export class Entity {
         if (studySites.length > 0 && Math.random() < 0.5) {
             const site = studySites[Math.floor(Math.random() * studySites.length)];
             const ang = (this.id * 1.91) % (Math.PI * 2);
+            this.memory.intent = 'study';
+            this.memory.intentReason = 'Studying';
             this.path = [{ x: site.x + 0.5 + Math.cos(ang) * 0.9, y: site.y + 0.5 + Math.sin(ang) * 0.9 }];
-            village.addTech(0.6, ai.world);
-            this.gainXp(2);
+            // Grant tech & XP only once the citizen actually arrives at the knowledge site
+            if (dist(this.x, this.y, site.x + 0.5, site.y + 0.5) <= 2.2) {
+                village.addTech(0.6, ai.world);
+                this.gainXp(2);
+            }
             this.stateTimer = 2.2 + Math.random() * 1.8;
             return;
         }
@@ -777,7 +782,16 @@ export class Entity {
                 return;
             }
         }
-        if (this.race === RaceId.SHEEP || this.race === RaceId.CHICKEN || this.race === RaceId.CRAB) {
+        // Peaceful wild animals flee nearby predators & herd together softly
+        if (
+            this.race === RaceId.SHEEP ||
+            this.race === RaceId.CHICKEN ||
+            this.race === RaceId.CRAB ||
+            this.race === RaceId.DEER ||
+            this.race === RaceId.RABBIT ||
+            this.race === RaceId.PENGUIN ||
+            this.race === RaceId.TURTLE
+        ) {
             // Peaceful animals flee nearby predators & herd together softly
             const predator = ai.findNearestPredator(this, 5.0);
             if (predator) {
@@ -816,8 +830,18 @@ export class Entity {
             }
         }
 
-        // Wolf, Demon, & Zombie seek prey / enemies
-        const target = ai.findNearestEnemyFor(this, this.race === RaceId.DEMON ? 11 : 7.5);
+        // All hostile monsters, predators, & mythic bosses seek prey / enemies using raceDef range
+        const chaseRange =
+            this.race === RaceId.DEMON ||
+            this.race === RaceId.DRAGON ||
+            this.race === RaceId.CRABZILLA ||
+            this.race === RaceId.HYDRA ||
+            this.race === RaceId.FROSTWYRM ||
+            this.race === RaceId.PHOENIX ||
+            this.race === RaceId.KRAKEN
+                ? 11.5
+                : 7.5;
+        const target = ai.findNearestEnemyFor(this, chaseRange);
         if (target) {
             this.state = EntityState.DEFEND;
             const d = dist(this.x, this.y, target.x, target.y);
@@ -933,6 +957,10 @@ export class Entity {
         return best;
     }
 
+    isAquatic() {
+        return this.race === RaceId.KRAKEN;
+    }
+
     canSail(ai = null) {
         if (
             this.race === RaceId.DRAGON ||
@@ -1018,16 +1046,23 @@ export class Entity {
 
     _pickRandomStep(ai, cx, cy, radius) {
         const sail = this.canSail(ai);
-        const allowWater = this.race === RaceId.CRAB || this.race === RaceId.DRAGON || this.race === RaceId.CRABZILLA;
+        const allowWater =
+            this.race === RaceId.CRAB ||
+            this.race === RaceId.DRAGON ||
+            this.race === RaceId.CRABZILLA ||
+            this.race === RaceId.KRAKEN ||
+            this.race === RaceId.TURTLE;
+        const aquaticOnly = this.isAquatic();
 
-        // First pass: always prefer DRY LAND when wandering/idling so NPCs never stroll into water for no reason!
-        for (let attempt = 0; attempt < 10; attempt++) {
+        // Kraken swims strictly in water tiles; land units prefer dry land
+        for (let attempt = 0; attempt < 12; attempt++) {
             const tx = Math.floor(cx + (Math.random() - 0.5) * radius * 2);
             const ty = Math.floor(cy + (Math.random() - 0.5) * radius * 2);
             const tile = ai.world.getTile(tx, ty);
             if (!tile) continue;
+            if (aquaticOnly && !tile.isWater()) continue;
             if (!allowWater && tile.isWater()) continue;
-            if (isTileWalkable(ai.world, tx, ty, this.isFireImmune(), sail)) {
+            if (isTileWalkable(ai.world, tx, ty, this.isFireImmune(), sail || allowWater)) {
                 this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
                 return;
             }
@@ -1038,7 +1073,13 @@ export class Entity {
     _rescueFromWater(dt, ai) {
         const cur = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
         if (!cur || !cur.isWater()) return false;
-        if (this.race === RaceId.CRAB || this.race === RaceId.DRAGON || this.race === RaceId.CRABZILLA) return false;
+        if (
+            this.race === RaceId.CRAB ||
+            this.race === RaceId.DRAGON ||
+            this.race === RaceId.CRABZILLA ||
+            this.race === RaceId.KRAKEN ||
+            this.race === RaceId.TURTLE
+        ) return false;
         // Citizens with boats are allowed to sail across deep water intentionally
         if (this.canSail(ai) && this.path.length > 0) return false;
 

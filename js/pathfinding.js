@@ -115,9 +115,18 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
         }
 
         for (let i = 0; i < DIRS.length; i++) {
-            const nx = current.x + DIRS[i].dx;
-            const ny = current.y + DIRS[i].dy;
+            const dx = DIRS[i].dx;
+            const dy = DIRS[i].dy;
+            const nx = current.x + dx;
+            const ny = current.y + dy;
             if (!isTileWalkable(world, nx, ny, fireImmune, canSail)) continue;
+            // Prevent diagonal corner-cutting across forbidden tiles (e.g. lava or deep ocean)
+            if (dx !== 0 && dy !== 0) {
+                if (
+                    !isTileWalkable(world, current.x + dx, current.y, fireImmune, canSail) ||
+                    !isTileWalkable(world, current.x, current.y + dy, fireImmune, canSail)
+                ) continue;
+            }
 
             const nk = key(nx, ny);
             if (closed.has(nk)) continue;

@@ -10,7 +10,10 @@ import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
 
 export const SEASON_ORDER = Object.freeze(['spring', 'summer', 'autumn', 'winter']);
-export const SEASON_ROTATION_SECONDS = 420; // 7 minutes real-time per regional season shift
+export const TICKS_PER_YEAR = 120;         // 6s at 1x, 1.2s at 5x
+export const TICKS_PER_SEASON = 1200;      // 10 years (60s at 1x, 12s at 5x)
+export const TICKS_PER_AGE = 3600;         // 30 years (180s at 1x, 36s at 5x)
+export const SEASON_ROTATION_SECONDS = 60; // Legacy export kept for compatibility
 
 /**
  * Represents a single cell in the world grid.
@@ -108,8 +111,10 @@ export class World {
         this.seasonPhase = 0;
         this.seasonTimer = 0;
 
-        /** Compact History Chronicle log (most recent first) */
+        /** 2-Channel Chronicle: major history (wars, conquest, rulers, tech, bosses) + routine activity */
         this.events = [];
+        this.majorEvents = [];
+        this.activityEvents = [];
 
         this.tickCount = 0;
 
@@ -397,16 +402,8 @@ export class World {
         return SEASON_ORDER[(safeBase + this.seasonPhase) % 4];
     }
 
-    /** Advances the real-time 7-minute seasonal rotation clock. */
-    advanceSeasonClock(realDt) {
-        this.seasonTimer += realDt;
-        if (this.seasonTimer >= SEASON_ROTATION_SECONDS) {
-            this.seasonTimer -= SEASON_ROTATION_SECONDS;
-            this.seasonPhase = (this.seasonPhase + 1) % 4;
-            this.needsFullRedraw = true;
-            this.logEvent('season', 'event.seasonCycle', `#${this.seasonPhase + 1}`);
-            return true;
-        }
+    /** Advances the simulation-tick seasonal rotation clock (legacy helper kept compatible). */
+    advanceSeasonClock() {
         return false;
     }
 
@@ -435,20 +432,42 @@ export class World {
         }
     }
 
-    /** Logs a chronicle event (kept capped at 24 entries). */
+    /**
+     * Logs a chronicle event into 2 channels:
+     * - Major (80 entries): wars, peace, conquest, rebellion, coups, succession, tech, ages, bosses
+     * - Activity (40 entries, deduped per year): replant, grove singing, trade, festivals
+     */
     logEvent(icon, textKey, payload = '') {
         const year = Math.floor(this.tickCount / 120) + 1;
-        this.events.unshift({ year, icon, textKey, payload });
-        if (this.events.length > 24) this.events.pop();
+        const routineKeys = new Set(['event.replant', 'event.groveSinging', 'event.trade', 'event.festival', 'event.breeding', 'event.oreVein']);
+        const entry = { year, icon, textKey, payload };
+        if (routineKeys.has(textKey)) {
+            const top = this.activityEvents[0];
+            if (top && top.textKey === textKey && top.year === year && top.payload === payload) return;
+            this.activityEvents.unshift(entry);
+            if (this.activityEvents.length > 40) this.activityEvents.pop();
+        } else {
+            this.majorEvents.unshift(entry);
+            if (this.majorEvents.length > 80) this.majorEvents.pop();
+            this.events = this.majorEvents;
+        }
     }
 
     /**
      * Advances the world simulation by one fixed tick.
+     * Year, Season, and World Age all share this single simulation clock.
      */
     step() {
         this.tickCount++;
+        this.seasonTimer++;
+        if (this.seasonTimer >= TICKS_PER_SEASON) {
+            this.seasonTimer = 0;
+            this.seasonPhase = (this.seasonPhase + 1) % 4;
+            this.needsFullRedraw = true;
+            this.logEvent('season', 'event.seasonCycle', `#${this.seasonPhase + 1}`);
+        }
         this.ageTimer++;
-        if (this.ageTimer >= 480) {
+        if (this.ageTimer >= TICKS_PER_AGE) {
             this.ageTimer = 0;
             this.ageIndex = (this.ageIndex + 1) % WORLD_AGES.length;
             this.logEvent(this.currentAge.icon, 'event.age', this.currentAge.id);

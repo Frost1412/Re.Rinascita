@@ -33,7 +33,6 @@ export class Engine {
         this.onGridChange = options.onGridChange ?? null;
         this.onFollowChange = options.onFollowChange ?? null;
         this.onTargetLost = options.onTargetLost ?? null;
-        this.onFollowChange = options.onFollowChange ?? null;
 
         this.world = new World(
             options.worldWidth ?? CONFIG.WORLD_WIDTH,
@@ -254,8 +253,10 @@ export class Engine {
         let targetZoom = this.camera.zoom;
 
         if (this.inspectedEntity && this.inspectedEntity.isAlive()) {
-            tx = this.inspectedEntity.x * this.world.tileSize;
-            ty = this.inspectedEntity.y * this.world.tileSize;
+            const vx = this.inspectedEntity.visualX ?? this.inspectedEntity.x;
+            const vy = this.inspectedEntity.visualY ?? this.inspectedEntity.y;
+            tx = vx * this.world.tileSize;
+            ty = vy * this.world.tileSize;
             targetZoom = 2.6; // Close-up cinematic portrait zoom!
         } else if (this.inspectedTile) {
             tx = (this.inspectedTile.x + 0.5) * this.world.tileSize;
@@ -344,8 +345,6 @@ export class Engine {
 
         // Fixed-timestep simulation ticks scaled by time speed
         if (this.speed > 0) {
-            // Rotate regional seasons every 7 minutes of real elapsed time
-            this.world.advanceSeasonClock(dt);
             this.accumulator += dt * this.speed;
             let ticksProcessed = 0;
             while (this.accumulator >= this.tickInterval && ticksProcessed < CONFIG.MAX_TICKS_PER_FRAME) {

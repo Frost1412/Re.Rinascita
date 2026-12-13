@@ -537,6 +537,7 @@ export class Renderer {
     }
 
     render(elapsedTime, uiState, ai = null, vfx = null) {
+        this.aiRef = ai;
         this._syncTerrainBuffer();
 
         const ctx = this.ctx;
@@ -631,6 +632,11 @@ export class Renderer {
             for (let x = startX; x <= endX; x++) {
                 const tile = this.world.tiles[y][x];
                 if (tile.isBurning) continue;
+                // Keep village tiles clean of wild overgrowth so buildings stay crisp & readable
+                if (tile.zoneOwner !== null && tile.type !== TileType.MOUNTAIN && tile.type !== TileType.SNOW) {
+                    const hasBuilding = this.aiRef?.villages?.some((v) => v.id === tile.zoneOwner && v.buildings.some((b) => b.x === x && b.y === y));
+                    if (hasBuilding) continue;
+                }
 
                 const h = SeededRandom.hash2D(x, y, 509);
                 const h2 = SeededRandom.hash2D(x, y, 719);
@@ -1088,13 +1094,18 @@ export class Renderer {
                 ctx.globalAlpha = 0.96;
                 ctx.font = '700 11px "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif';
                 ctx.textAlign = 'center';
-                ctx.lineJoin = 'round';
-                ctx.lineWidth = 2.8;
-                ctx.strokeStyle = 'rgba(0,0,0,0.85)';
                 const label = `${v.name} (${v.population})`;
-                ctx.strokeText(label, (v.centerX + 0.5) * ts, v.centerY * ts - 8);
+                const ly = v.centerY * ts - 16;
+                const lx = (v.centerX + 0.5) * ts;
+                const tw = ctx.measureText(label).width;
+                ctx.fillStyle = 'rgba(8, 16, 24, 0.68)';
+                ctx.fillRect(lx - tw * 0.5 - 5, ly - 10, tw + 10, 14);
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = 2.2;
+                ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+                ctx.strokeText(label, lx, ly);
                 ctx.fillStyle = v.isAtWar() ? '#ff7b7b' : '#fff3b0';
-                ctx.fillText(label, (v.centerX + 0.5) * ts, v.centerY * ts - 8);
+                ctx.fillText(label, lx, ly);
             }
         }
         ctx.globalAlpha = 1;
@@ -2280,10 +2291,24 @@ export class Renderer {
         const visible = [];
 
         ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+        const nowTs = elapsedTime;
+        const frameDt = Math.min(0.05, Math.max(0.008, this._lastInterpTime !== undefined ? (nowTs - this._lastInterpTime) : 0.016));
+        this._lastInterpTime = nowTs;
+        const blend = 1 - Math.exp(-frameDt * 12);
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
-            const wx = e.x * ts;
-            const wy = e.y * ts;
+            if (e.visualX === undefined) { e.visualX = e.x; e.visualY = e.y; }
+            const dx = e.x - e.visualX;
+            const dy = e.y - e.visualY;
+            if (Math.abs(dx) > 2.2 || Math.abs(dy) > 2.2) {
+                e.visualX = e.x;
+                e.visualY = e.y;
+            } else {
+                e.visualX += dx * blend;
+                e.visualY += dy * blend;
+            }
+            const wx = e.visualX * ts;
+            const wy = e.visualY * ts;
             if (wx < bounds.left - ts || wx > bounds.right + ts || wy < bounds.top - ts || wy > bounds.bottom + ts) {
                 continue;
             }
@@ -2296,8 +2321,8 @@ export class Renderer {
 
         for (let i = 0; i < visible.length; i++) {
             const e = visible[i];
-            const wx = Math.round(e.x * ts);
-            const wy = Math.round(e.y * ts);
+            const wx = Math.round(e.visualX * ts);
+            const wy = Math.round(e.visualY * ts);
             const isMoving = e.path && e.path.length > 0;
             const frame8 = Math.floor(elapsedTime * (isMoving ? 14 : 4.5) + e.id) % 8;
             const bob = isMoving

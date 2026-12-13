@@ -218,7 +218,17 @@ export class AISystem {
 
         const gx = Math.max(0.5, Math.min(this.world.width - 0.5, tx));
         const gy = Math.max(0.5, Math.min(this.world.height - 0.5, ty));
-        if (!isTileWalkable(this.world, Math.floor(gx), Math.floor(gy), def.fireImmune)) {
+        const allowWater =
+            raceId === RaceId.KRAKEN ||
+            raceId === RaceId.CRAB ||
+            raceId === RaceId.TURTLE ||
+            raceId === RaceId.DRAGON ||
+            raceId === RaceId.CRABZILLA ||
+            raceId === RaceId.PHOENIX ||
+            raceId === RaceId.GRIFFIN ||
+            raceId === RaceId.FROSTWYRM ||
+            raceId === RaceId.WISP;
+        if (!isTileWalkable(this.world, Math.floor(gx), Math.floor(gy), def.fireImmune, allowWater)) {
             return null;
         }
 
@@ -376,16 +386,23 @@ export class AISystem {
             this.spawnEntity(RaceId.SLIME, s.x, s.y, null);
         }
 
-        // 3. Recompute village populations & update villages
+        // 3. Recompute village populations & group members in ONE O(N) pass
+        const membersByVillage = new Map();
         for (let i = 0; i < this.villages.length; i++) {
-            this.villages[i].population = 0;
+            const v = this.villages[i];
+            v.population = 0;
+            membersByVillage.set(v.id, []);
         }
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
             if (e.villageId !== null) {
                 const v = this.villageMap.get(e.villageId);
-                if (v) v.population++;
-                else e.villageId = null;
+                if (v) {
+                    v.population++;
+                    if (e.isAlive()) membersByVillage.get(v.id).push(e);
+                } else {
+                    e.villageId = null;
+                }
             }
         }
 
@@ -413,7 +430,7 @@ export class AISystem {
             }
 
             // Assign roles & run Royal Succession / Stability / Assassination / Rebellion
-            const members = this.entities.filter((e) => e.villageId === v.id && e.isAlive());
+            const members = membersByVillage.get(v.id) || [];
             const curLeader = members.find((m) => m.role === 'leader') || null;
             if (!curLeader && members.length > 0) {
                 v.electNewLeader(members, this.world, v.leaderName !== '');
@@ -511,8 +528,9 @@ export class AISystem {
                 const partner = this.villages.find((o) => o.id !== v.id && !v.isAtWarWith(o.id) && o.countBuildings(BuildingType.HARBOR) > 0);
                 if (partner) {
                     v.resources.gold += 2;
-                    v.resources.food += 6;
+                    v.resources.food += 4;
                     partner.resources.gold += 2;
+                    partner.resources.food += 4;
                     this.world.logEvent('village', 'event.trade', `${v.name} ↔ ${partner.name}`);
                 }
             }
@@ -528,8 +546,15 @@ export class AISystem {
                     v.kingdomName = captor.kingdomName;
                     v.color = captor.color;
                     v.isCapital = false;
-                    v.diplomacy.set(captor.id, 'peace');
-                    captor.diplomacy.set(v.id, 'peace');
+                    // Sync diplomacy with captor's entire kingdom (never self-war!)
+                    for (const other of this.villages) {
+                        if (other.id === v.id) continue;
+                        const rel = other.kingdomId === captor.kingdomId
+                            ? 'peace'
+                            : (captor.isAtWarWith(other.id) ? 'war' : 'peace');
+                        v.setRelation(other.id, rel);
+                        other.setRelation(v.id, rel);
+                    }
                     this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 0.9);
                     this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name}`);
                 }
@@ -732,16 +757,39 @@ export class AISystem {
         }
     }
 
+    _setKingdomRelation(kA, kB, status) {
+        if (kA === kB) return;
+        for (const va of this.villages) {
+            if (va.kingdomId !== kA) continue;
+            for (const vb of this.villages) {
+                if (vb.kingdomId !== kB) continue;
+                va.setRelation(vb.id, status);
+                vb.setRelation(va.id, status);
+            }
+        }
+    }
+
     _updateDiplomacy() {
         if (!this.world.laws.diplomacy || this.villages.length < 2) return;
         const aggMult = this.world.currentAge?.aggMult ?? 1.0;
-        for (let i = 0; i < this.villages.length; i++) {
-            for (let j = i + 1; j < this.villages.length; j++) {
-                const a = this.villages[i];
-                const b = this.villages[j];
-                if (a.race === b.race) {
-                    a.setRelation(b.id, 'peace');
-                    b.setRelation(a.id, 'peace');
+
+        // Build one representative per distinct kingdom so diplomacy operates at kingdom scale
+        const kingdoms = new Map();
+        for (const v of this.villages) {
+            if (v.kingdomId === v.id || !kingdoms.has(v.kingdomId)) {
+                kingdoms.set(v.kingdomId, v);
+            }
+        }
+        const kList = Array.from(kingdoms.values());
+
+        for (let i = 0; i < kList.length; i++) {
+            for (let j = i + 1; j < kList.length; j++) {
+                const a = kList[i];
+                const b = kList[j];
+
+                // Same kingdom is always at peace (rebelled villages have a DIFFERENT kingdomId -> civil wars persist!)
+                if (a.kingdomId === b.kingdomId) {
+                    this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
                     continue;
                 }
 
@@ -749,7 +797,11 @@ export class AISystem {
                 const pair = [a.race, b.race].sort().join(':');
                 let loreWarMod = 1.0;
                 let lorePeaceBonus = 0;
-                if (pair === 'dwarf:human') {
+                if (a.race === b.race) {
+                    // Civil wars between rebelled kingdoms can reconcile eventually, but NOT instantly!
+                    loreWarMod = 0.25;
+                    lorePeaceBonus = 0.04;
+                } else if (pair === 'dwarf:human') {
                     loreWarMod = 0.45; // Trade partners
                     lorePeaceBonus = 0.1;
                 } else if (pair === 'elf:orc') {
@@ -761,15 +813,13 @@ export class AISystem {
 
                 const agg = (RACES[a.race].aggression + RACES[b.race].aggression) * 0.5;
                 if (a.isAtWarWith(b.id)) {
-                    if (Math.random() < 0.14 + lorePeaceBonus) {
-                        a.setRelation(b.id, 'peace');
-                        b.setRelation(a.id, 'peace');
-                        this.world.logEvent('☮', 'event.peace', `${a.name} ↔ ${b.name}`);
+                    if (Math.random() < 0.12 + lorePeaceBonus) {
+                        this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
+                        this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
                     }
                 } else if (Math.random() < agg * 0.22 * aggMult * loreWarMod) {
-                    a.setRelation(b.id, 'war');
-                    b.setRelation(a.id, 'war');
-                    this.world.logEvent('⚔', 'event.war', `${a.name} vs ${b.name}`);
+                    this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
+                    this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
                 }
             }
         }
@@ -812,8 +862,8 @@ export class AISystem {
         let best = null;
         let bestDist = maxRange;
         this._forEntitiesInRadius(entity.x, entity.y, maxRange, (other) => {
-            if (!other.isAlive()) return;
-            if (other.race !== RaceId.WOLF && other.race !== RaceId.DEMON) return;
+            if (!other.isAlive() || other.id === entity.id) return;
+            if (!this._isHostilePair(other, entity)) return;
             const d = dist(entity.x, entity.y, other.x, other.y);
             if (d < bestDist) {
                 bestDist = d;
@@ -824,31 +874,39 @@ export class AISystem {
     }
 
     findWarTargetForVillage(village) {
+        let best = null;
+        let bestDist = Infinity;
+        const cx = village.centerX + 0.5;
+        const cy = village.centerY + 0.5;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
             if (!e.isAlive() || e.villageId === null) continue;
-            if (village.isAtWarWith(e.villageId)) return e;
-        }
-        return null;
-    }
-
-    _findEnemyNearPoint(px, py, village, maxRange) {
-        let best = null;
-        let bestDist = maxRange;
-        for (let i = 0; i < this.entities.length; i++) {
-            const e = this.entities[i];
-            if (!e.isAlive()) continue;
-            const hostile =
-                e.race === RaceId.DEMON ||
-                e.race === RaceId.WOLF ||
-                (e.villageId !== null && village.isAtWarWith(e.villageId));
-            if (!hostile) continue;
-            const d = dist(px, py, e.x, e.y);
+            if (!village.isAtWarWith(e.villageId)) continue;
+            const d = dist(cx, cy, e.x, e.y);
             if (d < bestDist) {
                 bestDist = d;
                 best = e;
             }
         }
+        return best;
+    }
+
+    _findEnemyNearPoint(px, py, village, maxRange) {
+        let best = null;
+        let bestDist = maxRange;
+        this._forEntitiesInRadius(px, py, maxRange, (e) => {
+            if (!e.isAlive()) return;
+            const def = RACES[e.race];
+            const hostile =
+                Boolean(def && def.isHostile && !def.isCivilized) ||
+                (e.villageId !== null && village.isAtWarWith(e.villageId));
+            if (!hostile) return;
+            const d = dist(px, py, e.x, e.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = e;
+            }
+        });
         return best;
     }
 
@@ -922,40 +980,42 @@ export class AISystem {
     }
 
     _isHostilePair(a, b) {
-        // Crabzilla attacks everyone except itself
-        if (a.race === RaceId.CRABZILLA) return b.race !== RaceId.CRABZILLA;
-        if (b.race === RaceId.CRABZILLA) return a.race !== RaceId.CRABZILLA;
+        if (!a || !b || a.id === b.id || a.race === b.race) {
+            // Same race can still fight if belonging to rival villages in a civil war!
+            if (a && b && a.villageId !== null && b.villageId !== null && a.villageId !== b.villageId) {
+                const va = this.getVillage(a.villageId);
+                return va ? va.isAtWarWith(b.villageId) : false;
+            }
+            return false;
+        }
 
-        // Dragons attack everyone except other dragons
-        if (a.race === RaceId.DRAGON) return b.race !== RaceId.DRAGON;
-        if (b.race === RaceId.DRAGON) return a.race !== RaceId.DRAGON;
-
-        // Demons attack everyone except other demons
-        if (a.race === RaceId.DEMON) return b.race !== RaceId.DEMON;
-        if (b.race === RaceId.DEMON) return a.race !== RaceId.DEMON;
-
-        // Skeletons & Zombies attack all living units
         const isUndead = (r) => r === RaceId.ZOMBIE || r === RaceId.SKELETON;
-        if (isUndead(a.race)) return !isUndead(b.race);
-        if (isUndead(b.race)) return !isUndead(a.race);
+        const aDef = RACES[a.race];
+        const bDef = RACES[b.race];
 
-        // Stone Golems guard against monsters & undead
-        if (a.race === RaceId.GOLEM) return b.race === RaceId.WOLF || b.race === RaceId.ORC;
-        if (b.race === RaceId.GOLEM) return a.race === RaceId.WOLF || a.race === RaceId.ORC;
+        // Stone Golems guard civilizations against hostile monsters & undead (never Orcs!)
+        if (a.race === RaceId.GOLEM) return Boolean(bDef?.isHostile && !bDef.isCivilized);
+        if (b.race === RaceId.GOLEM) return Boolean(aDef?.isHostile && !aDef.isCivilized);
 
-        // Bears defend against wolves
-        if (a.race === RaceId.BEAR) return b.race === RaceId.WOLF;
-        if (b.race === RaceId.BEAR) return a.race === RaceId.WOLF;
+        // Undead ally with other undead
+        if (isUndead(a.race) && isUndead(b.race)) return false;
 
-        // Wolves hunt sheep, chickens, humans, and elves
-        if (a.race === RaceId.WOLF) {
-            return b.race === RaceId.SHEEP || b.race === RaceId.CHICKEN || b.race === RaceId.HUMAN || b.race === RaceId.ELF;
-        }
-        if (b.race === RaceId.WOLF) {
-            return a.race === RaceId.HUMAN || a.race === RaceId.ELF || a.race === RaceId.DWARF || a.race === RaceId.ORC;
-        }
+        // Bears defend against hostile predators
+        if (a.race === RaceId.BEAR) return Boolean(bDef?.isHostile && !bDef.isCivilized);
+        if (b.race === RaceId.BEAR) return Boolean(aDef?.isHostile && !aDef.isCivilized);
 
-        // Citizens fight enemies from villages at war
+        // Data-driven hostility from race.js (covers Hydra, Frost Wyrm, Phoenix, Kraken, Griffin, Yeti, Direwolf, Scorpion, Fox, Dragon, Demon, Crabzilla, etc.)
+        const hostiles = (hunterDef, preyRace) => {
+            if (!hunterDef || !hunterDef.isHostile) return false;
+            if (Array.isArray(hunterDef.prey)) return hunterDef.prey.includes(preyRace);
+            return true; // prey === null attacks all other species
+        };
+
+        if (hostiles(aDef, b.race)) return true;
+        // Civilized units retaliate in self-defense against any hostile creature
+        if (aDef?.isCivilized && bDef?.isHostile && !bDef.isCivilized) return true;
+
+        // Citizens fight enemies from kingdoms at war
         if (a.villageId !== null && b.villageId !== null && a.villageId !== b.villageId) {
             const va = this.getVillage(a.villageId);
             return va ? va.isAtWarWith(b.villageId) : false;
