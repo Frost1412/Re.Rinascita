@@ -697,7 +697,12 @@ function init() {
         });
     };
 
-    const presetIcons = { continents: '🌍', archipelago: '🏝', pangaea: '🗺', desert: '🏜' };
+    const presetIcons = {
+        continents: '🌍', archipelago: '🏝', pangaea: '🗺', desert: '🏜',
+        dragon: '🐉', heart: '❤', star: '⭐', flag_vn: '🇻🇳', flag_it: '🇮🇹',
+        skull: '💀', crown: '👑', crescent: '🌙', butterfly: '🦋',
+        turtle: '🐢', sword: '⚔', cat: '🐱',
+    };
 
     const applyTranslations = () => {
         document.documentElement.lang = i18n.lang;

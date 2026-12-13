@@ -49,6 +49,18 @@ export const WORLD_PRESETS = Object.freeze([
     { id: 'archipelago', label: 'Archipelago' },
     { id: 'pangaea', label: 'Pangaea' },
     { id: 'desert', label: 'Desert World' },
+    { id: 'dragon', label: 'Dragon Isle' },
+    { id: 'heart', label: 'Heartland' },
+    { id: 'star', label: 'Starlight' },
+    { id: 'flag_vn', label: 'Vietnam Flag' },
+    { id: 'flag_it', label: 'Italy Tricolor' },
+    { id: 'skull', label: 'Skull Reef' },
+    { id: 'crown', label: 'Royal Crown' },
+    { id: 'crescent', label: 'Crescent Moon' },
+    { id: 'butterfly', label: 'Butterfly Isle' },
+    { id: 'turtle', label: 'World Turtle' },
+    { id: 'sword', label: 'Excalibur Isle' },
+    { id: 'cat', label: 'Cat Island' },
 ]);
 
 /**
