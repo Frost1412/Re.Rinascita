@@ -225,6 +225,8 @@ export class AISystem {
         const gy = Math.max(0.5, Math.min(this.world.height - 0.5, ty));
         const allowWater =
             raceId === RaceId.KRAKEN ||
+            raceId === RaceId.SEA_SERPENT ||
+            raceId === RaceId.REEF_SHARK ||
             raceId === RaceId.CRAB ||
             raceId === RaceId.TURTLE ||
             raceId === RaceId.DRAGON ||
@@ -628,9 +630,38 @@ export class AISystem {
             const workshops = v.countBuildings(BuildingType.WORKSHOP);
             const portals = v.countBuildings(BuildingType.PORTAL);
             const wonders = v.countBuildings(BuildingType.WONDER);
-            const knowledgeRate = campfires * 0.45 + libraries * 0.65 + academies * 0.85 + portals * 1.4 + wonders * 1.25;
+            const knowledgeRate =
+                campfires * 0.55 +
+                libraries * 0.95 +
+                academies * 1.45 +
+                v.countBuildings(BuildingType.UNIVERSITY) * 1.85 +
+                v.countBuildings(BuildingType.OBSERVATORY) * 1.7 +
+                v.countBuildings(BuildingType.PRINTING_PRESS) * 1.5 +
+                v.countBuildings(BuildingType.RESEARCH_LAB) * 2.2 +
+                v.countBuildings(BuildingType.WORLD_LIBRARY) * 2.8 +
+                v.countBuildings(BuildingType.ASTRAL_OBSERVATORY) * 2.6 +
+                portals * 1.9 +
+                wonders * 2.4;
             if (knowledgeRate > 0) {
                 v.addTech(knowledgeRate * dt, this.world);
+            }
+            // v18.0 Peaceful Relic Forging: master artisans (skillLevel >= 3) & monarchs craft relics at Smithy/Workshop/Artisan Plaza/Academy
+            const hasForge = (
+                v.countBuildings(BuildingType.SMITHY) > 0 ||
+                v.countBuildings(BuildingType.WORKSHOP) > 0 ||
+                v.countBuildings(BuildingType.ARTISAN_PLAZA) > 0 ||
+                v.countBuildings(BuildingType.AETHER_FORGE) > 0 ||
+                v.countBuildings(BuildingType.ACADEMY) > 0
+            );
+            if (hasForge && Math.random() < dt * 0.045) {
+                const artisan = members.find((m) => !m.relic && (m.skillLevel >= 3 || m.role === 'leader'));
+                if (artisan && typeof artisan.forgeRelic === 'function') {
+                    const rel = artisan.forgeRelic(v, Math.floor(this.world.tickCount / 120) + 1);
+                    if (rel) {
+                        this.vfx?.spawnPillar?.(artisan.x * this.world.tileSize, artisan.y * this.world.tileSize, '#ffd166', 12, 0.9);
+                        this.world.logEvent('⚔', 'event.relic', `${rel.name} (${v.name})`, artisan.x, artisan.y);
+                    }
+                }
             }
             if (monuments > 0 && Math.random() < dt * 0.16) {
                 v.stability = Math.min(100, v.stability + 1);
@@ -781,8 +812,41 @@ export class AISystem {
         if (this.colonizeTimer >= 12.0) {
             this.colonizeTimer = 0;
             this._tryOverseasColonization();
+            this._spawnAmbientOceanPredators();
         }
         this._updateVessels(dt);
+    }
+
+    _ensureUniqueVillageName(village) {
+        const base = village.name;
+        const used = new Set(this.villages.map((o) => o.name));
+        if (!used.has(base)) return;
+        const romans = ['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+        for (const r of romans) {
+            const candidate = `${base} ${r}`;
+            if (!used.has(candidate)) {
+                village.name = candidate;
+                return;
+            }
+        }
+        village.name = `${base} ${Math.floor(11 + Math.random() * 88)}`;
+    }
+
+    _spawnAmbientOceanPredators() {
+        const w = this.world;
+        const sharks = this.entities.filter((e) => e.isAlive() && e.race === RaceId.REEF_SHARK).length;
+        const serpents = this.entities.filter((e) => e.isAlive() && e.race === RaceId.SEA_SERPENT).length;
+        if (sharks >= 3 && serpents >= 2) return;
+        for (let attempt = 0; attempt < 20; attempt++) {
+            const tx = 2 + Math.floor(Math.random() * (w.width - 4));
+            const ty = 2 + Math.floor(Math.random() * (w.height - 4));
+            const tile = w.getTile(tx, ty);
+            if (!tile || tile.type !== TileType.DEEP_WATER) continue;
+            if (this.villages.some((v) => dist(tx, ty, v.centerX, v.centerY) < 10)) continue;
+            const pick = sharks < 3 ? RaceId.REEF_SHARK : RaceId.SEA_SERPENT;
+            this.spawnEntity(pick, tx + 0.5, ty + 0.5, null);
+            return;
+        }
     }
 
     _findWaterTileNear(bx, by) {
@@ -1109,6 +1173,7 @@ export class AISystem {
 
             if (group.length >= 3) {
                 const village = new Village(leader.race, tx, ty, this.world);
+                this._ensureUniqueVillageName(village);
                 this.villages.push(village);
                 this.villageMap.set(village.id, village);
                 for (const member of group) {
@@ -1211,6 +1276,7 @@ export class AISystem {
         if (!tile || !tile.isLand() || tile.zoneOwner !== null) return null;
 
         const colony = new Village(homeVillage.race, tgt.x, tgt.y, w);
+        this._ensureUniqueVillageName(colony);
         colony.kingdomId = homeVillage.kingdomId;
         colony.kingdomName = homeVillage.kingdomName;
         colony.color = homeVillage.color;

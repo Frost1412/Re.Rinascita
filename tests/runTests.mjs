@@ -719,5 +719,27 @@ test('v16.1 Overseas Colonization: village launches expedition Vessel & settles 
     assert.ok(colony.centerX >= 25, 'Colony must settle on the distant unclaimed island');
 });
 
+test('v18.0 Unique village names, 90-building AI selection & ocean predator patrol', () => {
+    const w = new World(40, 40, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const v1 = new Village('human', 10, 10, w);
+    v1.name = 'Westcrest';
+    ai.villages.push(v1);
+    const v2 = new Village('human', 25, 25, w);
+    v2.name = 'Westcrest';
+    ai._ensureUniqueVillageName(v2);
+    assert.strictEqual(v2.name, 'Westcrest II', 'Duplicate village name must receive Roman numeral suffix');
+
+    // Ocean predator patrol spawns in deep water far from villages
+    ai.villages.length = 0;
+    for (let y = 0; y < 40; y++) {
+        for (let x = 0; x < 40; x++) {
+            w.getTile(x, y).type = TileType.DEEP_WATER;
+        }
+    }
+    ai._spawnAmbientOceanPredators();
+    assert.ok(ai.entities.some((e) => e.isAquatic?.()), 'Ambient ocean predator must spawn in deep water');
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

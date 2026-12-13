@@ -5,10 +5,10 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=17.1';
-import { Engine } from './engine.js?v=17.1';
-import { SaveManager } from './saveManager.js?v=17.1';
-import { I18n } from './i18n.js?v=17.1';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=18.0';
+import { Engine } from './engine.js?v=18.0';
+import { SaveManager } from './saveManager.js?v=18.0';
+import { I18n } from './i18n.js?v=18.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
@@ -369,16 +369,28 @@ function init() {
         rankingList.innerHTML = list
             .map((v, i) => {
                 const status = v.isAtWar() ? t('status.war') : t('status.peace');
-                return `<div class="history-item">
+                return `<div class="history-item" style="gap:6px;align-items:center">
                     <span class="history-year">#${i + 1}</span>
                     <span>${getIcon(`spawn:${v.race}`)}</span>
                     <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                        <strong style="color:${v.color}">${v.isCapital ? '★ ' : ''}${v.name}</strong> · T${v.techLevel} (${v.population})
+                        <strong style="color:${v.color}">${v.isCapital ? '★ ' : ''}${v.name}</strong>
                     </span>
-                    <span style="font-size:10px;opacity:.85">${status}</span>
+                    <span style="font-size:10px;opacity:.92;white-space:nowrap">T${v.techLevel} · ${v.population}</span>
+                    <span style="font-size:10px;opacity:.82;white-space:nowrap">${status.split(' ')[0]}</span>
                 </div>`;
             })
             .join('');
+    };
+
+    const HISTORY_ICON_MAP = {
+        village: '🏰',
+        crown: '👑',
+        skull: '☠',
+        war: '⚔',
+        season: '🍃',
+        tech: '📜',
+        disaster: '☄',
+        peace: '☮',
     };
 
     const renderHistory = (events = engine.world.events) => {
@@ -389,9 +401,10 @@ function init() {
         historyList.innerHTML = events
             .map((ev) => {
                 const detail = ev.textKey === 'event.age' ? t(`age.${ev.payload}`) : ev.payload;
+                const icon = HISTORY_ICON_MAP[ev.icon] || ev.icon || '📜';
                 const hasPos = typeof ev.x === 'number' && typeof ev.y === 'number';
-                const attrs = hasPos ? ` data-ev-x="${ev.x}" data-ev-y="${ev.y}" style="cursor:pointer" title="${t('history.jumpHint')}"` : '';
-                return `<div class="history-item"${attrs}><span>${ev.icon}</span><span class="history-year">Y${ev.year}</span><span>${t(ev.textKey)}${detail ? `: ${detail}` : ''}${hasPos ? ' 📍' : ''}</span></div>`;
+                const attrs = hasPos ? ` data-ev-x="${ev.x}" data-ev-y="${ev.y}" style="cursor:pointer;gap:6px;display:flex;align-items:center"` : ` style="gap:6px;display:flex;align-items:center"`;
+                return `<div class="history-item"${attrs} title="${hasPos ? t('history.jumpHint') : ''}"><span>${icon}</span><span class="history-year">Y${ev.year}</span><span style="flex:1;min-width:0">${t(ev.textKey)}${detail ? `: ${detail}` : ''}${hasPos ? ' 📍' : ''}</span></div>`;
             })
             .join('');
         historyList.querySelectorAll('[data-ev-x]').forEach((row) => {
@@ -826,6 +839,10 @@ function init() {
         renderLaws();
         renderHistory();
         renderToolDock(activeTab);
+        minimapLayerBtns.forEach((btn) => {
+            const l = btn.dataset.layer;
+            if (l) btn.title = t(`map.${l}`);
+        });
         updateSoundBtn();
         updateMusicBtn();
 
@@ -896,7 +913,9 @@ function init() {
         btnHistory.classList.toggle('is-active', !open);
         if (!open) {
             lawsModal.classList.add('is-hidden');
+            rankingModal.classList.add('is-hidden');
             btnLaws.classList.remove('is-active');
+            btnRanking.classList.remove('is-active');
             renderHistory();
         }
     });

@@ -450,6 +450,23 @@ export class Village {
             }
         }
 
+        if (!desired) {
+            // v18.0: Unlock ALL 90 era-eligible functional buildings so AI naturally constructs T1-T6 diversity!
+            const eligible = Object.values(BuildingType).filter((bt) => {
+                if (bt === BuildingType.BRIDGE || bt === BuildingType.TOWN_HALL) return false;
+                if (!isBuildingAllowedInTier(bt, this.techLevel)) return false;
+                if ((bt === BuildingType.HARBOR || bt === BuildingType.FISHING_HUT || bt === BuildingType.SHIPYARD || bt === BuildingType.DOCKYARD || bt === BuildingType.GRAND_PIER) && !this._hasCoastTile(world)) return false;
+                const d = BUILDING_DEFS[bt];
+                if (!d || this.resources.wood < d.cost.wood || this.resources.stone < d.cost.stone) return false;
+                return this.countBuildings(bt) < (bt === BuildingType.HOUSE ? 8 : 1);
+            });
+            if (eligible.length > 0) {
+                const currentTier = eligible.filter((bt) => (BUILDING_ERA_RULES[bt]?.minTier ?? 1) === this.techLevel);
+                const pool = currentTier.length > 0 ? currentTier : eligible;
+                desired = pool[Math.floor(Math.random() * pool.length)];
+            }
+        }
+
         if (!desired) return;
         // Enforce era-exclusive minTier / maxTier building eligibility!
         if (!isBuildingAllowedInTier(desired, this.techLevel)) {
