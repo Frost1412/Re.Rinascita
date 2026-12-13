@@ -690,7 +690,9 @@ function init() {
         });
 
         loadingText.textContent = t(currentLoaderKey);
-        btnEnterWorld.textContent = t('loading.enter');
+        const enterLbl = btnEnterWorld.querySelector('.enter-btn-label');
+        if (enterLbl) enterLbl.textContent = t('loading.enter');
+        else btnEnterWorld.textContent = t('loading.enter');
         btnRerollSeed.title = t('loading.reroll');
         loadingPresetCards.forEach((card) => {
             const id = card.dataset.preset;
@@ -1058,6 +1060,83 @@ function init() {
             enterWorld();
         }
     });
+
+    // Ambient golden motes & volcanic embers on the title screen (auto-stops on enter)
+    const fxCanvas = document.getElementById('loadingFxCanvas');
+    if (fxCanvas && loadingScreen) {
+        const fxCtx = fxCanvas.getContext('2d');
+        const resizeFx = () => {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            fxCanvas.width = Math.floor(window.innerWidth * dpr);
+            fxCanvas.height = Math.floor(window.innerHeight * dpr);
+            fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        };
+        resizeFx();
+        window.addEventListener('resize', resizeFx);
+
+        const particles = [];
+        const totalMotes = 46;
+        for (let i = 0; i < totalMotes; i++) {
+            const isEmber = i < 16;
+            particles.push({
+                kind: isEmber ? 'ember' : 'mote',
+                x: isEmber ? (0.62 + Math.random() * 0.28) * window.innerWidth : Math.random() * window.innerWidth,
+                y: Math.random() * window.innerHeight,
+                r: isEmber ? (1.2 + Math.random() * 2.2) : (1.0 + Math.random() * 2.4),
+                vx: isEmber ? (-8 + Math.random() * 18) : (-6 + Math.random() * 12),
+                vy: isEmber ? -(18 + Math.random() * 28) : -(4 + Math.random() * 12),
+                phase: Math.random() * Math.PI * 2,
+                alpha: isEmber ? (0.45 + Math.random() * 0.5) : (0.2 + Math.random() * 0.45),
+            });
+        }
+
+        let fxLast = performance.now();
+        let fxRaf = 0;
+        const tickFx = (now) => {
+            if (loadingScreen.classList.contains('is-done')) {
+                window.removeEventListener('resize', resizeFx);
+                cancelAnimationFrame(fxRaf);
+                fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+                return;
+            }
+            const dt = Math.min(0.05, (now - fxLast) / 1000);
+            fxLast = now;
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            fxCtx.clearRect(0, 0, w, h);
+
+            for (let i = 0; i < particles.length; i++) {
+                const p = particles[i];
+                p.phase += dt * 1.9;
+                p.x += (p.vx + Math.sin(p.phase) * 9) * dt;
+                p.y += p.vy * dt;
+                if (p.y < -12) {
+                    p.y = h + 10;
+                    p.x = p.kind === 'ember' ? (0.60 + Math.random() * 0.30) * w : Math.random() * w;
+                }
+                if (p.x < -12) p.x = w + 10;
+                if (p.x > w + 12) p.x = -10;
+
+                const twinkle = 0.65 + 0.35 * Math.sin(p.phase * 2.1);
+                const a = p.alpha * twinkle;
+                fxCtx.beginPath();
+                fxCtx.arc(p.x, p.y, p.r * 2.1, 0, Math.PI * 2);
+                fxCtx.fillStyle = p.kind === 'ember'
+                    ? `rgba(255, 138, 52, ${(a * 0.36).toFixed(3)})`
+                    : `rgba(255, 224, 130, ${(a * 0.28).toFixed(3)})`;
+                fxCtx.fill();
+
+                fxCtx.beginPath();
+                fxCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+                fxCtx.fillStyle = p.kind === 'ember'
+                    ? `rgba(255, 206, 118, ${a.toFixed(3)})`
+                    : `rgba(255, 245, 200, ${a.toFixed(3)})`;
+                fxCtx.fill();
+            }
+            fxRaf = requestAnimationFrame(tickFx);
+        };
+        fxRaf = requestAnimationFrame(tickFx);
+    }
 
     engine.start();
     window.reRinascita = engine;

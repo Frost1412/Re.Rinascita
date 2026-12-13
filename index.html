@@ -7,42 +7,76 @@
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=7.1" />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@500;600;700&family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="./css/style.css?v=7.2" />
 </head>
 <body>
-    <!-- Loading Screen Overlay -->
+    <!-- Grand Cinematic Loading & Title Screen -->
     <div id="loadingScreen" class="loading-screen" aria-label="Loading RE.Rinascita">
-        <div class="loading-card">
-            <div class="logo-frame">
-                <img src="./assets/logo.jpg" alt="RE.Rinascita Logo" class="loading-logo" />
-            </div>
-            <div class="loading-subtitle">PIXEL-ART GOD SIMULATOR</div>
-            <div class="lang-switch" data-lang-group="loading" aria-label="Select Language">
+        <div class="loading-backdrop" aria-hidden="true"></div>
+        <div class="loading-sunbeams" aria-hidden="true"></div>
+        <div class="loading-vignette" aria-hidden="true"></div>
+        <canvas id="loadingFxCanvas" class="loading-fx-canvas" aria-hidden="true"></canvas>
+
+        <!-- Corner Language Switcher -->
+        <div class="loading-topbar">
+            <div class="lang-switch lang-switch-royal" data-lang-group="loading" aria-label="Select Language">
                 <button type="button" class="lang-btn" data-lang="vi" title="Tiếng Việt">VI</button>
                 <button type="button" class="lang-btn" data-lang="en" title="English">EN</button>
                 <button type="button" class="lang-btn" data-lang="it" title="Italiano">IT</button>
             </div>
-            <!-- Live World Type Picker & Preview -->
-            <div class="world-picker" aria-label="World Type Selector">
-                <div class="preview-col">
-                    <canvas id="worldPreviewCanvas" width="80" height="80" class="preview-canvas" aria-label="World Preview"></canvas>
-                    <button type="button" id="btnRerollSeed" class="reroll-btn">🎲 #0</button>
+        </div>
+
+        <div class="loading-stage">
+            <!-- Unboxed Floating Royal Crest Hero -->
+            <div class="crest-hero">
+                <div class="crest-aura" aria-hidden="true"></div>
+                <div class="crest-rays" aria-hidden="true"></div>
+                <img src="./assets/logo-crest.png?v=7.2" alt="RE.Rinascita Logo" class="loading-logo-crest" />
+                <div class="crest-divider" aria-hidden="true">
+                    <span class="divider-line"></span>
+                    <span class="divider-gem">✦</span>
+                    <span class="divider-line"></span>
                 </div>
-                <div class="preset-col" id="loadingPresetGrid">
-                    <button type="button" class="preset-card is-active" data-preset="continents">🌍 Continents</button>
-                    <button type="button" class="preset-card" data-preset="archipelago">🏝 Archipelago</button>
-                    <button type="button" class="preset-card" data-preset="pangaea">🗺 Pangaea</button>
-                    <button type="button" class="preset-card" data-preset="desert">🏜 Desert World</button>
+                <div class="loading-subtitle">PIXEL-ART GOD SIMULATOR</div>
+            </div>
+
+            <!-- Wide Low-Profile Gilded World Altar -->
+            <div class="loading-card">
+                <span class="corner-orn corner-tl" aria-hidden="true"></span>
+                <span class="corner-orn corner-tr" aria-hidden="true"></span>
+                <span class="corner-orn corner-bl" aria-hidden="true"></span>
+                <span class="corner-orn corner-br" aria-hidden="true"></span>
+
+                <div class="world-picker" aria-label="World Type Selector">
+                    <div class="preview-col">
+                        <div class="preview-bezel">
+                            <canvas id="worldPreviewCanvas" width="80" height="80" class="preview-canvas" aria-label="World Preview"></canvas>
+                        </div>
+                        <button type="button" id="btnRerollSeed" class="reroll-btn">🎲 #0</button>
+                    </div>
+                    <div class="altar-right">
+                        <div class="preset-col" id="loadingPresetGrid">
+                            <button type="button" class="preset-card is-active" data-preset="continents">🌍 Continents</button>
+                            <button type="button" class="preset-card" data-preset="archipelago">🏝 Archipelago</button>
+                            <button type="button" class="preset-card" data-preset="pangaea">🗺 Pangaea</button>
+                            <button type="button" class="preset-card" data-preset="desert">🏜 Desert World</button>
+                        </div>
+                        <div class="altar-launch">
+                            <div class="altar-progress">
+                                <div class="loading-bar-wrap">
+                                    <div id="loadingBar" class="loading-bar"></div>
+                                </div>
+                                <p id="loadingText" class="loading-text">Generating world...</p>
+                            </div>
+                            <button type="button" id="btnEnterWorld" class="enter-btn is-hidden">
+                                <span class="enter-btn-sheen" aria-hidden="true"></span>
+                                <span class="enter-btn-label">▶ ENTER WORLD</span>
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
-            <div class="loading-bar-wrap">
-                <div id="loadingBar" class="loading-bar"></div>
-            </div>
-            <p id="loadingText" class="loading-text">Generating world...</p>
-            <button type="button" id="btnEnterWorld" class="enter-btn is-hidden">
-                ▶ ENTER WORLD
-            </button>
         </div>
     </div>
 
@@ -222,6 +256,6 @@
 
     <div class="hud-hint" id="hudHint"></div>
 
-    <script type="module" src="./js/main.js?v=7.1"></script>
+    <script type="module" src="./js/main.js?v=7.2"></script>
 </body>
 </html>
