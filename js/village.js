@@ -39,6 +39,10 @@ export class Village {
             iron: 0,
             gold: 0,
             crystal: 0,
+            herb: 0,
+            fish: 0,
+            pearl: 0,
+            kelp: 0,
         };
 
         /** Progressive Civilization Era (1=Stone, 2=Bronze, 3=Iron, 4=Renaissance, 5=Modern, 6=Futuristic) */
@@ -474,10 +478,59 @@ export class Village {
         if (bestTile) {
             this.resources.wood -= def.cost.wood;
             this.resources.stone -= def.cost.stone;
+            const bt = world.getTile(bestTile.x, bestTile.y);
+            if (bt) {
+                // Step 1 & 2: Clear site & lay paved stone/brick foundation before constructing fortified buildings
+                bt.cleared = true;
+                if (bt.type === TileType.FOREST) {
+                    bt.type = TileType.GRASS;
+                    this.resources.wood += 2;
+                    world.markDirty(bt);
+                }
+                const paveTier = this.techLevel >= 5 ? 3 : this.techLevel >= 3 ? 2 : 1;
+                if (bt.isLand()) {
+                    bt.paved = Math.max(bt.paved || 0, paveTier);
+                    world.markDirty(bt);
+                    this.pavePathToTownHall(bestTile.x, bestTile.y, world, paveTier);
+                } else if (bt.type === TileType.SHALLOW_WATER) {
+                    bt.hasStilts = true;
+                    world.markDirty(bt);
+                }
+            }
             const bp = new Building(desired, bestTile.x, bestTile.y, this.id, false);
             this.buildings.push(bp);
-            if (desired === BuildingType.HARBOR) {
+            if (desired === BuildingType.HARBOR || desired === BuildingType.FISHING_HUT) {
                 this.hasBoats = true;
+            }
+        }
+    }
+
+    /** Lays a connected paved road (or wooden/stone bridge across shallow gaps!) back to Town Hall. */
+    pavePathToTownHall(sx, sy, world, paveTier = 1) {
+        let cx = sx;
+        let cy = sy;
+        let safety = 0;
+        while ((cx !== this.centerX || cy !== this.centerY) && safety < 28) {
+            safety++;
+            if (cx !== this.centerX) cx += cx < this.centerX ? 1 : -1;
+            else if (cy !== this.centerY) cy += cy < this.centerY ? 1 : -1;
+            const t = world.getTile(cx, cy);
+            if (!t || t.type === TileType.LAVA || t.type === TileType.DEEP_WATER) continue;
+            if (t.type === TileType.SHALLOW_WATER) {
+                // Automatically build bridge/stilt support across narrow shallow channels!
+                if (!t.hasStilts) {
+                    t.hasStilts = true;
+                    world.markDirty(t);
+                    if (!this.getBuildingAt(cx, cy)) {
+                        this.buildings.push(new Building(BuildingType.BRIDGE, cx, cy, this.id, true));
+                    }
+                }
+            } else {
+                t.cleared = true;
+                if ((t.paved || 0) < paveTier) {
+                    t.paved = paveTier;
+                    world.markDirty(t);
+                }
             }
         }
     }

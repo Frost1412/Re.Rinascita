@@ -124,6 +124,18 @@ export class TerrainGenerator {
             if (r > 0.91) return 'berry';
             return null;
         }
+        // Marine & freshwater resources for lakes, coastlines & fishing huts!
+        if (type === TileType.SHALLOW_WATER) {
+            if (r > 0.93) return 'pearl';
+            if (r > 0.84) return 'fish';
+            if (r > 0.78) return 'kelp';
+            return null;
+        }
+        if (type === TileType.DEEP_WATER && elevation > 0.22) {
+            if (r > 0.95) return 'pearl';
+            if (r > 0.89) return 'fish';
+            return null;
+        }
         return null;
     }
 

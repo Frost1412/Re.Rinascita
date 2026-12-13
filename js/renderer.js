@@ -451,9 +451,75 @@ export class Renderer {
             blendEdge(right, 'r');
         }
 
+        // Paved stone/brick/marble foundations & boulevards (T1-T2 dirt/gravel, T3-T4 brick, T5-T6 marble-cyan)
+        if (tile.paved > 0 && tile.isLand()) {
+            if (tile.paved === 1) {
+                ctx.fillStyle = '#a48f71';
+                ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                ctx.fillStyle = '#bfa988';
+                ctx.fillRect(px + 3, py + 3, 4, 3);
+                ctx.fillRect(px + 9, py + 8, 4, 3);
+            } else if (tile.paved === 2) {
+                ctx.fillStyle = '#5c636a';
+                ctx.fillRect(px, py, ts, ts);
+                ctx.fillStyle = '#adb5bd';
+                ctx.fillRect(px + 1, py + 1, 6, 6);
+                ctx.fillRect(px + 9, py + 1, 6, 6);
+                ctx.fillRect(px + 1, py + 9, 6, 6);
+                ctx.fillRect(px + 9, py + 9, 6, 6);
+                ctx.fillStyle = '#dee2e6';
+                ctx.fillRect(px + 1, py + 1, 5, 1);
+                ctx.fillRect(px + 9, py + 9, 5, 1);
+            } else {
+                ctx.fillStyle = '#334155';
+                ctx.fillRect(px, py, ts, ts);
+                ctx.fillStyle = '#cbd5e1';
+                ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                ctx.fillStyle = '#72efdd';
+                ctx.fillRect(px + 7, py, 2, ts);
+                ctx.fillRect(px, py + 7, ts, 2);
+            }
+        }
+
+        // Coastal wooden/stone water pilings (stilts) supporting structures over shallow water
+        if (tile.hasStilts && tile.type === TileType.SHALLOW_WATER) {
+            ctx.fillStyle = '#3b2416';
+            ctx.fillRect(px + 2, py + 10, 2, 5);
+            ctx.fillRect(px + 12, py + 10, 2, 5);
+            ctx.fillStyle = '#8d5524';
+            ctx.fillRect(px, py + 4, ts, 7);
+            ctx.fillStyle = '#b07d4f';
+            ctx.fillRect(px + 1, py + 5, ts - 2, 2);
+            ctx.fillRect(px + 1, py + 8, ts - 2, 2);
+        }
+
         // Diverse multi-layer outlined resource clusters (discoverable & harvestable by NPCs)
         if (tile.resource && !tile.isBurning) {
             switch (tile.resource) {
+                case 'fish':
+                    ctx.fillStyle = 'rgba(220, 248, 255, 0.55)';
+                    ctx.fillRect(px + 3, py + 8, 9, 4);
+                    ctx.fillStyle = '#48cae4';
+                    ctx.fillRect(px + 4, py + 7, 5, 3);
+                    ctx.fillStyle = '#023e8a';
+                    ctx.fillRect(px + 9, py + 8, 2, 2);
+                    break;
+                case 'pearl':
+                    ctx.fillStyle = '#2b2d42';
+                    ctx.fillRect(px + 4, py + 7, 8, 5);
+                    ctx.fillStyle = '#ff99ac';
+                    ctx.fillRect(px + 5, py + 8, 6, 3);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(px + 7, py + 8, 2, 2);
+                    break;
+                case 'kelp':
+                    ctx.fillStyle = '#1b4332';
+                    ctx.fillRect(px + 5, py + 4, 2, 9);
+                    ctx.fillRect(px + 9, py + 6, 2, 7);
+                    ctx.fillStyle = '#52b788';
+                    ctx.fillRect(px + 4, py + 5, 2, 4);
+                    ctx.fillRect(px + 10, py + 7, 2, 4);
+                    break;
                 case 'gold':
                     ctx.fillStyle = '#332009'; // hue-shifted sel-out
                     ctx.fillRect(px + 3, py + 6, 10, 7);
@@ -2406,6 +2472,32 @@ export class Renderer {
                 ctx.fillRect(px + 1, py + 1, 14, 11);
                 ctx.fillRect(px + 3, py - 2, 10, 4);
                 ctx.fillStyle = '#e0fbfc'; ctx.fillRect(px + 4, py, 3, 2);
+                break;
+            }
+            case BuildingType.FISHING_HUT: {
+                // Wooden pier hut extending out over water with fishing pole & bobber
+                ctx.fillStyle = '#3b2416'; ctx.fillRect(px + 2, py + 10, 2, 5); ctx.fillRect(px + 12, py + 10, 2, 5);
+                ctx.fillStyle = '#8d5524'; ctx.fillRect(px + 1, py + 9, 14, 3);
+                ctx.fillStyle = '#b07d4f'; ctx.fillRect(px + 3, py + 4, 10, 6);
+                ctx.fillStyle = '#2a6f97'; ctx.fillRect(px + 2, py + 1, 12, 4);
+                ctx.fillStyle = '#e9ecef'; ctx.fillRect(px + 12, py + 5, 4, 1);
+                ctx.fillStyle = '#ff595e'; ctx.fillRect(px + 15, py + 9, 2, 2);
+                break;
+            }
+            case BuildingType.BRIDGE: {
+                // Wooden plank bridge (T1-T2) evolving into arched stone bridge (T3+)
+                if (v.techLevel >= 3) {
+                    ctx.fillStyle = '#495057'; ctx.fillRect(px, py + 3, ts, 10);
+                    ctx.fillStyle = '#adb5bd'; ctx.fillRect(px, py + 4, ts, 8);
+                    ctx.fillStyle = '#dee2e6'; ctx.fillRect(px, py + 3, ts, 2); ctx.fillRect(px, py + 11, ts, 2);
+                } else {
+                    ctx.fillStyle = '#3b2416'; ctx.fillRect(px, py + 4, ts, 8);
+                    ctx.fillStyle = '#a47148'; ctx.fillRect(px + 1, py + 5, ts - 2, 6);
+                    ctx.fillStyle = '#6f4518';
+                    ctx.fillRect(px + 4, py + 5, 1, 6);
+                    ctx.fillRect(px + 8, py + 5, 1, 6);
+                    ctx.fillRect(px + 12, py + 5, 1, 6);
+                }
                 break;
             }
         }

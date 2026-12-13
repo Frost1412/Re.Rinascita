@@ -41,6 +41,8 @@ export const BuildingType = Object.freeze({
     SOLAR_SPIRE: 'solar_spire',
     QUANTUM_CORE: 'quantum_core',
     SHIELD_DOME: 'shield_dome',
+    FISHING_HUT: 'fishing_hut',
+    BRIDGE: 'bridge',
 });
 
 /** Era metadata table (minTier, maxTier, upgradesTo, obsoletePolicy: 'upgrade'|'heritage'|'retire') */
@@ -81,6 +83,8 @@ export const BUILDING_ERA_RULES = Object.freeze({
     [BuildingType.QUANTUM_CORE]: { minTier: 6, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'knowledge' },
     [BuildingType.SHIELD_DOME]:  { minTier: 6, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'military' },
     [BuildingType.WONDER]:       { minTier: 6, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'wonder' },
+    [BuildingType.FISHING_HUT]:  { minTier: 1, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'food' },
+    [BuildingType.BRIDGE]:       { minTier: 1, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'economy' },
 });
 
 export function isBuildingAllowedInTier(type, tier) {
@@ -365,6 +369,14 @@ export const BUILDING_DEFS = Object.freeze({
     [BuildingType.SHIELD_DOME]: {
         type: BuildingType.SHIELD_DOME, label: 'Shield Dome', maxHp: 380, popBonus: 0,
         cost: { wood: 12, stone: 26 }, buildWork: 58, primaryColor: '#264653', roofColor: '#72efdd',
+    },
+    [BuildingType.FISHING_HUT]: {
+        type: BuildingType.FISHING_HUT, label: 'Fishing Hut', maxHp: 115, popBonus: 1,
+        cost: { wood: 8, stone: 2 }, buildWork: 24, primaryColor: '#b07d4f', roofColor: '#2a6f97',
+    },
+    [BuildingType.BRIDGE]: {
+        type: BuildingType.BRIDGE, label: 'Bridge', maxHp: 150, popBonus: 0,
+        cost: { wood: 5, stone: 3 }, buildWork: 18, primaryColor: '#a47148', roofColor: '#6c757d',
     },
 });
 

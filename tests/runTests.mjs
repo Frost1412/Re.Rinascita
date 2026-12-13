@@ -314,9 +314,9 @@ test('Civil war persists across diplomacy cycles & SaveManager preserves kingdom
     assert.strictEqual(ai2.villages[0].kingdomId, ai2.villages[1].kingdomId, 'kingdomId must persist & remap across save/load');
 });
 
-test('36 Era Buildings defined with exclusive minTier/maxTier rules', () => {
+test('38 Era Buildings defined with exclusive minTier/maxTier rules', () => {
     const types = Object.values(BuildingType);
-    assert.strictEqual(types.length, 36, `Expected 36 building types, got ${types.length}`);
+    assert.strictEqual(types.length, 38, `Expected 38 building types, got ${types.length}`);
     for (const t of types) {
         assert.ok(BUILDING_DEFS[t], `Missing BUILDING_DEFS for ${t}`);
         assert.ok(BUILDING_ERA_RULES[t], `Missing BUILDING_ERA_RULES for ${t}`);
@@ -384,6 +384,27 @@ test('v9.0 VFX pools (ShockwaveRing, LightPillar, FloatingText) & SFX methods wo
         assert.strictEqual(typeof audio[fn], 'function', `Missing AudioEngine.${fn}`);
         audio[fn](); // Must be safe no-op in headless Node (no AudioContext)
     }
+});
+
+test('v9.5 Paved roads, automatic shallow-water bridges & marine resources (fish/pearl/kelp)', () => {
+    const w = new World(60, 60, 16);
+    w.generate('archipelago', 4242);
+    let marineCount = 0;
+    for (let y = 0; y < w.height; y++) {
+        for (let x = 0; x < w.width; x++) {
+            const r = w.tiles[y][x].resource;
+            if (r === 'fish' || r === 'pearl' || r === 'kelp') marineCount++;
+        }
+    }
+    assert.ok(marineCount > 0, 'Archipelago world must spawn fish/pearl/kelp marine resources');
+
+    const v = new Village('human', 20, 20, w);
+    w.getTile(21, 20).type = TileType.SHALLOW_WATER;
+    w.getTile(22, 20).type = TileType.GRASS;
+    v.pavePathToTownHall(22, 20, w, 2);
+    assert.strictEqual(w.getTile(21, 20).hasStilts, true, 'Shallow water gap should gain stilts/bridge support');
+    assert.strictEqual(w.getTile(21, 20).paved, 0);
+    assert.ok(v.countBuildings(BuildingType.BRIDGE) >= 1, 'Village should auto-place BRIDGE over shallow gap');
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

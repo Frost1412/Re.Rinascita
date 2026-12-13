@@ -1040,7 +1040,9 @@ export class Entity {
             const rx = Math.floor(village.centerX + (Math.random() - 0.5) * scanRadius);
             const ry = Math.floor(village.centerY + (Math.random() - 0.5) * scanRadius);
             const t = world.getTile(rx, ry);
-            if (!t || t.isWater() || t.type === TileType.LAVA) continue;
+            if (!t || t.type === TileType.LAVA) continue;
+            // Allow coastal / boating citizens to harvest marine & freshwater nodes!
+            if (t.isWater() && !(this.canSail(ai) || t.type === TileType.SHALLOW_WATER)) continue;
             const d = dist(this.x, this.y, rx + 0.5, ry + 0.5);
 
             let resType = null;
@@ -1056,6 +1058,18 @@ export class Entity {
                 } else if (t.resource === 'iron') {
                     resType = 'iron';
                     value = (needWood || needStone) ? 12 : 26;
+                } else if (t.resource === 'herb') {
+                    resType = 'herb';
+                    value = (village.resources.herb ?? 0) < 10 ? 28 : 14;
+                } else if (t.resource === 'pearl') {
+                    resType = 'gold';
+                    value = (this.canSail(ai) || t.type === TileType.SHALLOW_WATER) ? 32 : 0;
+                } else if (t.resource === 'fish') {
+                    resType = 'food';
+                    value = needFood ? 38 : 14;
+                } else if (t.resource === 'kelp') {
+                    resType = 'herb';
+                    value = (village.resources.herb ?? 0) < 12 ? 22 : 10;
                 } else {
                     resType = 'food';
                     value = needFood ? 36 : 4;

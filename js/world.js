@@ -4,8 +4,8 @@
  * dirty-tile tracking for incremental rendering, and brush sculpting tools.
  */
 
-import { CONFIG, TileType } from './config.js?v=9.0';
-import { TerrainGenerator } from './terrainGenerator.js?v=9.0';
+import { CONFIG, TileType } from './config.js?v=9.5';
+import { TerrainGenerator } from './terrainGenerator.js?v=9.5';
 import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
 
@@ -34,10 +34,13 @@ export class Tile {
         this.fireDuration = props.fireDuration ?? 0; // Remaining ticks on fire
         this.isBurning = props.isBurning ?? this.fireDuration > 0;
         this.vegetation = props.vegetation ?? 0; // Normalized [0..1]
-        this.resource = props.resource ?? null; // 'iron' | 'gold' | 'crystal' | 'berry' | 'herb' | 'wheat' | null
+        this.resource = props.resource ?? null; // 'iron' | 'gold' | 'crystal' | 'berry' | 'herb' | 'wheat' | 'fish' | 'pearl' | 'kelp' | null
         this.resourceAmount = props.resourceAmount ?? 4; // Finite harvests before node depletes
         this.season = props.season ?? 'summer'; // 'spring' | 'summer' | 'autumn' | 'winter'
         this.blood = props.blood ?? 0; // Battlefield stain intensity [0..3]
+        this.cleared = Boolean(props.cleared); // Site cleared of wild foliage for fortified construction
+        this.paved = props.paved ?? 0; // [0..3] 0=natural, 1=dirt/gravel, 2=race brick, 3=marble/energy road
+        this.hasStilts = Boolean(props.hasStilts); // Coastal wooden/stone water pilings allowing building/walking on shallow water
         this.zoneOwner = props.zoneOwner ?? null; // Village ID or null
     }
 

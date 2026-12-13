@@ -47,6 +47,9 @@ export function isTileWalkable(world, tx, ty, fireImmune = false, canSail = fals
 function tileCost(world, tx, ty, fireImmune, canSail) {
     const tile = world.getTile(tx, ty);
     if (!tile) return 999;
+    if (tile.hasStilts) return 0.85; // Bridges & coastal piers allow smooth dry crossing!
+    if (tile.paved >= 2) return 0.72; // Paved stone/brick boulevards speed up citizens!
+    if (tile.paved === 1) return 0.85;
     if (tile.type === TileType.DEEP_WATER) return canSail ? 2.2 : 999;
     if (tile.type === TileType.SHALLOW_WATER) return canSail ? 1.5 : 2.8;
     if (tile.type === TileType.MOUNTAIN) return 2.1;
