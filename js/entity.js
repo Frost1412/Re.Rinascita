@@ -766,7 +766,7 @@ export class Entity {
         const hx = village.centerX + 0.5;
         const hy = village.centerY + 0.5;
         const hasScoutPost = village.countBuildings(BuildingType.SCOUT_POST) > 0;
-        const maxRange = hasScoutPost ? 28 : 19;
+        const maxRange = (hasScoutPost || village.hasBoats) ? 42 : 24;
 
         if (this.scoutPhase === 'depart') {
             let best = null;

@@ -39,6 +39,7 @@ export class AISystem {
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
         this.familyTimer = 0;
+        this.colonizeTimer = 0;
         /** @type {Vessel[]} Race-specific multi-passenger & fishing vessels */
         this.vessels = [];
     }
@@ -776,6 +777,11 @@ export class AISystem {
             this.familyTimer = 0;
             this._updateFamilies();
         }
+        this.colonizeTimer += dt;
+        if (this.colonizeTimer >= 12.0) {
+            this.colonizeTimer = 0;
+            this._tryOverseasColonization();
+        }
         this._updateVessels(dt);
     }
 
@@ -885,8 +891,13 @@ export class AISystem {
             } else if (s.state === 'outbound') {
                 const arrived = s.stepToward(dt, this.world, s.tx, s.ty);
                 s.timer += dt;
-                if (arrived || s.timer >= 14) {
+                if (arrived || s.timer >= 20) {
                     s.timer = 0;
+                    if (s.kind === 'expedition') {
+                        this._settleExpedition(s, v);
+                        this.vessels.splice(i, 1);
+                        continue;
+                    }
                     if (s.kind === 'fishing') {
                         const mult = s.cargoMult || 1;
                         if (s.targetResource === 'pearl') s.cargo.pearl += Math.round(2 * mult);
@@ -1056,10 +1067,131 @@ export class AISystem {
                     member.villageId = village.id;
                 }
                 this.audio?.playVillageFounded();
-                this.world.logEvent('🏰', 'event.village', `${village.name} (${village.race})`);
+                this.world.logEvent('🏰', 'event.village', `${village.name} (${village.race})`, tx, ty);
                 break; // Found at most 1 village per check cycle
             }
         }
+    }
+
+    /** Finds nearest unclaimed habitable land spot across water or open frontier (14..52 tiles). */
+    _findColonizationTarget(v) {
+        const w = this.world;
+        let best = null;
+        let bestDist = Infinity;
+        for (let ty = 4; ty < w.height - 4; ty += 3) {
+            for (let tx = 4; tx < w.width - 4; tx += 3) {
+                const tile = w.getTile(tx, ty);
+                if (!tile || !tile.isLand()) continue;
+                if (tile.type === TileType.LAVA || tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW) continue;
+                if (tile.zoneOwner !== null) continue;
+                const dFromHome = dist(tx, ty, v.centerX, v.centerY);
+                if (dFromHome < 14 || dFromHome > 54) continue;
+                let tooClose = false;
+                for (const other of this.villages) {
+                    if (dist(tx, ty, other.centerX, other.centerY) < 14) {
+                        tooClose = true;
+                        break;
+                    }
+                }
+                if (tooClose) continue;
+                // Prefer tiles near coast so expedition ships can disembark cleanly
+                const coastBonus = (
+                    w.getTile(tx + 1, ty)?.isWater() ||
+                    w.getTile(tx - 1, ty)?.isWater() ||
+                    w.getTile(tx, ty + 1)?.isWater() ||
+                    w.getTile(tx, ty - 1)?.isWater()
+                ) ? -4 : 0;
+                const score = dFromHome + coastBonus;
+                if (score < bestDist) {
+                    bestDist = score;
+                    best = { x: tx, y: ty };
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Thriving kingdoms launch expedition Vessels to colonize unclaimed nearby islands & frontiers! */
+    _tryOverseasColonization() {
+        if (!this.world.laws.expansion) return;
+        for (const v of this.villages) {
+            const sameKingdomCount = this.villages.filter((o) => o.kingdomId === v.kingdomId).length;
+            if (sameKingdomCount >= 5) continue;
+            if (this.vessels.some((s) => s.villageId === v.id && s.kind === 'expedition')) continue;
+            if (v.population < 6 || v.resources.food < 16 || v.resources.wood < 12) continue;
+            const canLaunch = v.hasBoats || v.techLevel >= 2 || v.countBuildings(BuildingType.HARBOR) > 0 || v.countBuildings(BuildingType.FISHING_HUT) > 0;
+            if (!canLaunch) continue;
+
+            const target = this._findColonizationTarget(v);
+            if (!target) continue;
+
+            const colonists = this.entities
+                .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.())
+                .slice(0, 3);
+            if (colonists.length < 2) continue;
+
+            v.resources.wood = Math.max(0, v.resources.wood - 10);
+            v.resources.food = Math.max(0, v.resources.food - 12);
+
+            const dock = v.buildings.find((b) => b.constructed && (b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)) || v.buildings[0];
+            const startWater = dock ? this._findWaterTileNear(dock.x, dock.y) : null;
+            if (startWater) {
+                const ship = new Vessel(v.race, 'expedition', v.id, startWater.x, startWater.y);
+                ship.tx = target.x + 0.5;
+                ship.ty = target.y + 0.5;
+                ship.targetLand = target;
+                ship.state = 'outbound';
+                for (const c of colonists) ship.board(c.id);
+                this.vessels.push(ship);
+                this.world.logEvent('⛵', 'event.expedition', `${v.name}`, target.x, target.y);
+                return;
+            } else {
+                // Land frontier colony (no water between home & target)
+                const fakeShip = { passengers: colonists.map((c) => c.id), targetLand: target };
+                this._settleExpedition(fakeShip, v);
+                return;
+            }
+        }
+    }
+
+    _settleExpedition(ship, homeVillage) {
+        const tgt = ship.targetLand || { x: Math.floor(ship.tx), y: Math.floor(ship.ty) };
+        const w = this.world;
+        const tile = w.getTile(tgt.x, tgt.y);
+        if (!tile || !tile.isLand() || tile.zoneOwner !== null) return null;
+
+        const colony = new Village(homeVillage.race, tgt.x, tgt.y, w);
+        colony.kingdomId = homeVillage.kingdomId;
+        colony.kingdomName = homeVillage.kingdomName;
+        colony.color = homeVillage.color;
+        colony.isCapital = false;
+        colony.hasBoats = homeVillage.hasBoats;
+        colony.techLevel = Math.max(1, homeVillage.techLevel - 1);
+
+        // Inherit diplomacy of parent kingdom (never self-war!)
+        for (const other of this.villages) {
+            const rel = other.kingdomId === homeVillage.kingdomId ? 'peace' : (homeVillage.isAtWarWith(other.id) ? 'war' : 'peace');
+            colony.setRelation(other.id, rel);
+            other.setRelation(colony.id, rel);
+        }
+
+        const settlers = [];
+        for (const pid of (ship.passengers || [])) {
+            const e = this.entityMap.get(pid) || this.entities.find((x) => x.id === pid);
+            if (!e || !e.isAlive()) continue;
+            e.villageId = colony.id;
+            e.x = tgt.x + 0.5 + (Math.random() - 0.5) * 1.2;
+            e.y = tgt.y + 0.5 + (Math.random() - 0.5) * 1.2;
+            e.path = [];
+            settlers.push(e);
+        }
+        this.villages.push(colony);
+        this.villageMap.set(colony.id, colony);
+        if (settlers.length > 0) colony.electNewLeader(settlers, w, false);
+        this.audio?.playVillageFounded?.();
+        this.vfx?.spawnPillar?.((tgt.x + 0.5) * w.tileSize, (tgt.y + 0.5) * w.tileSize, colony.color || '#ffd166', 18, 1.1);
+        this.world.logEvent('🚩', 'event.colonize', `${homeVillage.kingdomName} → ${colony.name}`, tgt.x, tgt.y);
+        return colony;
     }
 
     _setKingdomRelation(kA, kB, status) {

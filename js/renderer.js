@@ -2638,12 +2638,17 @@ export class Renderer {
             ctx.fillStyle = spec.trim;
             ctx.fillRect(sx + f * 5, sy - 2, 1, 2);
 
-            // Mast & billowing sail (bigger sail on trader/explorer vessels)
-            const sailH = s.kind === 'trader' ? 6 : 4;
+            // Mast & billowing sail (bigger sail on trader/expedition vessels)
+            const sailH = (s.kind === 'trader' || s.kind === 'expedition') ? 6 : 4;
             ctx.fillStyle = '#3b2416';
             ctx.fillRect(sx, sy - sailH - 2, 1, sailH + 2);
-            ctx.fillStyle = spec.sail;
+            ctx.fillStyle = s.kind === 'expedition' ? '#ffd166' : spec.sail;
             ctx.fillRect(sx + (f > 0 ? 1 : -4), sy - sailH - 1, 3, sailH);
+            if (s.kind === 'expedition') {
+                // Crimson pioneer pennant marking an overseas colonization voyage!
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(sx - f * 3, sy - sailH - 2, 3, 2);
+            }
             if (s.kind === 'fishing' && s.state === 'returning') {
                 // Visual fish catch gleam on deck when returning full!
                 ctx.fillStyle = '#72efdd';

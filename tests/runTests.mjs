@@ -666,5 +666,47 @@ test('v14.0 Living Chronicle & Legends: relics, favorites, ruined buildings & cl
     assert.strictEqual(ai2.villages[0].buildings[0].ruined, true);
 });
 
+test('v16.1 Overseas Colonization: village launches expedition Vessel & settles new island colony', () => {
+    const w = new World(48, 32, 16);
+    for (let y = 0; y < 32; y++) {
+        for (let x = 0; x < 48; x++) {
+            const t = w.getTile(x, y);
+            const onIslandA = x >= 4 && x <= 14 && y >= 10 && y <= 20;
+            const onIslandB = x >= 26 && x <= 38 && y >= 10 && y <= 20;
+            t.type = (onIslandA || onIslandB) ? TileType.GRASS : TileType.DEEP_WATER;
+            t.zoneOwner = null;
+        }
+    }
+    const ai = new AISystem(w, new AudioEngine());
+    const home = new Village('human', 10, 15, w);
+    home.hasBoats = true;
+    home.techLevel = 2;
+    home.population = 7;
+    home.resources.food = 30;
+    home.resources.wood = 25;
+    home.buildings.push({ id: 501, type: 'harbor', x: 14, y: 15, constructed: true, progress: 100 });
+    ai.villages.push(home);
+    ai.villageMap.set(home.id, home);
+    for (let i = 0; i < 6; i++) {
+        const e = new Entity('human', 10 + (i % 3), 15, home.id);
+        e.age = e.maxAge * 0.3;
+        e.role = i === 0 ? 'leader' : 'worker';
+        ai.entities.push(e);
+        ai.entityMap.set(e.id, e);
+    }
+
+    ai._tryOverseasColonization();
+    assert.strictEqual(ai.vessels.length, 1, 'Thriving coastal village must launch an expedition Vessel');
+    assert.strictEqual(ai.vessels[0].kind, 'expedition');
+    assert.ok(ai.vessels[0].passengers.length >= 2, 'Expedition ship must carry settlers');
+
+    // Simulate voyage & landing
+    for (let i = 0; i < 60; i++) ai._updateVessels(0.5);
+    assert.strictEqual(ai.villages.length, 2, 'Expedition must found a new colony on Island B');
+    const colony = ai.villages[1];
+    assert.strictEqual(colony.kingdomId, home.kingdomId, 'Colony must belong to parent kingdom');
+    assert.ok(colony.centerX >= 25, 'Colony must settle on the distant unclaimed island');
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
