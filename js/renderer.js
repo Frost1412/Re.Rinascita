@@ -2749,8 +2749,8 @@ export class Renderer {
             const isHovered = hovered && e.id === hovered.id;
             const isFocused = focused && e.id === focused.id;
             if (isHovered || isFocused) {
-                const pad = e.race === RaceId.CRABZILLA ? 48 : e.race === RaceId.KRAKEN ? 40 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROST_WYRM) ? 28 : e.race === RaceId.GOLEM ? 16 : 7;
-                const top = e.race === RaceId.CRABZILLA ? 44 : e.race === RaceId.KRAKEN ? 34 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROST_WYRM) ? 28 : 11;
+                const pad = e.race === RaceId.CRABZILLA ? 42 : e.race === RaceId.KRAKEN ? 34 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 26 : e.race === RaceId.GOLEM ? 16 : 7;
+                const top = e.race === RaceId.CRABZILLA ? 34 : e.race === RaceId.KRAKEN ? 28 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 24 : 11;
                 const pulse = Math.sin(elapsedTime * 7) > 0;
                 ctx.fillStyle = isFocused ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.16)';
                 ctx.fillRect(wx - pad, wy - top, pad * 2, top + 6);
@@ -2815,12 +2815,13 @@ export class Renderer {
                 ctx.fillStyle = '#fff8dc';
                 ctx.fillRect(wx, wy - 12, 1, 1);
             }
+            // Mythic bosses are sculpted natively at high pixel density (crisp edges, zero blurry box scaling!)
             const mythicScale =
-                e.race === RaceId.CRABZILLA ? 3.2 :
-                e.race === RaceId.KRAKEN ? 2.75 :
-                (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROST_WYRM) ? 2.15 :
-                (e.race === RaceId.PHOENIX || e.race === RaceId.SAND_WORM || e.race === RaceId.SEA_TURTLE) ? 1.65 :
-                (e.race === RaceId.GOLEM || e.race === RaceId.GRIFFIN || e.race === RaceId.MINOTAUR || e.race === RaceId.TREANT) ? 1.48 :
+                e.race === RaceId.CRABZILLA ? 1.65 :
+                e.race === RaceId.KRAKEN ? 1.65 :
+                (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 1.48 :
+                (e.race === RaceId.PHOENIX || e.race === RaceId.TURTLE) ? 1.32 :
+                (e.race === RaceId.GOLEM || e.race === RaceId.GRIFFIN || e.race === RaceId.ENT || e.race === RaceId.YETI) ? 1.25 :
                 e.isChild?.() ? 0.72 : 1.0;
 
             if (mythicScale !== 1.0) {
@@ -3308,67 +3309,172 @@ export class Renderer {
                 break;
 
             case RaceId.DRAGON: {
-                const wing = Math.sin(e.bobPhase * 1.4) > 0 ? -2 : 2;
-                ctx.fillStyle = 'rgba(0,0,0,0.3)';
-                ctx.fillRect(wx - 8, wy + 4, 16, 4);
-                ctx.fillStyle = '#6a040f';
-                ctx.fillRect(wx - 12, wy - 9 + wing, 8, 5);
-                ctx.fillRect(wx + 4, wy - 9 + wing, 8, 5);
-                ctx.fillStyle = '#d00000';
-                ctx.fillRect(wx - 11, wy - 8 + wing, 6, 3);
-                ctx.fillRect(wx + 5, wy - 8 + wing, 6, 3);
-                ctx.fillStyle = '#1a0606';
-                ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
-                ctx.fillStyle = '#d00000';
-                ctx.fillRect(wx - 4, wy - 10 + bob, 8, 10);
-                ctx.fillStyle = '#ff9f1c';
-                ctx.fillRect(wx - 2, wy - 5 + bob, 4, 5);
+                const wing = Math.round(Math.sin(elapsedTime * 9 + e.id) * 3);
+                const tail = Math.round(Math.sin(elapsedTime * 6 + e.id) * 2);
+                ctx.fillStyle = 'rgba(15, 10, 12, 0.36)';
+                ctx.fillRect(wx - 11, wy + 5, 22, 4);
+                for (const s of [-1, 1]) {
+                    const bx = s < 0 ? -1 : 1;
+                    ctx.fillStyle = '#2b050a';
+                    ctx.fillRect(wx + bx * 4 - (s < 0 ? 12 : 0), wy - 11 + wing, 12, 3);
+                    ctx.fillRect(wx + bx * 5 - (s < 0 ? 13 : 0), wy - 8 + wing, 13, 4);
+                    ctx.fillRect(wx + bx * 7 - (s < 0 ? 9 : 0), wy - 4 + wing, 9, 3);
+                    ctx.fillStyle = '#9b2226';
+                    ctx.fillRect(wx + bx * 5 - (s < 0 ? 10 : 0), wy - 10 + wing, 10, 2);
+                    ctx.fillRect(wx + bx * 6 - (s < 0 ? 11 : 0), wy - 7 + wing, 11, 3);
+                    ctx.fillStyle = '#d62828';
+                    ctx.fillRect(wx + bx * 6 - (s < 0 ? 8 : 0), wy - 9 + wing, 8, 2);
+                    ctx.fillStyle = '#ff9f1c';
+                    ctx.fillRect(wx + bx * 9 - (s < 0 ? 3 : 0), wy - 11 + wing, 3, 1);
+                    ctx.fillStyle = '#4a0408';
+                    ctx.fillRect(wx + bx * 10, wy - 9 + wing, 1, 6);
+                    ctx.fillRect(wx + bx * 13, wy - 7 + wing, 1, 4);
+                }
+                ctx.fillStyle = '#3b070e';
+                ctx.fillRect(wx - 2 + tail, wy + 1 + bob, 4, 4);
+                ctx.fillRect(wx - 1 + tail * 2, wy + 4 + bob, 3, 3);
                 ctx.fillStyle = '#ffd166';
-                ctx.fillRect(wx - 4, wy - 12 + bob, 2, 2);
-                ctx.fillRect(wx + 2, wy - 12 + bob, 2, 2);
+                ctx.fillRect(wx + tail * 2, wy + 6 + bob, 2, 2);
+                ctx.fillStyle = '#2b050a';
+                ctx.fillRect(wx - 6, wy - 10 + bob, 12, 12);
+                ctx.fillRect(wx - 4, wy - 14 + bob, 8, 5);
+                ctx.fillStyle = '#b5171e';
+                ctx.fillRect(wx - 5, wy - 9 + bob, 10, 10);
+                ctx.fillStyle = '#e63946';
+                ctx.fillRect(wx - 4, wy - 9 + bob, 6, 7);
+                ctx.fillStyle = '#f4a261';
+                ctx.fillRect(wx - 2, wy - 5 + bob, 4, 6);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 2, wy - 3 + bob, 4, 1);
+                ctx.fillRect(wx - 2, wy - 1 + bob, 4, 1);
+                ctx.fillStyle = '#b5171e';
+                ctx.fillRect(wx - 3, wy - 13 + bob, 6, 4);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 5, wy - 15 + bob, 2, 3);
+                ctx.fillRect(wx + 3, wy - 15 + bob, 2, 3);
+                ctx.fillStyle = '#fff3b0';
+                ctx.fillRect(wx - 2, wy - 12 + bob, 1, 1);
+                ctx.fillRect(wx + 1, wy - 12 + bob, 1, 1);
+                ctx.fillStyle = '#ff6d00';
+                ctx.fillRect(wx - 1, wy - 10 + bob, 2, 1);
                 break;
             }
 
-            case RaceId.GOLEM:
-                ctx.fillStyle = '#1d2226';
-                ctx.fillRect(wx - 7, wy - 12 + bob, 14, 15);
+            case RaceId.GOLEM: {
+                const glow = Math.sin(elapsedTime * 5 + e.id) > 0 ? '#72efdd' : '#48bfe3';
+                ctx.fillStyle = 'rgba(15, 18, 22, 0.38)';
+                ctx.fillRect(wx - 10, wy + 4, 20, 4);
+                ctx.fillStyle = '#1b2024';
+                ctx.fillRect(wx - 11, wy - 8 + step, 5, 11);
+                ctx.fillRect(wx + 6, wy - 8 - step, 5, 11);
+                ctx.fillStyle = '#5c6770';
+                ctx.fillRect(wx - 10, wy - 7 + step, 3, 9);
+                ctx.fillRect(wx + 7, wy - 7 - step, 3, 9);
+                ctx.fillStyle = '#1b2024';
+                ctx.fillRect(wx - 7, wy - 14 + bob, 14, 16);
                 ctx.fillStyle = '#6c757d';
-                ctx.fillRect(wx - 6, wy - 11 + bob, 12, 13);
+                ctx.fillRect(wx - 6, wy - 13 + bob, 12, 14);
+                ctx.fillStyle = '#8d99ae';
+                ctx.fillRect(wx - 6, wy - 13 + bob, 8, 5);
+                ctx.fillStyle = '#2d6a4f';
+                ctx.fillRect(wx - 7, wy - 13 + bob, 5, 3);
                 ctx.fillStyle = '#52b788';
-                ctx.fillRect(wx - 7, wy - 11 + bob, 4, 5);
-                ctx.fillStyle = '#72efdd';
-                ctx.fillRect(wx - 3, wy - 9 + bob, 6, 2);
-                ctx.fillRect(wx - 3, wy - 4 + bob, 6, 4);
+                ctx.fillRect(wx - 6, wy - 14 + bob, 4, 2);
+                ctx.fillStyle = '#ffe066';
+                ctx.fillRect(wx - 4, wy - 14 + bob, 1, 1);
+                ctx.fillStyle = glow;
+                ctx.fillRect(wx - 3, wy - 10 + bob, 2, 1);
+                ctx.fillRect(wx + 1, wy - 10 + bob, 2, 1);
+                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
+                ctx.fillStyle = '#e8f9ff';
+                ctx.fillRect(wx - 1, wy - 5 + bob, 2, 2);
+                ctx.fillStyle = '#495057';
+                ctx.fillRect(wx - 5, wy + 1 + step, 4, 4);
+                ctx.fillRect(wx + 1, wy + 1 - step, 4, 4);
                 break;
+            }
 
             case RaceId.CRABZILLA: {
-                const clawBob = Math.round(Math.sin(e.bobPhase * 1.2) * 2);
-                ctx.fillStyle = 'rgba(0,0,0,0.42)';
-                ctx.fillRect(wx - 16, wy + 6, 32, 6);
-                ctx.fillStyle = '#4a0408';
-                ctx.fillRect(wx - 19, wy - 16 + clawBob, 10, 12);
-                ctx.fillRect(wx + 9, wy - 16 - clawBob, 10, 12);
-                ctx.fillStyle = '#d00000';
-                ctx.fillRect(wx - 18, wy - 15 + clawBob, 8, 10);
-                ctx.fillRect(wx + 10, wy - 15 - clawBob, 8, 10);
-                ctx.fillStyle = '#ff595e';
-                ctx.fillRect(wx - 17, wy - 14 + clawBob, 5, 4);
-                ctx.fillRect(wx + 11, wy - 14 - clawBob, 5, 4);
-                ctx.fillStyle = '#2d0608';
-                ctx.fillRect(wx - 12, wy - 12 + bob, 24, 18);
-                ctx.fillStyle = '#9b2226';
-                ctx.fillRect(wx - 11, wy - 11 + bob, 22, 16);
+                const clawSnap = Math.round(Math.sin(elapsedTime * 5 + e.id) * 1.5);
+                const pulse = Math.sin(elapsedTime * 6 + e.id) > 0;
+                const magma = pulse ? '#ffd166' : '#ff6d00';
+                ctx.fillStyle = 'rgba(18, 6, 8, 0.44)';
+                ctx.fillRect(wx - 18, wy + 7, 36, 4);
+                ctx.fillRect(wx - 14, wy + 10, 28, 2);
+                for (let li = 0; li < 3; li++) {
+                    const phase = li % 2 === 0 ? step : -step;
+                    const ly = wy + 1 + li * 2;
+                    for (const s of [-1, 1]) {
+                        const sx = wx + s * (10 + li * 2);
+                        ctx.fillStyle = '#330306';
+                        ctx.fillRect(sx - (s < 0 ? 5 : 0), ly - 1 + phase, 5, 2);
+                        ctx.fillRect(sx + s * 4 - (s < 0 ? 2 : 0), ly + 1 + phase, 3, 5);
+                        ctx.fillStyle = '#800f1b';
+                        ctx.fillRect(sx - (s < 0 ? 4 : 0), ly + phase, 4, 1);
+                        ctx.fillStyle = '#c1121f';
+                        ctx.fillRect(sx + s * 4 - (s < 0 ? 1 : 0), ly + 1 + phase, 1, 4);
+                    }
+                }
+                for (const s of [-1, 1]) {
+                    const open = s < 0 ? clawSnap : -clawSnap;
+                    const cx = wx + s * 15;
+                    const cy = wy - 10 + bob + open * 0.5;
+                    ctx.fillStyle = '#330306';
+                    ctx.fillRect(wx + s * 10 - (s < 0 ? 4 : 0), wy - 4 + bob, 5, 4);
+                    ctx.fillStyle = '#a4161a';
+                    ctx.fillRect(wx + s * 10 - (s < 0 ? 3 : 0), wy - 3 + bob, 4, 2);
+                    ctx.fillStyle = '#2b0205';
+                    ctx.fillRect(cx - (s < 0 ? 9 : -1), cy - 6, 8, 12);
+                    ctx.fillRect(cx - (s < 0 ? 11 : -2), cy - 4, 9, 8);
+                    ctx.fillStyle = '#ba181b';
+                    ctx.fillRect(cx - (s < 0 ? 8 : -2), cy - 5, 6, 10);
+                    ctx.fillStyle = '#e5383b';
+                    ctx.fillRect(cx - (s < 0 ? 9 : -2), cy - 4, 4, 4);
+                    ctx.fillStyle = '#1b0204';
+                    ctx.fillRect(cx - (s < 0 ? 6 : 0), cy - 1 + (s < 0 ? -1 : 1), 6, 2);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(cx - (s < 0 ? 5 : -1), cy - 2, 1, 1);
+                    ctx.fillRect(cx - (s < 0 ? 3 : -3), cy + 1, 1, 1);
+                    ctx.fillStyle = '#ff758f';
+                    ctx.fillRect(cx - (s < 0 ? 7 : -3), cy - 5, 2, 1);
+                }
+                ctx.fillStyle = '#240204';
+                ctx.fillRect(wx - 9, wy - 14 + bob, 18, 3);
+                ctx.fillRect(wx - 12, wy - 11 + bob, 24, 14);
+                ctx.fillRect(wx - 10, wy + 2 + bob, 20, 4);
+                ctx.fillStyle = '#780000';
+                ctx.fillRect(wx - 11, wy - 10 + bob, 22, 12);
+                ctx.fillRect(wx - 8, wy - 13 + bob, 16, 3);
+                ctx.fillStyle = '#c1121f';
+                ctx.fillRect(wx - 9, wy - 11 + bob, 18, 10);
                 ctx.fillStyle = '#e63946';
-                ctx.fillRect(wx - 9, wy - 9 + bob, 18, 11);
+                ctx.fillRect(wx - 8, wy - 11 + bob, 12, 5);
+                ctx.fillStyle = '#ff758f';
+                ctx.fillRect(wx - 6, wy - 11 + bob, 6, 2);
+                ctx.fillStyle = '#f4a261';
+                ctx.fillRect(wx - 5, wy - 15 + bob, 2, 2);
+                ctx.fillRect(wx - 1, wy - 16 + bob, 2, 3);
+                ctx.fillRect(wx + 3, wy - 15 + bob, 2, 2);
+                ctx.fillStyle = magma;
+                ctx.fillRect(wx - 7, wy - 6 + bob, 3, 1);
+                ctx.fillRect(wx - 5, wy - 5 + bob, 2, 2);
+                ctx.fillRect(wx + 3, wy - 7 + bob, 2, 2);
+                ctx.fillRect(wx + 5, wy - 6 + bob, 3, 1);
+                ctx.fillStyle = '#330306';
+                ctx.fillRect(wx - 6, wy - 4 + bob, 4, 4);
+                ctx.fillRect(wx + 2, wy - 4 + bob, 4, 4);
                 ctx.fillStyle = '#ffe066';
-                ctx.fillRect(wx - 6, wy - 6 + bob, 4, 3);
-                ctx.fillRect(wx + 2, wy - 6 + bob, 4, 3);
+                ctx.fillRect(wx - 5, wy - 3 + bob, 3, 2);
+                ctx.fillRect(wx + 2, wy - 3 + bob, 3, 2);
                 ctx.fillStyle = '#ffffff';
-                ctx.fillRect(wx - 5, wy - 5 + bob, 2, 1);
-                ctx.fillRect(wx + 3, wy - 5 + bob, 2, 1);
-                ctx.fillStyle = '#6a040f';
-                ctx.fillRect(wx - 13, wy + 2 + step, 4, 5);
-                ctx.fillRect(wx + 9, wy + 3 - step, 4, 5);
+                ctx.fillRect(wx - 4, wy - 3 + bob, 1, 1);
+                ctx.fillRect(wx + 3, wy - 3 + bob, 1, 1);
+                ctx.fillStyle = '#240204';
+                ctx.fillRect(wx - 4, wy + 1 + bob, 8, 2);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 3, wy + 1 + bob, 1, 1);
+                ctx.fillRect(wx, wy + 1 + bob, 1, 1);
+                ctx.fillRect(wx + 2, wy + 1 + bob, 1, 1);
                 break;
             }
 
@@ -3626,96 +3732,152 @@ export class Renderer {
             }
 
             case RaceId.PHOENIX: {
-                const pw = Math.round(Math.sin(elapsedTime * 12 + e.id) * 3);
-                ctx.fillStyle = 'rgba(255, 109, 0, 0.26)';
-                ctx.fillRect(wx - 12, wy - 12, 24, 18);
-                // Sel-out crimson wing silhouettes
-                ctx.fillStyle = '#4a0a0a';
-                ctx.fillRect(wx - 13, wy - 9 + pw, 9, 6);
-                ctx.fillRect(wx + 4, wy - 9 + pw, 9, 6);
+                const pw = Math.round(Math.sin(elapsedTime * 11 + e.id) * 3);
+                const flame = Math.sin(elapsedTime * 14 + e.id) > 0 ? '#fff3b0' : '#ffd166';
+                ctx.fillStyle = 'rgba(255, 118, 0, 0.22)';
+                ctx.fillRect(wx - 15, wy - 14, 30, 22);
+                for (const s of [-1, 1]) {
+                    const bx = s < 0 ? -1 : 1;
+                    ctx.fillStyle = '#4a0707';
+                    ctx.fillRect(wx + bx * 4 - (s < 0 ? 11 : 0), wy - 9 + pw, 11, 5);
+                    ctx.fillRect(wx + bx * 7 - (s < 0 ? 9 : 0), wy - 5 + pw, 9, 4);
+                    ctx.fillStyle = '#d62828';
+                    ctx.fillRect(wx + bx * 5 - (s < 0 ? 9 : 0), wy - 8 + pw, 9, 3);
+                    ctx.fillStyle = '#ff9f1c';
+                    ctx.fillRect(wx + bx * 5 - (s < 0 ? 7 : 0), wy - 8 + pw, 7, 2);
+                    ctx.fillStyle = '#fff3b0';
+                    ctx.fillRect(wx + bx * 8 - (s < 0 ? 4 : 0), wy - 7 + pw, 4, 1);
+                }
                 ctx.fillStyle = '#e63946';
-                ctx.fillRect(wx - 12, wy - 8 + pw, 8, 4);
-                ctx.fillRect(wx + 4, wy - 8 + pw, 8, 4);
-                ctx.fillStyle = '#ff9f1c';
-                ctx.fillRect(wx - 10, wy - 7 + pw, 6, 2);
-                ctx.fillRect(wx + 4, wy - 7 + pw, 6, 2);
-                // Glowing golden body & crest
-                ctx.fillStyle = '#4a0a0a';
-                ctx.fillRect(wx - 5, wy - 10 + bob, 10, 11);
+                ctx.fillRect(wx - 4, wy + 1 + bob, 2, 6);
+                ctx.fillRect(wx - 1, wy + 1 + bob, 2, 8);
+                ctx.fillRect(wx + 2, wy + 1 + bob, 2, 6);
+                ctx.fillStyle = flame;
+                ctx.fillRect(wx - 1, wy + 3 + bob, 1, 5);
+                ctx.fillStyle = '#4a0707';
+                ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
                 ctx.fillStyle = '#ff6d00';
-                ctx.fillRect(wx - 4, wy - 9 + bob, 8, 9);
+                ctx.fillRect(wx - 4, wy - 10 + bob, 8, 10);
                 ctx.fillStyle = '#ffd166';
-                ctx.fillRect(wx - 2, wy - 7 + bob, 4, 5);
-                ctx.fillRect(wx - 3, wy - 12 + bob, 6, 2);
-                // Flowing flame tail plumes
-                ctx.fillStyle = '#fff3b0';
-                ctx.fillRect(wx - 2, wy + 1 + bob, 1, 4);
-                ctx.fillRect(wx + 1, wy + 1 + bob, 1, 3);
+                ctx.fillRect(wx - 3, wy - 9 + bob, 5, 6);
+                ctx.fillRect(wx - 3, wy - 14 + bob, 2, 3);
+                ctx.fillRect(wx, wy - 15 + bob, 2, 4);
+                ctx.fillRect(wx + 2, wy - 13 + bob, 2, 2);
+                ctx.fillStyle = '#fff8dc';
+                ctx.fillRect(wx - 1, wy - 8 + bob, 2, 1);
                 break;
             }
 
             case RaceId.KRAKEN: {
-                const tent = Math.round(Math.sin(elapsedTime * 6 + e.id) * 2);
-                ctx.fillStyle = 'rgba(232, 249, 255, 0.42)';
-                ctx.fillRect(wx - 14, wy + 2, 28, 3);
-                ctx.fillStyle = '#22063d'; // deep royal purple sel-out
-                ctx.fillRect(wx - 12, wy - 2 + tent, 5, 8);
-                ctx.fillRect(wx + 7, wy - 2 - tent, 5, 8);
-                ctx.fillRect(wx - 8, wy - 13 + bob, 16, 16);
+                ctx.fillStyle = 'rgba(232, 249, 255, 0.45)';
+                ctx.fillRect(wx - 16, wy + 2, 32, 3);
+                ctx.fillRect(wx - 12, wy + 5, 24, 2);
+                for (let ti = 0; ti < 6; ti++) {
+                    const side = ti < 3 ? -1 : 1;
+                    const idx = ti % 3;
+                    const sway = Math.round(Math.sin(elapsedTime * 5.2 + e.id + ti * 1.1) * 2.5);
+                    const tx = wx + side * (5 + idx * 4);
+                    const ty = wy - 1 + idx;
+                    ctx.fillStyle = '#19032f';
+                    ctx.fillRect(tx - 1, ty, 3, 7);
+                    ctx.fillRect(tx - 1 + sway, ty + 5, 3, 4);
+                    ctx.fillStyle = '#5a189a';
+                    ctx.fillRect(tx, ty + 1, 2, 5);
+                    ctx.fillStyle = '#e0aaff';
+                    ctx.fillRect(tx, ty + 2, 1, 1);
+                    ctx.fillRect(tx + sway, ty + 6, 1, 1);
+                }
+                ctx.fillStyle = '#19032f';
+                ctx.fillRect(wx - 6, wy - 17 + bob, 12, 4);
+                ctx.fillRect(wx - 9, wy - 14 + bob, 18, 16);
                 ctx.fillStyle = '#5a189a';
-                ctx.fillRect(wx - 11, wy - 1 + tent, 3, 6);
-                ctx.fillRect(wx + 8, wy - 1 - tent, 3, 6);
-                ctx.fillRect(wx - 7, wy - 12 + bob, 14, 14);
+                ctx.fillRect(wx - 8, wy - 13 + bob, 16, 14);
+                ctx.fillRect(wx - 5, wy - 16 + bob, 10, 3);
                 ctx.fillStyle = '#7b2cbf';
-                ctx.fillRect(wx - 5, wy - 10 + bob, 9, 9);
+                ctx.fillRect(wx - 6, wy - 13 + bob, 11, 10);
                 ctx.fillStyle = '#c77dff';
-                ctx.fillRect(wx - 4, wy - 10 + bob, 4, 3);
-                ctx.fillStyle = '#ffd166'; // fierce abyssal eyes
-                ctx.fillRect(wx - 4, wy - 5 + bob, 3, 2);
-                ctx.fillRect(wx + 1, wy - 5 + bob, 3, 2);
+                ctx.fillRect(wx - 5, wy - 14 + bob, 4, 4);
+                ctx.fillStyle = '#e0aaff';
+                ctx.fillRect(wx - 4, wy - 13 + bob, 2, 2);
+                ctx.fillStyle = '#3c096c';
+                ctx.fillRect(wx - 11, wy - 10 + bob, 3, 5);
+                ctx.fillRect(wx + 8, wy - 10 + bob, 3, 5);
+                ctx.fillStyle = '#19032f';
+                ctx.fillRect(wx - 5, wy - 5 + bob, 4, 3);
+                ctx.fillRect(wx + 1, wy - 5 + bob, 4, 3);
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 4, wy - 4 + bob, 3, 2);
+                ctx.fillRect(wx + 1, wy - 4 + bob, 3, 2);
+                ctx.fillStyle = '#10002b';
+                ctx.fillRect(wx - 3, wy - 4 + bob, 1, 2);
+                ctx.fillRect(wx + 2, wy - 4 + bob, 1, 2);
                 break;
             }
 
             case RaceId.HYDRA: {
-                const sw = Math.round(Math.sin(elapsedTime * 5 + e.id) * 1.5);
-                ctx.fillStyle = '#0a2419';
-                ctx.fillRect(wx - 8, wy - 7 + bob, 16, 12);
-                ctx.fillRect(wx - 9, wy - 14 + sw, 6, 10);
-                ctx.fillRect(wx - 3, wy - 16 - sw, 6, 11);
-                ctx.fillRect(wx + 3, wy - 14 + sw, 6, 10);
-                ctx.fillStyle = '#1e593e';
-                ctx.fillRect(wx - 7, wy - 6 + bob, 14, 10);
-                ctx.fillRect(wx - 8, wy - 13 + sw, 4, 9);
-                ctx.fillRect(wx - 2, wy - 15 - sw, 4, 10);
-                ctx.fillRect(wx + 4, wy - 13 + sw, 4, 9);
+                const s1 = Math.round(Math.sin(elapsedTime * 5 + e.id) * 2);
+                const s2 = Math.round(Math.sin(elapsedTime * 5 + e.id + 2.1) * 2);
+                const s3 = Math.round(Math.sin(elapsedTime * 5 + e.id + 4.2) * 2);
+                ctx.fillStyle = 'rgba(10, 22, 16, 0.36)';
+                ctx.fillRect(wx - 11, wy + 5, 22, 3);
+                ctx.fillStyle = '#081c15';
+                ctx.fillRect(wx - 9, wy - 5 + bob, 18, 11);
+                ctx.fillRect(wx - 12, wy + 2 + bob, 6, 4);
+                ctx.fillStyle = '#1b4332';
+                ctx.fillRect(wx - 8, wy - 4 + bob, 16, 9);
                 ctx.fillStyle = '#40916c';
-                ctx.fillRect(wx - 5, wy - 5 + bob, 8, 4);
-                ctx.fillStyle = '#80ed99'; // glowing venom eyes
-                ctx.fillRect(wx - 7, wy - 12 + sw, 2, 1);
-                ctx.fillRect(wx - 1, wy - 14 - sw, 2, 1);
-                ctx.fillRect(wx + 5, wy - 12 + sw, 2, 1);
+                ctx.fillRect(wx - 6, wy - 3 + bob, 10, 4);
+                const heads = [
+                    { dx: -9, dy: -15 + s1 },
+                    { dx: -2, dy: -19 + s2 },
+                    { dx: 5,  dy: -15 + s3 },
+                ];
+                for (const h of heads) {
+                    ctx.fillStyle = '#081c15';
+                    ctx.fillRect(wx + h.dx, wy + h.dy + 4, 5, 11);
+                    ctx.fillRect(wx + h.dx - 1, wy + h.dy, 7, 6);
+                    ctx.fillStyle = '#2d6a4f';
+                    ctx.fillRect(wx + h.dx + 1, wy + h.dy + 4, 3, 10);
+                    ctx.fillRect(wx + h.dx, wy + h.dy + 1, 5, 4);
+                    ctx.fillStyle = '#52b788';
+                    ctx.fillRect(wx + h.dx, wy + h.dy + 1, 3, 2);
+                    ctx.fillStyle = '#80ed99';
+                    ctx.fillRect(wx + h.dx + 1, wy + h.dy + 2, 2, 1);
+                    ctx.fillStyle = '#f8f9fa';
+                    ctx.fillRect(wx + h.dx + 1, wy + h.dy + 5, 1, 1);
+                    ctx.fillRect(wx + h.dx + 3, wy + h.dy + 5, 1, 1);
+                }
                 break;
             }
 
             case RaceId.FROSTWYRM: {
                 const fw = Math.round(Math.sin(elapsedTime * 10 + e.id) * 3);
-                ctx.fillStyle = 'rgba(144, 224, 239, 0.28)';
-                ctx.fillRect(wx - 12, wy - 11, 24, 18);
-                ctx.fillStyle = '#083358';
-                ctx.fillRect(wx - 13, wy - 10 + fw, 10, 7);
-                ctx.fillRect(wx + 3, wy - 10 + fw, 10, 7);
+                ctx.fillStyle = 'rgba(144, 224, 239, 0.25)';
+                ctx.fillRect(wx - 15, wy - 13, 30, 20);
+                for (const s of [-1, 1]) {
+                    const bx = s < 0 ? -1 : 1;
+                    ctx.fillStyle = '#052c4d';
+                    ctx.fillRect(wx + bx * 5 - (s < 0 ? 11 : 0), wy - 10 + fw, 11, 5);
+                    ctx.fillStyle = '#0077b6';
+                    ctx.fillRect(wx + bx * 6 - (s < 0 ? 9 : 0), wy - 9 + fw, 9, 3);
+                    ctx.fillStyle = '#90e0ef';
+                    ctx.fillRect(wx + bx * 7 - (s < 0 ? 6 : 0), wy - 8 + fw, 6, 2);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(wx + bx * 11 - (s < 0 ? 2 : 0), wy - 10 + fw, 2, 1);
+                }
+                ctx.fillStyle = '#052c4d';
                 ctx.fillRect(wx - 6, wy - 12 + bob, 12, 14);
-                ctx.fillStyle = '#0077b6';
-                ctx.fillRect(wx - 12, wy - 9 + fw, 8, 5);
-                ctx.fillRect(wx + 4, wy - 9 + fw, 8, 5);
-                ctx.fillStyle = '#38a3d1';
+                ctx.fillStyle = '#0096c7';
                 ctx.fillRect(wx - 5, wy - 11 + bob, 10, 12);
+                ctx.fillStyle = '#48cae4';
+                ctx.fillRect(wx - 4, wy - 11 + bob, 6, 8);
                 ctx.fillStyle = '#caf0f8';
-                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 5);
+                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 6);
                 ctx.fillStyle = '#ffffff';
-                ctx.fillRect(wx - 4, wy - 13 + bob, 2, 2);
-                ctx.fillRect(wx + 2, wy - 13 + bob, 2, 2);
-                ctx.fillRect(wx + 1, wy - 8 + bob, 2, 1);
+                ctx.fillRect(wx - 5, wy - 15 + bob, 2, 3);
+                ctx.fillRect(wx + 3, wy - 15 + bob, 2, 3);
+                ctx.fillRect(wx - 2, wy - 10 + bob, 1, 1);
+                ctx.fillRect(wx + 1, wy - 10 + bob, 1, 1);
                 break;
             }
         }
