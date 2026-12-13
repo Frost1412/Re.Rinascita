@@ -2485,6 +2485,7 @@ export class Renderer {
                 break;
             }
             case BuildingType.BRIDGE: {
+                const ts = this.world.tileSize;
                 // Wooden plank bridge (T1-T2) evolving into arched stone bridge (T3+)
                 if (v.techLevel >= 3) {
                     ctx.fillStyle = '#495057'; ctx.fillRect(px, py + 3, ts, 10);
