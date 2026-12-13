@@ -330,7 +330,7 @@ export class Entity {
      */
     update(dt, ai) {
         if (!this.isAlive()) return;
-        if (this.onVesselId !== null) return; // physically aboard a ship until disembarking
+        if (this.onVesselId != null) return; // physically aboard a ship until disembarking
 
         const world = ai.world;
         const def = this.raceDef;

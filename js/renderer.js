@@ -2749,7 +2749,7 @@ export class Renderer {
         const blend = 1 - Math.exp(-frameDt * 12);
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
-            if (e.onVesselId !== null) continue; // Physically aboard a ship!
+            if (e.onVesselId != null) continue; // Physically aboard a ship! (handles both null & undefined safely)
             if (e.visualX === undefined) { e.visualX = e.x; e.visualY = e.y; }
             const dx = e.x - e.visualX;
             const dy = e.y - e.visualY;

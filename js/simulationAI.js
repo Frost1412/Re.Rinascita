@@ -879,7 +879,7 @@ export class AISystem {
             if (s.state === 'boarding') {
                 // Recruit eligible citizens near the dock to physically board!
                 const candidates = this.entities.filter((e) =>
-                    e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId === null && !s.passengers.includes(e.id)
+                    e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null && !s.passengers.includes(e.id)
                 );
                 for (const c of candidates) {
                     if (s.passengers.length >= s.minCrew) break;
@@ -1174,7 +1174,7 @@ export class AISystem {
             if (!target) continue;
 
             const colonists = this.entities
-                .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId === null)
+                .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
                 .slice(0, 10);
             if (colonists.length < 10) continue;
 
