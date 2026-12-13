@@ -9,25 +9,27 @@
 let nextVesselId = 1;
 
 export const VESSEL_SPECS = Object.freeze({
-    human: { label: 'Galleon', capacity: 8, speed: 2.35, cargoMult: 1.0, hull: '#8d5524', sail: '#f8f9fa', trim: '#ffd166' },
-    elf:   { label: 'Swan Skiff', capacity: 4, speed: 2.8, cargoMult: 1.0, hull: '#e9ecef', sail: '#72efdd', trim: '#52b788' },
-    dwarf: { label: 'Ironclad Barge', capacity: 6, speed: 2.0, cargoMult: 1.5, hull: '#495057', sail: '#f4a261', trim: '#ffd166' },
-    orc:   { label: 'Skull Longship', capacity: 8, speed: 2.55, cargoMult: 1.0, hull: '#3d2222', sail: '#d62828', trim: '#e9ecef' },
+    human: { label: 'Galleon', capacity: 14, speed: 2.35, cargoMult: 1.0, hull: '#8d5524', hullDark: '#522f12', sail: '#f8f9fa', trim: '#ffd166' },
+    elf:   { label: 'Swan Ship', capacity: 12, speed: 2.8, cargoMult: 1.0, hull: '#e9ecef', hullDark: '#adb5bd', sail: '#72efdd', trim: '#52b788' },
+    dwarf: { label: 'Ironclad', capacity: 14, speed: 2.0, cargoMult: 1.5, hull: '#495057', hullDark: '#2b2d42', sail: '#f4a261', trim: '#ffd166' },
+    orc:   { label: 'War Longship', capacity: 16, speed: 2.55, cargoMult: 1.0, hull: '#3d2222', hullDark: '#211010', sail: '#d62828', trim: '#e9ecef' },
 });
 
 export class Vessel {
     /**
      * @param {string} race - 'human' | 'elf' | 'dwarf' | 'orc'
-     * @param {string} kind - 'ferry' | 'fishing' | 'trader' | 'warship'
+     * @param {string} kind - 'fishing' | 'trader' | 'expedition' | 'ferry' | 'warship'
      * @param {number} villageId
      * @param {number} x
      * @param {number} y
      */
     constructor(race, kind, villageId, x, y) {
         const spec = VESSEL_SPECS[race] || VESSEL_SPECS.human;
+        const isLarge = kind === 'expedition' || kind === 'warship' || kind === 'trader';
         this.id = nextVesselId++;
         this.race = race;
         this.kind = kind;
+        this.isLarge = isLarge;
         this.villageId = villageId;
         this.x = x;
         this.y = y;
@@ -35,14 +37,27 @@ export class Vessel {
         this.ty = y;
         this.homeX = x;
         this.homeY = y;
-        this.capacity = spec.capacity;
-        this.speed = spec.speed;
+        this.capacity = isLarge ? spec.capacity : 2;
+        this.minCrew = kind === 'expedition' ? 10 : (kind === 'fishing' ? 1 : 2);
+        this.speed = isLarge ? spec.speed : spec.speed * 0.92;
         this.cargoMult = spec.cargoMult;
+        this.maxHp = isLarge ? 260 : 55;
+        this.hp = this.maxHp;
+        this.attackCooldown = 0;
         this.passengers = []; // entity IDs currently aboard
         this.cargo = { fish: 0, pearl: 0, kelp: 0, gold: 0 };
-        this.state = 'docked'; // 'docked' | 'outbound' | 'returning'
+        this.state = 'docked'; // 'docked' | 'boarding' | 'outbound' | 'returning'
         this.timer = 0;
         this.facing = 1;
+    }
+
+    readyToSail() {
+        return this.passengers.length >= this.minCrew;
+    }
+
+    takeDamage(amount) {
+        this.hp = Math.max(0, this.hp - amount);
+        return this.hp <= 0;
     }
 
     board(entityId) {

@@ -114,9 +114,9 @@ test('Pathfinding respects Deep Ocean & Lava vs fireImmune', () => {
     assert.ok(path.length > 0);
 });
 
-test('All 33 races defined & 4 civilized races have 6 unique tech tiers', () => {
+test('All 35 races defined & 4 civilized races have 6 unique tech tiers', () => {
     const ids = Object.values(RaceId);
-    assert.equal(ids.length, 33);
+    assert.equal(ids.length, 35);
     for (const id of ids) assert.ok(RACES[id], `Missing race def: ${id}`);
     for (const civ of ['human', 'elf', 'dwarf', 'orc']) {
         assert.ok(RACES[civ].innateTraits.length > 0);
@@ -321,9 +321,13 @@ test('Civil war persists across diplomacy cycles & SaveManager preserves kingdom
     assert.strictEqual(ai2.villages[0].kingdomId, ai2.villages[1].kingdomId, 'kingdomId must persist & remap across save/load');
 });
 
-test('38 Era Buildings defined with exclusive minTier/maxTier rules', () => {
+test('90 Era Buildings defined (>=15 per tier!) with exclusive minTier/maxTier rules', () => {
     const types = Object.values(BuildingType);
-    assert.strictEqual(types.length, 38, `Expected 38 building types, got ${types.length}`);
+    assert.strictEqual(types.length, 90, `Expected 90 building types, got ${types.length}`);
+    for (let tier = 1; tier <= 6; tier++) {
+        const count = types.filter((bt) => isBuildingAllowedInTier(bt, tier)).length;
+        assert.ok(count >= 15, `Tier ${tier} must have >=15 buildings, got ${count}`);
+    }
     for (const t of types) {
         assert.ok(BUILDING_DEFS[t], `Missing BUILDING_DEFS for ${t}`);
         assert.ok(BUILDING_ERA_RULES[t], `Missing BUILDING_ERA_RULES for ${t}`);
@@ -438,12 +442,19 @@ test('v10.0 sanitizeTileForBiome, race Vessel capacities & 5-tier diplomacy/bart
     w.applyToolToTile(10, 10, TileType.GRASS);
     assert.strictEqual(t.resource, null, 'Fish must be cleared when water becomes GRASS');
 
-    // Race Vessel capacities
-    const ferry = new Vessel('elf', 'ferry', 1, 5, 5);
-    assert.strictEqual(ferry.capacity, VESSEL_SPECS.elf.capacity);
-    for (let i = 1; i <= 4; i++) assert.strictEqual(ferry.board(i), true);
-    assert.strictEqual(ferry.board(5), false, 'Vessel must enforce passenger capacity');
-    assert.strictEqual(ferry.disembarkAll().length, 4);
+    // Race Vessel capacities (small fishing skiff vs large ocean galleon)
+    const ferry = new Vessel('elf', 'fishing', 1, 5, 5);
+    assert.strictEqual(ferry.capacity, 2);
+    for (let i = 1; i <= 2; i++) assert.strictEqual(ferry.board(i), true);
+    assert.strictEqual(ferry.board(3), false, 'Fishing skiff must enforce passenger capacity');
+    assert.strictEqual(ferry.disembarkAll().length, 2);
+    const galleon = new Vessel('human', 'expedition', 1, 5, 5);
+    assert.strictEqual(galleon.isLarge, true);
+    assert.strictEqual(galleon.minCrew, 10, 'Ocean galleon must require at least 10 crew before sailing');
+    for (let i = 1; i <= 9; i++) galleon.board(i);
+    assert.strictEqual(galleon.readyToSail(), false, 'Galleon with 9 crew must NOT sail yet');
+    galleon.board(10);
+    assert.strictEqual(galleon.readyToSail(), true, 'Galleon with 10 crew is ready to sail');
 
     // 5-tier diplomacy & specialty barter trade
     const ai = new AISystem(w, new AudioEngine());
@@ -681,14 +692,14 @@ test('v16.1 Overseas Colonization: village launches expedition Vessel & settles 
     const home = new Village('human', 10, 15, w);
     home.hasBoats = true;
     home.techLevel = 2;
-    home.population = 7;
+    home.population = 12;
     home.resources.food = 30;
     home.resources.wood = 25;
     home.buildings.push({ id: 501, type: 'harbor', x: 14, y: 15, constructed: true, progress: 100 });
     ai.villages.push(home);
     ai.villageMap.set(home.id, home);
-    for (let i = 0; i < 6; i++) {
-        const e = new Entity('human', 10 + (i % 3), 15, home.id);
+    for (let i = 0; i < 12; i++) {
+        const e = new Entity('human', 13, 15, home.id);
         e.age = e.maxAge * 0.3;
         e.role = i === 0 ? 'leader' : 'worker';
         ai.entities.push(e);
@@ -698,10 +709,10 @@ test('v16.1 Overseas Colonization: village launches expedition Vessel & settles 
     ai._tryOverseasColonization();
     assert.strictEqual(ai.vessels.length, 1, 'Thriving coastal village must launch an expedition Vessel');
     assert.strictEqual(ai.vessels[0].kind, 'expedition');
-    assert.ok(ai.vessels[0].passengers.length >= 2, 'Expedition ship must carry settlers');
+    assert.strictEqual(ai.vessels[0].state, 'boarding', 'Galleon must wait in boarding state for 10 crew');
 
-    // Simulate voyage & landing
-    for (let i = 0; i < 60; i++) ai._updateVessels(0.5);
+    // Step boarding + voyage + landing
+    for (let i = 0; i < 80; i++) ai._updateVessels(0.5);
     assert.strictEqual(ai.villages.length, 2, 'Expedition must found a new colony on Island B');
     const colony = ai.villages[1];
     assert.strictEqual(colony.kingdomId, home.kingdomId, 'Colony must belong to parent kingdom');

@@ -2609,6 +2609,33 @@ export class Renderer {
                 }
                 break;
             }
+            default: {
+                // Clean Renaissance-styled architectural fallback for all 52 new v17.0 functional buildings
+                const def = BUILDING_DEFS[b.type];
+                const wall = def?.primaryColor || arch.wall || '#e6ccb2';
+                const roof = def?.roofColor || arch.roof || '#9b2226';
+                ctx.fillStyle = '#1b1d24';
+                ctx.fillRect(px + 1, py + 4, 14, 11);
+                ctx.fillStyle = wall;
+                ctx.fillRect(px + 2, py + 5, 12, 9);
+                ctx.fillStyle = 'rgba(0,0,0,0.18)';
+                ctx.fillRect(px + 9, py + 5, 5, 9); // top-left sunlit right-side shade
+                // Pitched tiled roof with trim & sunlit left slope
+                ctx.fillStyle = '#1b1d24';
+                ctx.fillRect(px, py + 1, 16, 5);
+                ctx.fillRect(px + 2, py - 1, 12, 3);
+                ctx.fillStyle = roof;
+                ctx.fillRect(px + 1, py + 2, 14, 3);
+                ctx.fillRect(px + 3, py, 10, 2);
+                ctx.fillStyle = 'rgba(255,250,225,0.22)';
+                ctx.fillRect(px + 1, py + 2, 7, 1);
+                ctx.fillStyle = '#2b201b';
+                ctx.fillRect(px + 6, py + 10, 4, 4); // arched doorway
+                ctx.fillStyle = winColor;
+                ctx.fillRect(px + 3, py + 7, 2, 2);
+                ctx.fillRect(px + 11, py + 7, 2, 2);
+                break;
+            }
         }
     }
 
@@ -2622,40 +2649,90 @@ export class Renderer {
             const sy = Math.round(s.y * ts + bob);
             const f = s.facing >= 0 ? 1 : -1;
 
-            // Gentle wake ripple behind moving vessels
-            if (s.state !== 'docked') {
-                ctx.fillStyle = 'rgba(224, 247, 250, 0.45)';
-                ctx.fillRect(sx - f * 7, sy + 2, 4, 1);
-                ctx.fillRect(sx - f * 10, sy + 3, 2, 1);
-            }
-
-            // Hull shadow & body
-            ctx.fillStyle = 'rgba(0,0,0,0.28)';
-            ctx.fillRect(sx - 5, sy + 3, 10, 2);
-            ctx.fillStyle = spec.hull;
-            ctx.fillRect(sx - 5, sy, 10, 3);
-            ctx.fillRect(sx - 6, sy - 1, 12, 1);
-            ctx.fillStyle = spec.trim;
-            ctx.fillRect(sx + f * 5, sy - 2, 1, 2);
-
-            // Mast & billowing sail (bigger sail on trader/expedition vessels)
-            const sailH = (s.kind === 'trader' || s.kind === 'expedition') ? 6 : 4;
-            ctx.fillStyle = '#3b2416';
-            ctx.fillRect(sx, sy - sailH - 2, 1, sailH + 2);
-            ctx.fillStyle = s.kind === 'expedition' ? '#ffd166' : spec.sail;
-            ctx.fillRect(sx + (f > 0 ? 1 : -4), sy - sailH - 1, 3, sailH);
-            if (s.kind === 'expedition') {
-                // Crimson pioneer pennant marking an overseas colonization voyage!
-                ctx.fillStyle = '#e63946';
-                ctx.fillRect(sx - f * 3, sy - sailH - 2, 3, 2);
-            }
-            if (s.kind === 'fishing' && s.state === 'returning') {
-                // Visual fish catch gleam on deck when returning full!
-                ctx.fillStyle = '#72efdd';
-                ctx.fillRect(sx - f * 3, sy - 1, 2, 1);
-            } else if (s.kind === 'trader' && s.state === 'returning') {
-                ctx.fillStyle = '#ffd166';
-                ctx.fillRect(sx - f * 3, sy - 1, 2, 1);
+            if (s.isLarge) {
+                // LARGE sculpted Ocean Galleon / Expedition Ship (~34x26 px, multi-mast, race bow, cannons & crew!)
+                if (s.state === 'outbound' || s.state === 'returning') {
+                    ctx.fillStyle = 'rgba(224, 247, 250, 0.48)';
+                    ctx.fillRect(sx - f * 17, sy + 4, 8, 2);
+                    ctx.fillRect(sx - f * 22, sy + 6, 5, 1);
+                }
+                // Heavy hull water shadow
+                ctx.fillStyle = 'rgba(8, 24, 44, 0.42)';
+                ctx.fillRect(sx - 15, sy + 5, 30, 4);
+                // Multi-deck armored wooden/iron hull
+                ctx.fillStyle = spec.hullDark;
+                ctx.fillRect(sx - 14, sy + 1, 28, 5);
+                ctx.fillRect(sx - 16, sy - 2, 32, 4);
+                ctx.fillStyle = spec.hull;
+                ctx.fillRect(sx - 13, sy, 26, 4);
+                ctx.fillRect(sx - 15, sy - 2, 30, 2);
+                // Raised quarterdeck stern & ornate bowsprit
+                ctx.fillStyle = spec.hullDark;
+                ctx.fillRect(sx - f * 14 - (f > 0 ? 0 : 6), sy - 6, 7, 4);
+                ctx.fillStyle = spec.trim;
+                ctx.fillRect(sx - 14, sy - 2, 28, 1);
+                ctx.fillRect(sx + f * 15, sy - 4, 4 * f, 2);
+                // Cannon ports along lower deck
+                ctx.fillStyle = '#1b1d24';
+                ctx.fillRect(sx - 9, sy + 2, 2, 2);
+                ctx.fillRect(sx - 3, sy + 2, 2, 2);
+                ctx.fillRect(sx + 3, sy + 2, 2, 2);
+                ctx.fillRect(sx + 8, sy + 2, 2, 2);
+                // Two tall masts & billowing multi-tier sails!
+                const mastXs = [sx - f * 5, sx + f * 5];
+                const sailColor = s.kind === 'expedition' ? '#ffd166' : spec.sail;
+                for (let mi = 0; mi < mastXs.length; mi++) {
+                    const mx = mastXs[mi];
+                    const sh = mi === 0 ? 11 : 9;
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(mx, sy - sh - 4, 2, sh + 4);
+                    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+                    ctx.fillRect(mx + (f > 0 ? 2 : -7), sy - sh - 2, 6, sh - 1);
+                    ctx.fillStyle = sailColor;
+                    ctx.fillRect(mx + (f > 0 ? 1 : -7), sy - sh - 3, 6, sh - 1);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(mx + (f > 0 ? 2 : -5), sy - sh - 2, 2, sh - 3);
+                }
+                // Crimson pioneer pennant on expedition ships
+                if (s.kind === 'expedition') {
+                    ctx.fillStyle = '#e63946';
+                    ctx.fillRect(mastXs[0] - f * 5, sy - 16, 5, 3);
+                }
+                // Tiny visible crew head silhouettes on deck
+                const crewDots = Math.min(6, s.passengers.length);
+                for (let ci = 0; ci < crewDots; ci++) {
+                    ctx.fillStyle = ci === 0 ? '#ffd166' : '#f4e0c8';
+                    ctx.fillRect(sx - 10 + ci * 4, sy - 4, 2, 2);
+                }
+                // Boarding progress badge (e.g. 7/10) while moored awaiting full 10-crew expedition!
+                if (s.state === 'boarding') {
+                    ctx.fillStyle = 'rgba(15, 20, 28, 0.85)';
+                    ctx.fillRect(sx - 12, sy - 25, 24, 9);
+                    ctx.fillStyle = s.readyToSail() ? '#80ed99' : '#ffd166';
+                    ctx.font = 'bold 7px monospace';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(`${s.passengers.length}/${s.minCrew}`, sx, sy - 18);
+                    ctx.textAlign = 'left';
+                }
+            } else {
+                // Small agile fishing skiff (~12px, 1 small sail, oars/catch gleam)
+                if (s.state !== 'docked') {
+                    ctx.fillStyle = 'rgba(224, 247, 250, 0.45)';
+                    ctx.fillRect(sx - f * 7, sy + 2, 4, 1);
+                }
+                ctx.fillStyle = 'rgba(0,0,0,0.28)';
+                ctx.fillRect(sx - 5, sy + 3, 10, 2);
+                ctx.fillStyle = spec.hull;
+                ctx.fillRect(sx - 5, sy, 10, 3);
+                ctx.fillRect(sx - 6, sy - 1, 12, 1);
+                ctx.fillStyle = '#3b2416';
+                ctx.fillRect(sx, sy - 6, 1, 6);
+                ctx.fillStyle = spec.sail;
+                ctx.fillRect(sx + (f > 0 ? 1 : -4), sy - 5, 3, 4);
+                if (s.state === 'returning') {
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(sx - f * 3, sy - 1, 2, 1);
+                }
             }
         }
     }
@@ -2672,6 +2749,7 @@ export class Renderer {
         const blend = 1 - Math.exp(-frameDt * 12);
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
+            if (e.onVesselId !== null) continue; // Physically aboard a ship!
             if (e.visualX === undefined) { e.visualX = e.x; e.visualY = e.y; }
             const dx = e.x - e.visualX;
             const dy = e.y - e.visualY;
@@ -3816,6 +3894,52 @@ export class Renderer {
                 ctx.fillStyle = '#10002b';
                 ctx.fillRect(wx - 3, wy - 4 + bob, 1, 2);
                 ctx.fillRect(wx + 2, wy - 4 + bob, 1, 2);
+                break;
+            }
+
+            case RaceId.SEA_SERPENT: {
+                // Undulating 4-coil sea serpent with dark whirlpool warning ring!
+                const w1 = Math.round(Math.sin(elapsedTime * 6 + e.id) * 2);
+                const w2 = Math.round(Math.sin(elapsedTime * 6 + e.id + 1.6) * 2);
+                ctx.fillStyle = 'rgba(8, 32, 54, 0.42)';
+                ctx.fillRect(wx - 14, wy + 2, 28, 4);
+                ctx.fillStyle = '#023e8a';
+                ctx.fillRect(wx - 11, wy - 1 + w1, 6, 4);
+                ctx.fillRect(wx - 5, wy - 3 + w2, 6, 5);
+                ctx.fillRect(wx + 1, wy - 1 + w1, 6, 4);
+                ctx.fillStyle = '#0096c7';
+                ctx.fillRect(wx - 10, wy + w1, 4, 2);
+                ctx.fillRect(wx - 4, wy - 2 + w2, 4, 3);
+                ctx.fillRect(wx + 2, wy + w1, 4, 2);
+                // Serpent head & glowing emerald eyes
+                ctx.fillStyle = '#023e8a';
+                ctx.fillRect(wx + 5, wy - 8 + w2, 6, 8);
+                ctx.fillStyle = '#48cae4';
+                ctx.fillRect(wx + 6, wy - 7 + w2, 4, 5);
+                ctx.fillStyle = '#80ed99';
+                ctx.fillRect(wx + 7, wy - 6 + w2, 2, 1);
+                ctx.fillRect(wx + 6, wy - 9 + w2, 2, 2); // dorsal crest
+                break;
+            }
+
+            case RaceId.REEF_SHARK: {
+                const tail = Math.round(Math.sin(elapsedTime * 8 + e.id) * 1.5);
+                ctx.fillStyle = 'rgba(10, 28, 44, 0.36)';
+                ctx.fillRect(wx - 8, wy + 2, 16, 2);
+                ctx.fillStyle = '#3d4c54';
+                ctx.fillRect(wx - 7, wy - 1, 13, 4);
+                ctx.fillStyle = '#5c6b73';
+                ctx.fillRect(wx - 6, wy, 11, 2);
+                // Iconic menacing dorsal fin breaking water
+                ctx.fillStyle = '#2b363c';
+                ctx.fillRect(wx - 1, wy - 6, 3, 5);
+                ctx.fillStyle = '#8d99ae';
+                ctx.fillRect(wx, wy - 5, 1, 4);
+                // Tail sweep & eye
+                ctx.fillStyle = '#3d4c54';
+                ctx.fillRect(wx - 9, wy - 2 + tail, 3, 5);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(wx + 4, wy, 1, 1);
                 break;
             }
 

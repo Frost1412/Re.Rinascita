@@ -62,6 +62,7 @@ export class Entity {
         this.childrenCount = 0;
         this.isFavorite = false;
         this.relic = null; // { name, kind, maker, villageName, year, atkBonus, kills }
+        this.onVesselId = null; // entity ID is physically aboard a Vessel when non-null
         this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
@@ -329,6 +330,7 @@ export class Entity {
      */
     update(dt, ai) {
         if (!this.isAlive()) return;
+        if (this.onVesselId !== null) return; // physically aboard a ship until disembarking
 
         const world = ai.world;
         const def = this.raceDef;
@@ -1264,7 +1266,7 @@ export class Entity {
     }
 
     isAquatic() {
-        return this.race === RaceId.KRAKEN;
+        return this.race === RaceId.KRAKEN || this.race === RaceId.SEA_SERPENT || this.race === RaceId.REEF_SHARK;
     }
 
     canSail(ai = null) {

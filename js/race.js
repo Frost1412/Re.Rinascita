@@ -46,6 +46,8 @@ export const RaceId = Object.freeze({
     WISP: 'wisp',
     PHOENIX: 'phoenix',
     KRAKEN: 'kraken',
+    SEA_SERPENT: 'sea_serpent',
+    REEF_SHARK: 'reef_shark',
     HYDRA: 'hydra',
     FROSTWYRM: 'frostwyrm',
 });
@@ -495,6 +497,20 @@ export const RACES = Object.freeze({
         fireImmune: true, innateTraits: ['giant'],
         favoredBiomes: [TileType.DEEP_WATER],
         bodyColor: '#5a189a', accentColor: '#ffd166',
+    },
+    [RaceId.SEA_SERPENT]: {
+        id: RaceId.SEA_SERPENT, label: 'Sea Serpent', isCivilized: false, isHostile: true,
+        prey: null, maxHp: 280, damage: 22, speed: 2.35, maxAge: 260, gatherSpeed: 0, aggression: 0.9,
+        fireImmune: false, innateTraits: ['fast'],
+        favoredBiomes: [TileType.DEEP_WATER, TileType.SHALLOW_WATER],
+        bodyColor: '#0077b6', accentColor: '#80ed99',
+    },
+    [RaceId.REEF_SHARK]: {
+        id: RaceId.REEF_SHARK, label: 'Reef Shark', isCivilized: false, isHostile: true,
+        prey: null, maxHp: 110, damage: 14, speed: 2.65, maxAge: 180, gatherSpeed: 0, aggression: 0.82,
+        fireImmune: false, innateTraits: ['fast'],
+        favoredBiomes: [TileType.SHALLOW_WATER, TileType.DEEP_WATER],
+        bodyColor: '#5c6b73', accentColor: '#e0fbfc',
     },
     [RaceId.HYDRA]: {
         id: RaceId.HYDRA, label: 'Hydra', isCivilized: false, isHostile: true,

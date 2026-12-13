@@ -876,7 +876,30 @@ export class AISystem {
                 s.homeY = rescue.y;
             }
 
-            if (s.state === 'docked') {
+            if (s.state === 'boarding') {
+                // Recruit eligible citizens near the dock to physically board!
+                const candidates = this.entities.filter((e) =>
+                    e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId === null && !s.passengers.includes(e.id)
+                );
+                for (const c of candidates) {
+                    if (s.passengers.length >= s.minCrew) break;
+                    const d = dist(c.x, c.y, s.homeX, s.homeY);
+                    if (d <= 4.5) {
+                        if (s.board(c.id)) {
+                            c.onVesselId = s.id;
+                            c.x = s.x;
+                            c.y = s.y;
+                            c.path = [];
+                        }
+                    } else {
+                        c.path = [{ x: s.homeX, y: s.homeY }];
+                    }
+                }
+                if (s.readyToSail()) {
+                    s.state = 'outbound';
+                    s.timer = 0;
+                }
+            } else if (s.state === 'docked') {
                 s.timer += dt;
                 if (s.timer >= 2.2) {
                     s.timer = 0;
@@ -889,6 +912,31 @@ export class AISystem {
                     }
                 }
             } else if (s.state === 'outbound') {
+                // Sea monster ambush & large Galleon defensive cannon/arrow volley!
+                s.attackCooldown = Math.max(0, (s.attackCooldown || 0) - dt);
+                const monster = this.entities.find((e) =>
+                    e.isAlive() && e.isAquatic?.() && dist(e.x, e.y, s.x, s.y) < 3.6
+                );
+                if (monster) {
+                    if (s.isLarge && s.attackCooldown <= 0) {
+                        s.attackCooldown = 1.1;
+                        monster.takeDamage(28);
+                        this.vfx?.spawnProjectile?.(s.x * this.world.tileSize, s.y * this.world.tileSize - 6, monster.x * this.world.tileSize, monster.y * this.world.tileSize, 'cannon');
+                    }
+                    if (Math.random() < dt * 0.85) {
+                        const sunk = s.takeDamage(monster.getDamage?.(this) || 16);
+                        if (sunk) {
+                            for (const pid of s.disembarkAll()) {
+                                const pe = this.entityMap.get(pid) || this.entities.find((x) => x.id === pid);
+                                if (pe) { pe.onVesselId = null; pe.x = s.x; pe.y = s.y; }
+                            }
+                            this.vfx?.spawnExplosion?.(s.x * this.world.tileSize, s.y * this.world.tileSize, 0.7);
+                            this.world.logEvent('☠', 'event.shipwreck', `${v.name}`, s.x, s.y);
+                            this.vessels.splice(i, 1);
+                            continue;
+                        }
+                    }
+                }
                 const arrived = s.stepToward(dt, this.world, s.tx, s.ty);
                 s.timer += dt;
                 if (arrived || s.timer >= 20) {
@@ -1118,35 +1166,37 @@ export class AISystem {
             const sameKingdomCount = this.villages.filter((o) => o.kingdomId === v.kingdomId).length;
             if (sameKingdomCount >= 5) continue;
             if (this.vessels.some((s) => s.villageId === v.id && s.kind === 'expedition')) continue;
-            if (v.population < 6 || v.resources.food < 16 || v.resources.wood < 12) continue;
-            const canLaunch = v.hasBoats || v.techLevel >= 2 || v.countBuildings(BuildingType.HARBOR) > 0 || v.countBuildings(BuildingType.FISHING_HUT) > 0;
+            if (v.population < 12 || v.resources.food < 16 || v.resources.wood < 12) continue;
+            const canLaunch = v.hasBoats || v.techLevel >= 2 || v.countBuildings(BuildingType.HARBOR) > 0 || v.countBuildings(BuildingType.SHIPYARD) > 0 || v.countBuildings(BuildingType.FISHING_HUT) > 0;
             if (!canLaunch) continue;
 
             const target = this._findColonizationTarget(v);
             if (!target) continue;
 
             const colonists = this.entities
-                .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.())
-                .slice(0, 3);
-            if (colonists.length < 2) continue;
+                .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId === null)
+                .slice(0, 10);
+            if (colonists.length < 10) continue;
 
             v.resources.wood = Math.max(0, v.resources.wood - 10);
             v.resources.food = Math.max(0, v.resources.food - 12);
 
-            const dock = v.buildings.find((b) => b.constructed && (b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)) || v.buildings[0];
+            const dock = v.buildings.find((b) => b.constructed && (b.type === BuildingType.SHIPYARD || b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)) || v.buildings[0];
             const startWater = dock ? this._findWaterTileNear(dock.x, dock.y) : null;
             if (startWater) {
                 const ship = new Vessel(v.race, 'expedition', v.id, startWater.x, startWater.y);
                 ship.tx = target.x + 0.5;
                 ship.ty = target.y + 0.5;
                 ship.targetLand = target;
-                ship.state = 'outbound';
-                for (const c of colonists) ship.board(c.id);
+                ship.state = 'boarding';
+                // Walk crew to dock to physically board (minCrew: 10 required before setting sail!)
+                for (const c of colonists) {
+                    c.path = [{ x: startWater.x, y: startWater.y }];
+                }
                 this.vessels.push(ship);
                 this.world.logEvent('⛵', 'event.expedition', `${v.name}`, target.x, target.y);
                 return;
             } else {
-                // Land frontier colony (no water between home & target)
                 const fakeShip = { passengers: colonists.map((c) => c.id), targetLand: target };
                 this._settleExpedition(fakeShip, v);
                 return;
@@ -1179,6 +1229,7 @@ export class AISystem {
         for (const pid of (ship.passengers || [])) {
             const e = this.entityMap.get(pid) || this.entities.find((x) => x.id === pid);
             if (!e || !e.isAlive()) continue;
+            e.onVesselId = null;
             e.villageId = colony.id;
             e.x = tgt.x + 0.5 + (Math.random() - 0.5) * 1.2;
             e.y = tgt.y + 0.5 + (Math.random() - 0.5) * 1.2;
