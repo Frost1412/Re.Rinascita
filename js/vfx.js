@@ -121,38 +121,77 @@ export class ParticleSystem {
         }
     }
 
-    /** Dramatic radial explosion burst with fire sparks and rising smoke. */
+    /** Dramatic multi-stage layered pixel explosion (cream core -> gold/amber -> crimson embers -> billowing charcoal smoke + radial shockwave spray). */
     spawnExplosion(wx, wy, scale = 1.0) {
+        // 1. Bright core flash pixels (cream-white -> golden-yellow)
+        const coreCount = Math.floor(12 * scale);
+        for (let i = 0; i < coreCount; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = (10 + Math.random() * 38) * scale;
+            this.emit(
+                wx,
+                wy,
+                Math.cos(angle) * speed,
+                Math.sin(angle) * speed - 8,
+                3 + Math.random() * 3,
+                i % 2 === 0 ? '#fff8dc' : '#ffe066',
+                0.22 + Math.random() * 0.16,
+                20,
+                true
+            );
+        }
+
+        // 2. Fiery amber & crimson sparks arcing outward
         const sparkCount = Math.floor(24 * scale);
-        const colors = ['#fff3b0', '#ffd166', '#ff7b00', '#e63946'];
+        const colors = ['#ffd166', '#ff9f1c', '#ff6b00', '#e63946'];
         for (let i = 0; i < sparkCount; i++) {
             const angle = Math.random() * Math.PI * 2;
-            const speed = (28 + Math.random() * 95) * scale;
+            const speed = (34 + Math.random() * 105) * scale;
             const color = colors[Math.floor(Math.random() * colors.length)];
             this.emit(
                 wx,
                 wy,
                 Math.cos(angle) * speed,
-                Math.sin(angle) * speed - 18,
-                2 + Math.random() * 3.5,
+                Math.sin(angle) * speed - 22,
+                2 + Math.random() * 2.5,
                 color,
-                0.35 + Math.random() * 0.4,
-                140,
+                0.32 + Math.random() * 0.42,
+                155,
                 true
             );
         }
 
-        const smokeCount = Math.floor(10 * scale);
+        // 3. Crisp radial pixel dust/foam shockwave ring (1.5-2px specks)
+        const sprayCount = Math.floor(20 * scale);
+        for (let i = 0; i < sprayCount; i++) {
+            const angle = (i / Math.max(1, sprayCount)) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+            const speed = (68 + Math.random() * 44) * scale;
+            this.emit(
+                wx,
+                wy,
+                Math.cos(angle) * speed,
+                Math.sin(angle) * speed,
+                2,
+                i % 3 === 0 ? '#f8f9fa' : '#d6ccc2',
+                0.36 + Math.random() * 0.2,
+                35,
+                true
+            );
+        }
+
+        // 4. Billowing multi-tone charcoal smoke plumes rising skyward
+        const smokeCount = Math.floor(14 * scale);
+        const smokeColors = ['rgba(43, 45, 66, 0.80)', 'rgba(66, 60, 68, 0.72)', 'rgba(90, 82, 86, 0.62)'];
         for (let i = 0; i < smokeCount; i++) {
             this.emit(
-                wx + (Math.random() - 0.5) * 14 * scale,
+                wx + (Math.random() - 0.5) * 16 * scale,
                 wy + (Math.random() - 0.5) * 10 * scale,
-                (Math.random() - 0.5) * 20,
-                -22 - Math.random() * 28,
-                5 + Math.random() * 5,
-                'rgba(55, 50, 52, 0.72)',
-                0.65 + Math.random() * 0.55,
-                -8,
+                (Math.random() - 0.5) * 22,
+                -26 - Math.random() * 34,
+                5 + Math.random() * 5.5,
+                smokeColors[i % smokeColors.length],
+                0.72 + Math.random() * 0.62,
+                -10,
                 false
             );
         }
@@ -161,10 +200,19 @@ export class ParticleSystem {
             x: wx,
             y: wy,
             radius: 4,
-            maxRadius: 48 * scale,
-            color: 'rgba(255, 224, 130, 0.85)',
-            life: 0.35,
-            maxLife: 0.35,
+            maxRadius: 52 * scale,
+            color: 'rgba(255, 228, 140, 0.90)',
+            life: 0.38,
+            maxLife: 0.38,
+        });
+        this.shockwaves.push({
+            x: wx,
+            y: wy,
+            radius: 2,
+            maxRadius: 34 * scale,
+            color: 'rgba(240, 240, 245, 0.55)',
+            life: 0.48,
+            maxLife: 0.48,
         });
     }
 

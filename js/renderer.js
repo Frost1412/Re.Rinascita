@@ -136,37 +136,37 @@ export class Renderer {
 
         switch (tile.type) {
             case TileType.DEEP_WATER: {
-                // Rich indigo-teal abyssal bathymetry
-                ctx.fillStyle = tile.elevation < 0.15 ? '#0f2838' : tile.elevation < 0.22 ? '#143347' : '#1a4259';
+                // Crisp stepped Renaissance lapis-blue ocean bathymetry (WorldBox-inspired clarity)
+                ctx.fillStyle = tile.elevation < 0.15 ? '#0f3057' : tile.elevation < 0.22 ? '#164478' : '#1f5a99';
                 ctx.fillRect(px, py, ts, ts);
                 // Subtle sunlit underwater caustics near shallow drop-off
-                if (tile.elevation > 0.23 && h1 > 0.6) {
-                    ctx.fillStyle = 'rgba(72, 165, 205, 0.22)';
+                if (tile.elevation > 0.23 && h1 > 0.58) {
+                    ctx.fillStyle = 'rgba(92, 188, 232, 0.26)';
                     ctx.fillRect(px + 2, py + Math.floor(h2 * 10), 8, 2);
-                } else if (h1 > 0.88) {
-                    ctx.fillStyle = 'rgba(130, 205, 235, 0.16)';
+                } else if (h1 > 0.87) {
+                    ctx.fillStyle = 'rgba(165, 224, 250, 0.20)';
                     ctx.fillRect(px + 2, py + 7, 7, 2);
                 }
                 break;
             }
 
             case TileType.SHALLOW_WATER: {
-                // Vibrant turquoise reef water
-                ctx.fillStyle = tile.elevation < 0.295 ? '#206c94' : '#2a8ab5';
+                // Vivid sunlit turquoise coastal shelf
+                ctx.fillStyle = tile.elevation < 0.295 ? '#2694c9' : '#3cb9ec';
                 ctx.fillRect(px, py, ts, ts);
                 // Subtle underwater kelp / coral shadow blotches
                 if (h2 > 0.82 && tile.elevation < 0.31) {
-                    ctx.fillStyle = 'rgba(20, 88, 102, 0.35)';
+                    ctx.fillStyle = 'rgba(16, 102, 128, 0.32)';
                     ctx.fillRect(px + 3, py + 5, 5, 5);
                     ctx.fillRect(px + 6, py + 3, 4, 4);
-                } else if (h3 > 0.88) {
+                } else if (h3 > 0.86) {
                     // Sparkling sunlit shallow glint
-                    ctx.fillStyle = 'rgba(165, 235, 255, 0.25)';
+                    ctx.fillStyle = 'rgba(210, 246, 255, 0.32)';
                     ctx.fillRect(px + 4, py + 6, 5, 2);
                 }
                 // Crisp dual-layer coastal surf foam
-                const foamOuter = '#94dcf5';
-                const foamInner = '#e8f9ff';
+                const foamOuter = '#b8ecff';
+                const foamInner = '#f4fcff';
                 if (up && up.isLand()) {
                     ctx.fillStyle = foamOuter;
                     ctx.fillRect(px, py, ts, 3);
@@ -479,6 +479,35 @@ export class Renderer {
                 ctx.fillStyle = '#72efdd';
                 ctx.fillRect(px + 7, py, 2, ts);
                 ctx.fillRect(px, py + 7, ts, 2);
+            }
+        }
+
+        // Universal 2.5D Diorama Bevels (WorldBox-inspired south-face overhangs + top-left sunlit rim)
+        if (tile.isLand()) {
+            // Subtle sunlit highlight along top/left edges facing lower terrain or water
+            if ((up && up.isWater()) || (up && up.elevation + 0.08 < tile.elevation)) {
+                ctx.fillStyle = 'rgba(255, 248, 220, 0.22)';
+                ctx.fillRect(px, py, ts, 1);
+            }
+            if ((left && left.isWater()) || (left && left.elevation + 0.08 < tile.elevation)) {
+                ctx.fillStyle = 'rgba(255, 248, 220, 0.14)';
+                ctx.fillRect(px, py, 1, ts);
+            }
+            // Crisp 2-3px south-face drop-edge overhang
+            if (down && down.isWater()) {
+                ctx.fillStyle = tile.type === TileType.SAND ? '#9e7430' : tile.type === TileType.SNOW ? '#7c96ad' : '#3a4a2c';
+                ctx.fillRect(px, py + ts - 3, ts, 3);
+                ctx.fillStyle = 'rgba(15, 18, 24, 0.26)';
+                ctx.fillRect(px, py + ts - 1, ts, 1);
+            } else if (down && tile.type !== TileType.SAND && down.type === TileType.SAND) {
+                ctx.fillStyle = 'rgba(32, 48, 22, 0.42)';
+                ctx.fillRect(px, py + ts - 2, ts, 2);
+            } else if (down && tile.type === TileType.SNOW && down.type !== TileType.SNOW) {
+                ctx.fillStyle = 'rgba(102, 128, 152, 0.62)';
+                ctx.fillRect(px, py + ts - 2, ts, 2);
+            } else if (right && right.isWater()) {
+                ctx.fillStyle = 'rgba(20, 24, 30, 0.24)';
+                ctx.fillRect(px + ts - 2, py, 2, ts);
             }
         }
 
@@ -1254,9 +1283,13 @@ export class Renderer {
                 ctx.save();
                 if (!b.constructed) ctx.globalAlpha = 0.58;
 
-                // Subtle SE hue-shifted contact shadow (never flat pure black)
-                ctx.fillStyle = 'rgba(20, 28, 38, 0.36)';
-                ctx.fillRect(px + 1, py + 13, 15, 3);
+                // Subtle SE hue-shifted contact shadow (skip under bridges sitting on water!)
+                if (b.type !== BuildingType.BRIDGE) {
+                    ctx.fillStyle = 'rgba(15, 12, 10, 0.30)';
+                    ctx.fillRect(px + 2, py + 13, 14, 3);
+                    ctx.fillStyle = 'rgba(15, 12, 10, 0.14)';
+                    ctx.fillRect(px + 1, py + 12, 15, 2);
+                }
                 // Crisp outer warm/cool night halo for fire, knowledge & arcane buildings
                 if (b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.PORTAL || b.type === BuildingType.WONDER || (nightFactor > 0.2 && (b.type === BuildingType.TOWN_HALL || b.type === BuildingType.TEMPLE || b.type === BuildingType.ACADEMY)))) {
                     ctx.fillStyle = b.type === BuildingType.PORTAL || b.type === BuildingType.WONDER ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.18)';
