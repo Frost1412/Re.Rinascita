@@ -194,8 +194,10 @@ export class Village {
         this.techPoints += amount * this.getRulerModifiers().techMult;
         const fast = Boolean(world?.laws?.fastEvolution);
         const eraCosts = [0, 45, 110, 210, 360, 580];
-        const needed = fast ? Math.max(12, Math.round((this.nextTechCost || 25) * 0.5)) : (eraCosts[this.techLevel] ?? this.nextTechCost);
+        const needed = fast ? Math.max(20, Math.round((eraCosts[this.techLevel] ?? 45) * 0.45)) : (eraCosts[this.techLevel] ?? this.nextTechCost);
         if (needed <= 0 || this.techPoints < needed) return false;
+        // Even in Fast Evolution, prevent tiny 1-person hamlets from jumping T1 -> T6 instantly!
+        if (fast && this.population < Math.min(8, this.techLevel * 2)) return false;
 
         // Hard Era Gates: real population, resources & iconic era buildings (bypassed only by Fast Evolution law)
         const r = this.resources;
@@ -480,29 +482,28 @@ export class Village {
         const def = BUILDING_DEFS[desired];
         if (!def || this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
 
-        // Concentric 5-Ring City Zoning: pick the best tile matching this building's real urban role!
+        // v19.0 Structured District & Street-Row Urban Planner
+        const district = this._getBuildingDistrict(desired);
         const candidates = Array.from(this.tiles);
         let bestTile = null;
         let bestScore = -Infinity;
-        const maxTry = Math.min(candidates.length, 40);
+        const maxTry = Math.min(candidates.length, 64);
         for (let attempt = 0; attempt < maxTry; attempt++) {
             const [tx, ty] = candidates[Math.floor(Math.random() * candidates.length)].split(',').map(Number);
             const tile = world.getTile(tx, ty);
             if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.isBurning) continue;
             if (this.getBuildingAt(tx, ty)) continue;
-            if ((desired === BuildingType.FARM || desired === BuildingType.CORRAL) && (tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW)) continue;
+            if (district === 'farm' && (tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW)) continue;
             if (desired === BuildingType.MINE && tile.type === TileType.SAND) continue;
-            if ((desired === BuildingType.HARBOR || desired === BuildingType.FISHING_HUT) && !this._isAdjacentToWater(world, tx, ty)) continue;
+            if (district === 'waterfront' && !this._isAdjacentToWater(world, tx, ty)) continue;
 
-            const r = Math.hypot(tx - this.centerX, ty - this.centerY);
-            let targetR = 4.0;
-            if (desired === BuildingType.WONDER || desired === BuildingType.MONUMENT) targetR = 2.0;
-            else if (desired === BuildingType.CAMPFIRE || desired === BuildingType.MARKET || desired === BuildingType.LIBRARY || desired === BuildingType.ACADEMY || desired === BuildingType.TEMPLE || desired === BuildingType.PORTAL) targetR = 3.0;
-            else if (desired === BuildingType.HOUSE || desired === BuildingType.BARRACKS) targetR = 4.2;
-            else if (desired === BuildingType.FARM || desired === BuildingType.CORRAL || desired === BuildingType.WINDMILL || desired === BuildingType.NURSERY || desired === BuildingType.WORKSHOP) targetR = 5.4;
-            else if (desired === BuildingType.WALL || desired === BuildingType.WATCHTOWER || desired === BuildingType.TURRET) targetR = 7.2;
+            // Reserve the central cross-boulevards (x === centerX or y === centerY within 7 tiles) so streets stay unobstructed!
+            const onMainBoulevard =
+                (tx === this.centerX && Math.abs(ty - this.centerY) <= 7) ||
+                (ty === this.centerY && Math.abs(tx - this.centerX) <= 7);
+            if (onMainBoulevard && district !== 'defense' && district !== 'waterfront') continue;
 
-            const score = 10 - Math.abs(r - targetR) * 1.6 + Math.random() * 0.8;
+            const score = this._scoreUrbanTile(world, tx, ty, desired, district);
             if (score > bestScore) {
                 bestScore = score;
                 bestTile = { x: tx, y: ty };
@@ -536,6 +537,102 @@ export class Village {
                 this.hasBoats = true;
             }
         }
+    }
+
+    _getBuildingDistrict(type) {
+        if (
+            type === BuildingType.FISHING_HUT || type === BuildingType.HARBOR ||
+            type === BuildingType.DOCKYARD || type === BuildingType.SHIPYARD ||
+            type === BuildingType.GRAND_PIER || type === BuildingType.LIGHTHOUSE ||
+            type === BuildingType.SEA_FORTRESS || type === BuildingType.MYTHIC_SHIPYARD ||
+            type === BuildingType.LEVIATHAN_GATE
+        ) return 'waterfront';
+        if (
+            type === BuildingType.WALL || type === BuildingType.WATCHTOWER ||
+            type === BuildingType.TURRET || type === BuildingType.BARRACKS ||
+            type === BuildingType.KEEP || type === BuildingType.ARCHERY_RANGE ||
+            type === BuildingType.PRISM_WALL || type === BuildingType.SHIELD_DOME ||
+            type === BuildingType.SKY_CITADEL
+        ) return 'defense';
+        if (
+            type === BuildingType.FARM || type === BuildingType.WINDMILL ||
+            type === BuildingType.GRANARY || type === BuildingType.CORRAL ||
+            type === BuildingType.BOTANICAL_GARDEN || type === BuildingType.GREENHOUSE ||
+            type === BuildingType.NURSERY || type === BuildingType.HUNTER_POST ||
+            type === BuildingType.HERB_GARDEN
+        ) return 'farm';
+        if (
+            type === BuildingType.MINE || type === BuildingType.QUARRY ||
+            type === BuildingType.SMITHY || type === BuildingType.KILN ||
+            type === BuildingType.WORKSHOP || type === BuildingType.FOUNDRY ||
+            type === BuildingType.IRONWORKS || type === BuildingType.CANNON_FOUNDRY ||
+            type === BuildingType.POWER_PLANT || type === BuildingType.AETHER_FORGE ||
+            type === BuildingType.STEAM_MILL || type === BuildingType.WOOD_HUT ||
+            type === BuildingType.STORAGE_PIT || type === BuildingType.TANNERY
+        ) return 'industrial';
+        if (
+            type === BuildingType.HOUSE || type === BuildingType.TAVERN ||
+            type === BuildingType.BAKERY || type === BuildingType.WELL ||
+            type === BuildingType.APOTHECARY || type === BuildingType.HOSPITAL ||
+            type === BuildingType.STABLES || type === BuildingType.HEALING_SANCTUARY
+        ) return 'residential';
+        return 'civic';
+    }
+
+    /** Scores candidate tile using 6-district zoning, street-row alignment & race urban geometry. */
+    _scoreUrbanTile(world, tx, ty, desired, district) {
+        const dx = tx - this.centerX;
+        const dy = ty - this.centerY;
+        const r = Math.hypot(dx, dy);
+        let score = 10 + Math.random() * 0.35;
+
+        const adj4 = [
+            this.getBuildingAt(tx + 1, ty),
+            this.getBuildingAt(tx - 1, ty),
+            this.getBuildingAt(tx, ty + 1),
+            this.getBuildingAt(tx, ty - 1),
+        ];
+        const sameDistrictAdj = adj4.filter((b) => b && this._getBuildingDistrict(b.type) === district).length;
+        const horizSameAdj = [this.getBuildingAt(tx + 1, ty), this.getBuildingAt(tx - 1, ty)]
+            .filter((b) => b && this._getBuildingDistrict(b.type) === district).length;
+
+        if (district === 'civic') {
+            score -= Math.abs(r - 2.4) * 1.8;
+            if (Math.abs(dx) <= 2 || Math.abs(dy) <= 2) score += 3.5; // Fronting main avenue!
+        } else if (district === 'residential') {
+            score -= Math.abs(r - 4.0) * 1.4;
+            // Neat parallel housing rows on even Y rows, leaving 1-tile paved lanes on odd Y rows!
+            if (Math.abs(dy) % 2 === 0) score += 5.0;
+            else score -= 5.5;
+            if (horizSameAdj > 0) score += 4.5; // Snap neatly into terraced row!
+            if (adj4.some((b) => b && this._getBuildingDistrict(b.type) === 'industrial')) score -= 3.5;
+        } else if (district === 'farm') {
+            score -= Math.abs(r - 5.8) * 1.3;
+            score += sameDistrictAdj * 4.5; // Contiguous agricultural fields!
+            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 3.0;
+        } else if (district === 'industrial') {
+            score -= Math.abs(r - 5.0) * 1.2;
+            score += sameDistrictAdj * 3.5;
+            const nearRock = [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty), world.getTile(tx, ty + 1), world.getTile(tx, ty - 1)]
+                .some((t) => t && (t.type === TileType.MOUNTAIN || t.resource === 'iron' || t.resource === 'gold'));
+            if (nearRock) score += 4.0;
+            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 3.0;
+        } else if (district === 'waterfront') {
+            score += sameDistrictAdj * 3.5 - r * 0.4;
+        } else if (district === 'defense') {
+            score -= Math.abs(r - 7.0) * 1.2;
+            const isBorder = [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty), world.getTile(tx, ty + 1), world.getTile(tx, ty - 1)]
+                .some((t) => t && t.isLand() && t.zoneOwner !== this.id);
+            if (isBorder) score += 6.0;
+        }
+
+        // Race-specific architectural layout flavor
+        if (this.race === 'human' && (Math.abs(dx) % 2 === 0 || Math.abs(dy) % 2 === 0)) score += 1.6;
+        else if (this.race === 'elf' && [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty)].some((t) => t?.type === TileType.FOREST)) score += 2.0;
+        else if (this.race === 'dwarf' && world.getTile(tx, ty)?.type === TileType.MOUNTAIN) score += 2.4;
+        else if (this.race === 'orc' && Math.abs(r - 4.5) < 1.5) score += 1.5;
+
+        return score;
     }
 
     /** 5-Tier diplomacy helpers keyed by other kingdomId. */

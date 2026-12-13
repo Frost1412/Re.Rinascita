@@ -281,6 +281,16 @@ export class Input {
 
         const key = e.key.toLowerCase();
 
+        // Keyboard Zoom (+/-) centered on viewport for effortless city inspection
+        if (key === '+' || key === '=' || key === '-' || key === '_') {
+            const rect = this.canvas.getBoundingClientRect();
+            const cx = rect.width * 0.5;
+            const cy = rect.height * 0.5;
+            const factor = (key === '+' || key === '=') ? CONFIG.CAMERA.ZOOM_STEP : 1 / CONFIG.CAMERA.ZOOM_STEP;
+            this.camera.zoomAt(factor, cx, cy);
+            return;
+        }
+
         if (e.code === 'Space') {
             e.preventDefault();
             this.spaceHeld = true;

@@ -5,10 +5,10 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=18.0';
-import { Engine } from './engine.js?v=18.0';
-import { SaveManager } from './saveManager.js?v=18.0';
-import { I18n } from './i18n.js?v=18.0';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=19.1';
+import { Engine } from './engine.js?v=19.1';
+import { SaveManager } from './saveManager.js?v=19.1';
+import { I18n } from './i18n.js?v=19.1';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
@@ -369,7 +369,7 @@ function init() {
         rankingList.innerHTML = list
             .map((v, i) => {
                 const status = v.isAtWar() ? t('status.war') : t('status.peace');
-                return `<div class="history-item" style="gap:6px;align-items:center">
+                return `<div class="history-item" data-rank-x="${v.centerX}" data-rank-y="${v.centerY}" style="gap:6px;align-items:center;cursor:pointer" title="${t('history.jumpHint')}">
                     <span class="history-year">#${i + 1}</span>
                     <span>${getIcon(`spawn:${v.race}`)}</span>
                     <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
@@ -380,6 +380,17 @@ function init() {
                 </div>`;
             })
             .join('');
+        rankingList.querySelectorAll('[data-rank-x]').forEach((row) => {
+            row.addEventListener('click', () => {
+                const rx = Number(row.dataset.rankX);
+                const ry = Number(row.dataset.rankY);
+                if (!Number.isNaN(rx) && !Number.isNaN(ry)) {
+                    engine.camera.x = (rx + 0.5) * engine.world.tileSize;
+                    engine.camera.y = (ry + 0.5) * engine.world.tileSize;
+                    engine.camera.clamp();
+                }
+            });
+        });
     };
 
     const HISTORY_ICON_MAP = {
@@ -391,8 +402,12 @@ function init() {
         tech: '📜',
         disaster: '☄',
         peace: '☮',
+        scout: '🧭',
+        festival: '🎉',
+        trade: '⚖',
     };
 
+    const SEASON_IDS = ['spring', 'summer', 'autumn', 'winter'];
     const renderHistory = (events = engine.world.events) => {
         if (!events || events.length === 0) {
             historyList.innerHTML = `<div class="history-empty">${t('history.empty')}</div>`;
@@ -400,7 +415,12 @@ function init() {
         }
         historyList.innerHTML = events
             .map((ev) => {
-                const detail = ev.textKey === 'event.age' ? t(`age.${ev.payload}`) : ev.payload;
+                let detail = ev.payload;
+                if (ev.textKey === 'event.age') detail = t(`age.${ev.payload}`);
+                else if (ev.textKey === 'event.seasonCycle' && typeof ev.payload === 'string' && ev.payload.startsWith('#')) {
+                    const idx = (parseInt(ev.payload.slice(1), 10) - 1) & 3;
+                    detail = t(`season.${SEASON_IDS[idx] || 'spring'}`);
+                }
                 const icon = HISTORY_ICON_MAP[ev.icon] || ev.icon || '📜';
                 const hasPos = typeof ev.x === 'number' && typeof ev.y === 'number';
                 const attrs = hasPos ? ` data-ev-x="${ev.x}" data-ev-y="${ev.y}" style="cursor:pointer;gap:6px;display:flex;align-items:center"` : ` style="gap:6px;display:flex;align-items:center"`;
@@ -898,7 +918,9 @@ function init() {
         btnLaws.classList.toggle('is-active', !open);
         if (!open) {
             historyModal.classList.add('is-hidden');
+            rankingModal.classList.add('is-hidden');
             btnHistory.classList.remove('is-active');
+            btnRanking.classList.remove('is-active');
             renderLaws();
         }
     });

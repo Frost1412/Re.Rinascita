@@ -578,6 +578,37 @@ export class AISystem {
                 soldiers[0].isBannerBearer = true;
             }
 
+            // v19.0 Assign Fixed Homes (spouses & children share the same House!) & Fixed Workplaces
+            const houses = v.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.HOUSE || b.type === BuildingType.TOWN_HALL));
+            if (houses.length > 0) {
+                for (let mi = 0; mi < members.length; mi++) {
+                    const m = members[mi];
+                    if (m.homeBuildingId === null || !houses.some((h) => h.id === m.homeBuildingId)) {
+                        // Share spouse's home if married, or parent's home if child!
+                        const spouse = m.spouseId !== null ? this.entityMap.get(m.spouseId) : null;
+                        const parent = (m.parentIds?.length > 0) ? this.entityMap.get(m.parentIds[0]) : null;
+                        if (spouse && spouse.villageId === v.id && spouse.homeBuildingId !== null) {
+                            m.homeBuildingId = spouse.homeBuildingId;
+                        } else if (parent && parent.villageId === v.id && parent.homeBuildingId !== null) {
+                            m.homeBuildingId = parent.homeBuildingId;
+                        } else {
+                            m.homeBuildingId = houses[mi % houses.length].id;
+                        }
+                    }
+                    // Assign profession-matched workplace building
+                    if (m.workBuildingId === null && m.role === 'worker' && !m.isChild?.()) {
+                        const matchTypes =
+                            m.profession === 'farmer' ? [BuildingType.FARM, BuildingType.WINDMILL, BuildingType.GREENHOUSE] :
+                            m.profession === 'miner' ? [BuildingType.MINE, BuildingType.QUARRY, BuildingType.SMITHY, BuildingType.FOUNDRY] :
+                            m.profession === 'scholar' ? [BuildingType.LIBRARY, BuildingType.ACADEMY, BuildingType.UNIVERSITY, BuildingType.OBSERVATORY] :
+                            m.profession === 'fisher' ? [BuildingType.FISHING_HUT, BuildingType.HARBOR, BuildingType.DOCKYARD] :
+                            [BuildingType.WORKSHOP, BuildingType.MARKET, BuildingType.WOOD_HUT];
+                        const wb = v.buildings.find((b) => b.constructed && !b.ruined && matchTypes.includes(b.type));
+                        if (wb) m.workBuildingId = wb.id;
+                    }
+                }
+            }
+
             // Harbor Trade Routes: peaceful coastal kingdoms exchange gold & food!
             v.tradeTimer += dt;
             if (v.tradeTimer >= 18 && v.countBuildings(BuildingType.HARBOR) > 0) {
@@ -749,11 +780,16 @@ export class AISystem {
             const ageGrowth = (this.world.currentAge?.growthMult ?? 1) * (inFestival ? 1.3 : 1);
             if (v.growthTimer >= 7.5 / ageGrowth) {
                 v.growthTimer = 0;
-                // Organic family growth handles >= 4 pop; keep light immigration fallback only for tiny starter camps
-                if (v.population < 4 && v.population < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
-                    v.resources.food -= 4;
+                // Organic family growth handles >= 6 pop; keep starter camp replenishment below 6 so young villages thrive!
+                if (v.population < 6 && v.population < v.maxPop && v.resources.food >= 6 && this.entities.length < this.maxEntities) {
+                    v.resources.food -= 3;
                     this.spawnEntity(v.race, v.centerX + 0.5, v.centerY + 0.5, v.id);
                 }
+            }
+            // Sustainable village pantry & farm harvest so growing cities never starve out
+            const farms = v.countBuildings(BuildingType.FARM) + v.countBuildings(BuildingType.BAKERY) + v.countBuildings(BuildingType.GREENHOUSE);
+            if ((farms > 0 || v.resources.food < 16) && Math.random() < dt * (0.28 + farms * 0.22)) {
+                v.resources.food += farms > 0 ? 2 : 1;
             }
 
             // Passive food/stone/tech from Windmill & Nursery buildings
@@ -1095,12 +1131,12 @@ export class AISystem {
                 }
             }
 
-            // B) One married couple may bear a child if housing & food allow
-            if (members.length < v.maxPop && v.resources.food >= 14) {
+            // B) Married couples bear children when housing & food allow (thriving cities grow cleanly!)
+            if (members.length < v.maxPop && v.resources.food >= 8) {
                 const coupleA = members.find((m) => {
-                    if (m.spouseId === null || m.isElder() || m.hunger >= 65 || m.childrenCount >= 4) return false;
+                    if (m.spouseId === null || m.isElder() || m.hunger >= 72 || m.childrenCount >= 5) return false;
                     const sp = entityById.get(m.spouseId);
-                    return Boolean(sp && sp.villageId === v.id && !sp.isElder() && sp.hunger < 65 && m.id < sp.id);
+                    return Boolean(sp && sp.villageId === v.id && !sp.isElder() && sp.hunger < 72 && m.id < sp.id);
                 });
                 if (coupleA) {
                     const coupleB = entityById.get(coupleA.spouseId);

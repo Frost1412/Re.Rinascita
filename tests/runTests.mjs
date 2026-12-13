@@ -741,5 +741,53 @@ test('v18.0 Unique village names, 90-building AI selection & ocean predator patr
     assert.ok(ai.entities.some((e) => e.isAquatic?.()), 'Ambient ocean predator must spawn in deep water');
 });
 
+test('v19.0 Urban Planning (districts/rows/boulevard) & Deep Citizen AI (home/work/night/squad)', () => {
+    const w = new World(40, 40, 16);
+    for (let y = 0; y < 40; y++) {
+        for (let x = 0; x < 40; x++) {
+            w.getTile(x, y).type = TileType.GRASS;
+        }
+    }
+    const v = new Village('human', 20, 20, w);
+    assert.strictEqual(v._getBuildingDistrict(BuildingType.HOUSE), 'residential');
+    assert.strictEqual(v._getBuildingDistrict(BuildingType.FARM), 'farm');
+    assert.strictEqual(v._getBuildingDistrict(BuildingType.SMITHY), 'industrial');
+    assert.strictEqual(v._getBuildingDistrict(BuildingType.SHIPYARD), 'waterfront');
+    assert.strictEqual(v._getBuildingDistrict(BuildingType.KEEP), 'defense');
+    assert.strictEqual(v._getBuildingDistrict(BuildingType.CATHEDRAL), 'civic');
+
+    // Residential row alignment: even Y row scores significantly higher than odd street-lane Y row
+    const evenScore = v._scoreUrbanTile(w, 23, 22, BuildingType.HOUSE, 'residential');
+    const oddScore = v._scoreUrbanTile(w, 23, 23, BuildingType.HOUSE, 'residential');
+    assert.ok(evenScore > oddScore + 5, 'Even residential row must beat odd street-lane row');
+
+    // Family members automatically share the same fixed homeBuildingId & get workplace assigned
+    const ai = new AISystem(w, new AudioEngine());
+    const h1 = { id: 801, type: BuildingType.HOUSE, x: 22, y: 22, constructed: true, ruined: false, progress: 100 };
+    const f1 = { id: 802, type: BuildingType.FARM, x: 25, y: 24, constructed: true, ruined: false, progress: 100 };
+    v.buildings.push(h1, f1);
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+    const dad = new Entity('human', 20, 20, v.id);
+    const mom = new Entity('human', 21, 20, v.id);
+    const worker = new Entity('human', 21, 21, v.id);
+    dad.role = 'leader';
+    mom.role = 'soldier';
+    worker.role = 'worker';
+    worker.profession = 'farmer';
+    dad.spouseId = mom.id;
+    mom.spouseId = dad.id;
+    dad.age = dad.maxAge * 0.3;
+    mom.age = mom.maxAge * 0.3;
+    worker.age = worker.maxAge * 0.3;
+    ai.entities.push(dad, mom, worker);
+    ai.entityMap.set(dad.id, dad);
+    ai.entityMap.set(mom.id, mom);
+    ai.entityMap.set(worker.id, worker);
+    ai.step(0.1);
+    assert.ok(dad.homeBuildingId !== null && dad.homeBuildingId === mom.homeBuildingId, 'Married couple must share the same homeBuildingId');
+    assert.strictEqual(worker.workBuildingId, f1.id, 'Farmer worker must be assigned to constructed Farm workplace');
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

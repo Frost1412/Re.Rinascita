@@ -4,8 +4,8 @@
  * dirty-tile tracking for incremental rendering, and brush sculpting tools.
  */
 
-import { CONFIG, TileType } from './config.js?v=11.0';
-import { TerrainGenerator } from './terrainGenerator.js?v=11.0';
+import { CONFIG, TileType } from './config.js?v=19.1';
+import { TerrainGenerator } from './terrainGenerator.js?v=19.1';
 import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
 
@@ -200,6 +200,14 @@ export class World {
      * @param {number} [seed]
      */
     generate(preset = this.preset, seed = Math.floor(Math.random() * 999999) + 1) {
+        this.majorEvents = [];
+        this.activityEvents = [];
+        this.events = this.majorEvents;
+        this.tickCount = 0;
+        this.ageIndex = 0;
+        this.ageTimer = 0;
+        this.seasonPhase = 0;
+        this.seasonTimer = 0;
         this.generator.generate(this, preset, seed);
     }
 
@@ -480,6 +488,12 @@ export class World {
             if (this.majorEvents.length > 80) this.majorEvents.pop();
             this.events = this.majorEvents;
         }
+    }
+
+    /** Smooth day/night rhythm (0 = noon, 1 = midnight) synced to simulation ticks. */
+    getNightFactor() {
+        const phase = (this.tickCount % 360) / 360;
+        return Math.max(0, Math.sin((phase - 0.5) * Math.PI * 2) * 0.5 + 0.5);
     }
 
     /**

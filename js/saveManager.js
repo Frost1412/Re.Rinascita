@@ -100,6 +100,8 @@ export class SaveManager {
             childrenCount: e.childrenCount ?? 0,
             isFavorite: Boolean(e.isFavorite),
             relic: e.relic ? { ...e.relic } : null,
+            homeBuildingId: e.homeBuildingId ?? null,
+            workBuildingId: e.workBuildingId ?? null,
             personality: e.personality,
             leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
             hasReborn: Boolean(e.hasReborn),
@@ -324,6 +326,8 @@ export class SaveManager {
                 if (typeof se.childrenCount === 'number') e.childrenCount = se.childrenCount;
                 e.isFavorite = Boolean(se.isFavorite);
                 if (se.relic) e.relic = { ...se.relic };
+                e.homeBuildingId = se.homeBuildingId ?? null;
+                e.workBuildingId = se.workBuildingId ?? null;
                 if (se.personality !== undefined) e.personality = se.personality;
                 if (se.leaderStats) e.leaderStats = { ...e.leaderStats, ...se.leaderStats };
                 e.hasReborn = Boolean(se.hasReborn);

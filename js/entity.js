@@ -63,6 +63,8 @@ export class Entity {
         this.isFavorite = false;
         this.relic = null; // { name, kind, maker, villageName, year, atkBonus, kills }
         this.onVesselId = null; // entity ID is physically aboard a Vessel when non-null
+        this.homeBuildingId = null; // Fixed residence shared with spouse & children
+        this.workBuildingId = null; // Fixed workplace matching citizen profession
         this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
@@ -530,6 +532,20 @@ export class Entity {
             }
         }
 
+        // Wounded soldier tactical retreat to Hospital/Apothecary (non-berserker)
+        if (this.role === 'soldier' && !pDef?.noFlee && this.hp < this.maxHp * 0.30 && village) {
+            this.state = EntityState.REST;
+            this.memory.intent = 'heal';
+            this.memory.intentReason = 'Retreating to heal';
+        }
+        // Night Rest Rhythm: workers & off-shift citizens return to their assigned Home at dusk!
+        const nightFactor = ai.world?.getNightFactor?.() ?? 0;
+        const isOffShift = this.role !== 'soldier' || (this.id % 2 === 0);
+        if (this.state !== EntityState.DEFEND && village && isOffShift && (nightFactor > 0.72 || (this.memory?.fatigue ?? 0) > 78)) {
+            this.state = EntityState.REST;
+            this.memory.intent = 'sleep';
+            this.memory.intentReason = 'Resting at home';
+        }
         // If hungry or badly injured, prioritize REST / EAT
         if (this.state !== EntityState.DEFEND && (this.hunger > 68 || (this.hp < this.maxHp * 0.45 && village))) {
             this.state = EntityState.REST;
@@ -649,14 +665,46 @@ export class Entity {
             return;
         }
 
-        // 1. War response (soldiers & leaders rally immediately; workers help only occasionally)
-        if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.72 : this.role === 'leader' ? 0.45 : 0.14)) {
+        // 1. War response: Squad Rally around Banner Bearer before advancing together!
+        if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.78 : this.role === 'leader' ? 0.48 : 0.14)) {
+            if (this.role === 'soldier' && !this.isBannerBearer) {
+                const banner = ai.entities.find((o) => o.isAlive() && o.villageId === village.id && o.isBannerBearer);
+                if (banner && dist(this.x, this.y, banner.x, banner.y) > 3.2) {
+                    this.path = [{ x: banner.x, y: banner.y }];
+                    this.memory.intent = 'rally';
+                    this.memory.intentReason = 'Rallying to Banner';
+                    this.stateTimer = 2.2;
+                    return;
+                }
+            }
             const enemy = ai.findWarTargetForVillage(village);
             if (enemy) {
                 this.state = EntityState.DEFEND;
                 this.target = { kind: 'entity', entityId: enemy.id, x: enemy.x, y: enemy.y };
                 this.stateTimer = 6;
                 return;
+            }
+        }
+
+        // 1.5. Workplace Commute: citizens with an assigned workplace head there during daytime shift!
+        if (this.workBuildingId !== null && this.role === 'worker' && Math.random() < 0.45) {
+            const work = village.buildings.find((b) => b.id === this.workBuildingId && b.constructed && !b.ruined);
+            if (work) {
+                const wx = work.x + 0.5;
+                const wy = work.y + 0.5;
+                if (dist(this.x, this.y, wx, wy) > 1.8) {
+                    this.path = [{ x: wx, y: wy }];
+                    this.memory.intent = 'commute';
+                    this.memory.intentReason = `Working at ${work.type}`;
+                    this.stateTimer = 2.8;
+                    return;
+                } else {
+                    const diligentBonus = (this.personality === 'diligent' || this.personality === 'ambitious') ? 6 : 4;
+                    this.gainSkillXp(diligentBonus);
+                    if (this.personality === 'scholar' || this.personality === 'wise') {
+                        village.addTech(1.5, ai.world);
+                    }
+                }
             }
         }
 
@@ -1003,9 +1051,20 @@ export class Entity {
             return;
         }
 
-        const hx = village.centerX + 0.5;
-        const hy = village.centerY + 0.5;
-        if (dist(this.x, this.y, hx, hy) < 1.4) {
+        // Choose real destination: Hospital (injured) -> Tavern/Bakery (hungry) -> Assigned Home -> Town Hall!
+        let dest = null;
+        if (this.hp < this.maxHp * 0.65) {
+            dest = village.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY));
+        }
+        if (!dest && this.hunger > 55) {
+            dest = village.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.TAVERN || b.type === BuildingType.BAKERY || b.type === BuildingType.GRANARY));
+        }
+        if (!dest && this.homeBuildingId !== null) {
+            dest = village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined);
+        }
+        const hx = dest ? dest.x + 0.5 : village.centerX + 0.5;
+        const hy = dest ? dest.y + 0.5 : village.centerY + 0.5;
+        if (dist(this.x, this.y, hx, hy) < 1.5) {
             if (village.resources.food > 0) {
                 village.resources.food--;
                 this.hunger = Math.max(0, this.hunger - 55);
