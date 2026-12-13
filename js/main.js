@@ -5,10 +5,10 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js';
-import { SaveManager } from './saveManager.js';
-import { I18n } from './i18n.js';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=8.2';
+import { Engine } from './engine.js?v=8.2';
+import { SaveManager } from './saveManager.js?v=8.2';
+import { I18n } from './i18n.js?v=8.2';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
@@ -699,9 +699,22 @@ function init() {
 
     const presetIcons = {
         continents: '🌍', archipelago: '🏝', pangaea: '🗺', desert: '🏜',
-        dragon: '🐉', heart: '❤', star: '⭐', flag_vn: '🇻🇳', flag_it: '🇮🇹',
-        skull: '💀', crown: '👑', crescent: '🌙', butterfly: '🦋',
+        dragon: '🐉', heart: '♥', star: '✦', flag_vn: '★', flag_it: '❖',
+        skull: '💀', crown: '♛', crescent: '☾', butterfly: '🦋',
         turtle: '🐢', sword: '⚔', cat: '🐱',
+    };
+    const presetFallbackVi = {
+        continents: 'Lục Địa', archipelago: 'Quần Đảo', pangaea: 'Siêu Lục Địa', desert: 'Sa Mạc',
+        dragon: 'Long Đảo', heart: 'Tâm Đảo', star: 'Tinh Đảo', flag_vn: 'Kim Tinh', flag_it: 'Tam Sắc',
+        skull: 'Cốt Đảo', crown: 'Hoàng Miện', crescent: 'Nguyệt Đảo', butterfly: 'Điệp Đảo',
+        turtle: 'Quy Đảo', sword: 'Thánh Kiếm', cat: 'Linh Miêu',
+    };
+    const getPresetLabel = (id) => {
+        const key = `preset.${id}`;
+        const translated = t(key);
+        if (translated && translated !== key) return translated;
+        if (i18n.lang === 'vi' && presetFallbackVi[id]) return presetFallbackVi[id];
+        return WORLD_PRESETS.find((p) => p.id === id)?.label ?? id;
     };
 
     const applyTranslations = () => {
@@ -718,7 +731,7 @@ function init() {
         btnRerollSeed.title = t('loading.reroll');
         loadingPresetCards.forEach((card) => {
             const id = card.dataset.preset;
-            card.textContent = `${presetIcons[id] ?? '🌍'} ${t(`preset.${id}`)}`;
+            card.textContent = `${presetIcons[id] ?? '🌍'} ${getPresetLabel(id)}`;
         });
 
         lblYear.textContent = t('stat.year').slice(0, 1);
