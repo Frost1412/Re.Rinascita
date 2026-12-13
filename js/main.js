@@ -5,10 +5,10 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=10.0';
-import { Engine } from './engine.js?v=10.0';
-import { SaveManager } from './saveManager.js?v=10.0';
-import { I18n } from './i18n.js?v=10.0';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=11.0';
+import { Engine } from './engine.js?v=11.0';
+import { SaveManager } from './saveManager.js?v=11.0';
+import { I18n } from './i18n.js?v=11.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
@@ -428,6 +428,7 @@ function init() {
                             <div class="char-badge-row">
                                 <span class="char-lv-badge">Lv.${entity.level}</span>
                                 <span class="char-role-badge">${entity.role === 'leader' ? '👑 ' : ''}${t(`role.${entity.role}`)}</span>
+                                ${entity.profession && entity.profession !== 'wild' ? `<span class="char-lv-badge">${t(`prof.${entity.profession}`)} Lv.${entity.skillLevel ?? 1}</span>` : ''}
                                 ${entity.personality ? `<span class="char-lv-badge">${PERSONALITY_DEFS[entity.personality]?.icon ?? ''} ${t(`personality.${entity.personality}`)}</span>` : ''}
                             </div>
                         </div>
@@ -494,6 +495,7 @@ function init() {
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
+                    <div class="insp-row"><span>${t('insp.status')} · Decree</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.boats')}</span><strong>${village.hasBoats ? t('status.ready') : t('status.locked')}</strong></div>
                     ${(() => {
                         const missing = village.getMissingBuildingsForNextTier?.() || [];

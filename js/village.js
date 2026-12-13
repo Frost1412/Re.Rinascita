@@ -93,6 +93,12 @@ export class Village {
         /** Kingdom Scout Intel reported back to the King at Town Hall */
         this.knownNodes = [];       // [{ kind: 'gold'|'iron'|'crystal'|'land'|'threat', x, y, discoveredAt }]
         this.exploredCells = new Set(); // Coarse 8x8 sector keys explored by scouts
+        /** v11.0 Living Civilization Brain: King Decree & Concrete Task Board */
+        this.activeDecree = 'expand_realm';
+        this.decreeTimer = 0;
+        this.taskBoard = []; // [{ id, kind, x, y, priority, assigneeId }]
+        this.taskTimer = 0;
+        this._nextJobId = 1;
 
         // Place initial Town Hall & claim starter radius
         const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);
@@ -567,6 +573,108 @@ export class Village {
             }
         }
         return 0;
+    }
+
+    /** Evaluates kingdom state and issues the reigning King's active royal decree. */
+    evaluateDecree(world, ai = null) {
+        const underBossThreat = ai ? Boolean(ai.findNearestPredator?.({ id: -1, race: this.race, x: this.centerX + 0.5, y: this.centerY + 0.5 }, 10)) : false;
+        if (underBossThreat) {
+            this.activeDecree = 'crisis_defense';
+            return this.activeDecree;
+        }
+        if (this.resources.food < Math.max(12, this.population * 2.5)) {
+            this.activeDecree = 'survive_famine';
+            return this.activeDecree;
+        }
+        if (this.isAtWar()) {
+            this.activeDecree = 'total_war';
+            return this.activeDecree;
+        }
+        let hasRival = false;
+        for (const tr of this.trust.values()) {
+            if (tr <= -25) { hasRival = true; break; }
+        }
+        if (hasRival) {
+            this.activeDecree = 'prepare_war';
+            return this.activeDecree;
+        }
+        if (this.getMissingBuildingsForNextTier().length > 0 || this.population >= this.maxPop - 1) {
+            this.activeDecree = 'expand_realm';
+            return this.activeDecree;
+        }
+        if (this._hasCoastTile(world) && this.countBuildings(BuildingType.HARBOR) === 0) {
+            this.activeDecree = 'maritime_venture';
+            return this.activeDecree;
+        }
+        this.activeDecree = 'golden_renaissance';
+        return this.activeDecree;
+    }
+
+    /** Rebuilds the village's concrete priority-sorted Task Board (no duplicate dogpiling!). */
+    refreshTaskBoard(world) {
+        const jobs = [];
+        const addJob = (kind, x, y, priority) => {
+            if (jobs.length >= 24) return;
+            jobs.push({ id: this._nextJobId++, kind, x, y, priority, assigneeId: null });
+        };
+        const d = this.activeDecree;
+
+        // 1. Blueprint construction (highest during expand_realm)
+        for (const b of this.buildings) {
+            if (!b.constructed) {
+                addJob('build', b.x + 0.5, b.y + 0.5, d === 'expand_realm' ? 92 : 70);
+            }
+        }
+        // 2. Known Scout ore nodes (real follow-through on Scout reports!)
+        for (const n of this.knownNodes) {
+            if (n.kind === 'gold' || n.kind === 'iron' || n.kind === 'crystal') {
+                addJob('mine_ore', n.x + 0.5, n.y + 0.5, d === 'prepare_war' && n.kind === 'iron' ? 88 : 68);
+            }
+        }
+        // 3. Food / Farms / Fishing Huts
+        if (d === 'survive_famine' || this.resources.food < this.population * 3.5) {
+            const foodBld = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.FARM || b.type === BuildingType.FISHING_HUT || b.type === BuildingType.WINDMILL));
+            for (const f of foodBld.slice(0, 4)) {
+                addJob(f.type === BuildingType.FISHING_HUT ? 'fish' : 'farm', f.x + 0.5, f.y + 0.5, d === 'survive_famine' ? 98 : 74);
+            }
+        }
+        // 4. Knowledge / Research sites
+        const studyBld = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY || b.type === BuildingType.OBSERVATORY));
+        for (const s of studyBld.slice(0, 3)) {
+            addJob('study', s.x + 0.5, s.y + 0.5, d === 'golden_renaissance' ? 86 : 56);
+        }
+        // 5. Security patrol posts
+        const posts = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.BARRACKS || b.type === BuildingType.TURRET));
+        for (const p of posts.slice(0, 3)) {
+            addJob('patrol', p.x + 0.5, p.y + 0.5, (d === 'prepare_war' || d === 'crisis_defense' || d === 'total_war') ? 90 : 48);
+        }
+        // 6. Healing at Hospital / Temple
+        const healBld = this.buildings.find((b) => b.constructed && (b.type === BuildingType.HOSPITAL || b.type === BuildingType.TEMPLE));
+        if (healBld) addJob('heal', healBld.x + 0.5, healBld.y + 0.5, d === 'crisis_defense' ? 88 : 44);
+
+        jobs.sort((a, b) => b.priority - a.priority);
+        this.taskBoard = jobs;
+    }
+
+    /** Exclusively assigns the highest-priority unassigned job matching entity's profession. */
+    claimJob(entity, preferredKinds = []) {
+        let best = null;
+        let bestScore = -Infinity;
+        for (let i = 0; i < this.taskBoard.length; i++) {
+            const j = this.taskBoard[i];
+            if (j.assigneeId !== null && j.assigneeId !== entity.id) continue;
+            const bonus = Array.isArray(preferredKinds) && preferredKinds.includes(j.kind) ? 35 : 0;
+            const score = j.priority + bonus;
+            if (score > bestScore) {
+                bestScore = score;
+                best = j;
+            }
+        }
+        if (best) {
+            best.assigneeId = entity.id;
+            return best;
+        }
+        return null;
     }
 
     /** Lays a connected paved road (or wooden/stone bridge across shallow gaps!) back to Town Hall. */

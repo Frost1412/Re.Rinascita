@@ -52,6 +52,9 @@ export class Entity {
         this.xp = 0;
         this.role = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'soldier' | 'worker' | 'wild'
         this.caste = def.isCivilized ? 'worker' : 'wild'; // 'leader' | 'noble' | 'soldier' | 'worker' | 'wild'
+        this.profession = def.isCivilized ? 'builder' : 'wild';
+        this.skillLevel = 1;
+        this.skillXp = 0;
         this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
@@ -174,6 +177,17 @@ export class Entity {
             this.maxHp = Math.round(this.maxHp + 14);
             this.hp = Math.min(this.maxHp, this.hp + 20);
         }
+    }
+
+    gainSkillXp(amount = 5) {
+        this.skillXp += amount;
+        const needed = this.skillLevel * 30;
+        if (this.skillXp >= needed && this.skillLevel < 5) {
+            this.skillXp -= needed;
+            this.skillLevel++;
+            return true;
+        }
+        return false;
     }
 
     awardKill() {
@@ -476,7 +490,83 @@ export class Entity {
             return;
         }
 
-        // Contextual Role-Based Utility AI:
+        // Contextual Role-Based Utility AI (v11.0 Living Civilization Brain):
+        // -1. Crisis Defense Decree: non-combatants evacuate toward Town Hall immediately
+        if (village.activeDecree === 'crisis_defense' && this.role === 'worker') {
+            const hall = village.buildings.find((b) => b.type === BuildingType.TOWN_HALL && b.constructed);
+            if (hall && dist(this.x, this.y, hall.x + 0.5, hall.y + 0.5) > 2.2) {
+                this.path = [{ x: hall.x + 0.5, y: hall.y + 0.5 }];
+                this.memory.intent = 'evacuate';
+                this.memory.intentReason = 'Evacuating to Town Hall';
+                this.stateTimer = 2.0 + Math.random() * 1.2;
+                return;
+            }
+        }
+
+        // -0.5. Village Task Board Dispatch: claim an exclusive concrete job matching profession
+        if (typeof village.claimJob === 'function') {
+            const prefMap = {
+                builder: ['build'],
+                farmer: ['farm'],
+                lumberjack: ['build'],
+                miner: ['mine_ore'],
+                fisher: ['fish'],
+                herder: ['farm'],
+                scholar: ['study'],
+                scout: ['patrol'],
+                soldier: ['patrol'],
+                healer: ['heal'],
+            };
+            const job = village.claimJob(this, prefMap[this.profession] || []);
+            if (job) {
+                this.gainSkillXp(4);
+                if (job.kind === 'build') {
+                    const bp = village.getPendingBlueprint();
+                    if (bp) {
+                        this.state = EntityState.BUILD;
+                        this.memory.intent = 'build';
+                        this.memory.intentReason = 'Decree: build';
+                        this.target = { kind: 'building', buildingId: bp.id, x: bp.x + 0.5, y: bp.y + 0.5 };
+                        this.stateTimer = 5;
+                        return;
+                    }
+                }
+                if (job.kind === 'patrol') {
+                    if (village.isAtWar() && (this.role === 'soldier' || this.role === 'leader')) {
+                        const enemy = ai.findWarTargetForVillage(village);
+                        if (enemy) {
+                            this.state = EntityState.DEFEND;
+                            this.memory.intent = 'defend';
+                            this.memory.intentReason = 'Decree: defend';
+                            this.target = { kind: 'entity', entityId: enemy.id, x: enemy.x, y: enemy.y };
+                            this.stateTimer = 6;
+                            return;
+                        }
+                    }
+                    this.path = [{ x: job.x, y: job.y }];
+                    this.memory.intent = 'patrol';
+                    this.memory.intentReason = 'Decree: patrol';
+                    this.stateTimer = 2.8;
+                    return;
+                }
+                if (job.kind === 'study' || job.kind === 'heal') {
+                    this.path = [{ x: job.x, y: job.y }];
+                    this.memory.intent = job.kind;
+                    this.memory.intentReason = `Decree: ${job.kind}`;
+                    this.stateTimer = 3.0;
+                    return;
+                }
+                if (job.kind === 'mine_ore' || job.kind === 'farm' || job.kind === 'fish') {
+                    this.state = EntityState.GATHER;
+                    this.memory.intent = job.kind;
+                    this.memory.intentReason = `Decree: ${job.kind}`;
+                    this.target = { kind: 'resource', x: job.x, y: job.y, resourceType: job.kind === 'mine_ore' ? 'iron' : 'food' };
+                    this.stateTimer = 4.5;
+                    return;
+                }
+            }
+        }
+
         // 0. Scouts explore fog/unmapped sectors, record rare ores/land/threats, and return to report to the King!
         if (this.role === 'scout') {
             this._updateScout(dt, ai, village);

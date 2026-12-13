@@ -450,6 +450,30 @@ export class AISystem {
                 v.refreshRulerStatus(curLeader.getLeaderScore());
             }
 
+            // v11.0 Living Civilization Brain: King Decree (every 5s) & Task Board (every 1s)
+            v.decreeTimer = (v.decreeTimer ?? 0) + dt;
+            if (v.decreeTimer >= 5.0) {
+                v.decreeTimer = 0;
+                v.evaluateDecree(this.world, this);
+            }
+            v.taskTimer = (v.taskTimer ?? 0) + dt;
+            if (v.taskTimer >= 1.0) {
+                v.taskTimer = 0;
+                v.refreshTaskBoard(this.world);
+            }
+
+            // Assign stable professions matching citizen personality
+            const profPool = ['builder', 'lumberjack', 'miner', 'farmer', 'fisher', 'scholar', 'healer'];
+            for (let mi = 0; mi < members.length; mi++) {
+                const m = members[mi];
+                if (m.role !== 'worker') continue;
+                if (m.profession && m.profession !== 'laborer' && m.profession !== 'builder') continue;
+                if (m.personality === 'scholar' || m.personality === 'mystic') m.profession = 'scholar';
+                else if (m.personality === 'kind' || m.personality === 'pacifist') m.profession = 'healer';
+                else if (m.personality === 'diligent') m.profession = 'builder';
+                else m.profession = profPool[m.id % profPool.length];
+            }
+
             // Appoint 1–2 dedicated Scouts (prefers 'explorer' / 'brave' personality, boosted by ScoutPost)
             const scoutCap = v.countBuildings(BuildingType.SCOUT_POST) > 0 ? 2 : (members.length >= 6 ? 1 : 0);
             let scoutCount = 0;

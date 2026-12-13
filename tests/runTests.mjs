@@ -456,5 +456,42 @@ test('v10.0 sanitizeTileForBiome, race Vessel capacities & 5-tier diplomacy/bart
     assert.strictEqual(vH.getRelationTier(vD.kingdomId), 'war');
 });
 
+test('v11.0 Living Civilization Brain: decrees, exclusive taskBoard & skill leveling', () => {
+    const w = new World(40, 40, 16);
+    const ai = new AISystem(w, new AudioEngine());
+    const v = new Village('human', 10, 10, w);
+    ai.villages.push(v);
+
+    // Decree reacts to famine
+    v.population = 10;
+    v.resources.food = 5;
+    assert.strictEqual(v.evaluateDecree(w, ai), 'survive_famine', 'Low food must trigger survive_famine decree');
+
+    // Decree reacts to war
+    const other = new Village('orc', 25, 25, w);
+    ai.villages.push(other);
+    v.resources.food = 100;
+    v.setRelation(other.kingdomId, 'war');
+    assert.strictEqual(v.evaluateDecree(w, ai), 'total_war', 'Active war must trigger total_war decree');
+
+    // Task board exclusive claim (seed a known ore node and a blueprint so >=2 jobs exist)
+    v.knownNodes.push({ kind: 'iron', x: 12, y: 12 });
+    v.buildings.push({ id: 999, type: 'house', x: 11, y: 11, constructed: false, progress: 0 });
+    v.refreshTaskBoard(w);
+    const e1 = new Entity('human', 10, 10, v.id);
+    const e2 = new Entity('human', 11, 10, v.id);
+    e1.profession = 'miner';
+    e2.profession = 'builder';
+    const job1 = v.claimJob(e1, ['mine_ore']);
+    const job2 = v.claimJob(e2, ['build']);
+    assert.ok(job1 && job2, 'Two citizens should each claim a concrete job from taskBoard');
+    assert.notStrictEqual(job1.id, job2.id, 'Two citizens must never claim the same exclusive job');
+
+    // Skill XP leveling (Lv1 -> Lv2)
+    assert.strictEqual(e1.skillLevel, 1);
+    assert.strictEqual(e1.gainSkillXp(30), true, '30 skillXp should promote Lv1 -> Lv2');
+    assert.strictEqual(e1.skillLevel, 2);
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
