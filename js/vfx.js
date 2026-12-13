@@ -35,6 +35,7 @@ export class ParticleSystem {
         this.projectiles = []; // Turret/Watchtower stones, cannonballs & plasma bolts
         this.pillars = [];     // Divine vertical light beams (ascension, coronation, phoenix, nova)
         this.texts = [];       // Floating outlined damage/gold/era popups
+        this.slashes = [];     // MIT-style procedural pixel melee slash arcs
 
         // Screenshake state
         this.shakeIntensity = 0;
@@ -82,6 +83,20 @@ export class ParticleSystem {
     spawnPillar(wx, wy, color = '#ffe8a3', width = 18, life = 1.1) {
         if (this.pillars.length >= 12) this.pillars.shift();
         this.pillars.push({ x: wx, y: wy, color, width, life, maxLife: life });
+    }
+
+    /** Spawns a crisp MIT-style procedural pixel melee slash arc. */
+    spawnSlash(wx, wy, angle = 0, color = '#fff3b0', size = 11, life = 0.16) {
+        if (this.slashes.length >= 28) this.slashes.shift();
+        this.slashes.push({ x: wx, y: wy, angle, color, size, life, maxLife: life });
+    }
+
+    /** Spawns a sharp diamond/cross hit impact spark cluster. */
+    spawnImpact(wx, wy, color = '#ffe066') {
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, -0.7]];
+        for (const [dx, dy] of dirs) {
+            this.emit(wx, wy, dx * 42, dy * 42, 2.2, color, 0.16, 0, true);
+        }
     }
 
     /** Spawns a crisp floating pixel-outlined popup label (-24, +2g, T2!, LV UP!). */
@@ -378,6 +393,15 @@ export class ParticleSystem {
             }
         }
 
+        // Update melee pixel slashes
+        for (let i = this.slashes.length - 1; i >= 0; i--) {
+            this.slashes[i].life -= dt;
+            if (this.slashes[i].life <= 0) {
+                this.slashes[i] = this.slashes[this.slashes.length - 1];
+                this.slashes.pop();
+            }
+        }
+
         // Update floating text popups
         for (let i = this.texts.length - 1; i >= 0; i--) {
             const t = this.texts[i];
@@ -499,6 +523,28 @@ export class ParticleSystem {
             ctx.beginPath();
             ctx.arc(m.x + 2, m.y + 2, 6, 0, Math.PI * 2);
             ctx.fill();
+        }
+
+        // Procedural pixel melee slash arcs (Sprite Fusion MIT-inspired crispness)
+        for (let i = 0; i < this.slashes.length; i++) {
+            const s = this.slashes[i];
+            const ratio = Math.max(0, s.life / s.maxLife);
+            const sweep = 1.65;
+            const start = s.angle - sweep * 0.5;
+            const end = start + sweep * (1 - ratio * 0.45);
+            ctx.save();
+            ctx.globalAlpha = ratio;
+            ctx.strokeStyle = s.color;
+            ctx.lineWidth = 3 * ratio + 1;
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, s.size, start, end);
+            ctx.stroke();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, s.size - 1, start + 0.12, end - 0.08);
+            ctx.stroke();
+            ctx.restore();
         }
 
         // Jagged lightning bolts

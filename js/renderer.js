@@ -1314,6 +1314,24 @@ export class Renderer {
 
                 this._drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime);
 
+                // Hand-crafted 16x16 village micro-props (crates, barrels, lanterns) for lived-in towns
+                if (b.constructed && (b.type === BuildingType.MARKET || b.type === BuildingType.WORKSHOP || b.type === BuildingType.TOWN_HALL)) {
+                    ctx.fillStyle = '#5c3a21';
+                    ctx.fillRect(px + 13, py + 11, 3, 4);
+                    ctx.fillStyle = '#a47148';
+                    ctx.fillRect(px + 13, py + 11, 2, 2);
+                    if (b.type === BuildingType.MARKET) {
+                        ctx.fillStyle = '#ffd166';
+                        ctx.fillRect(px, py + 12, 2, 2);
+                    }
+                } else if (b.constructed && (b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)) {
+                    // Wooden dock mooring bollard & rope coil
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(px + 1, py + 12, 2, 3);
+                    ctx.fillStyle = '#d4a373';
+                    ctx.fillRect(px + 12, py + 13, 3, 2);
+                }
+
                 // Universal Era Visual Evolution Overlay: REAL multi-story architecture upgrades (T3 -> T6)!
                 if (b.constructed && b.type === BuildingType.HOUSE) {
                     if (v.techLevel >= 3) {
@@ -2731,8 +2749,8 @@ export class Renderer {
             const isHovered = hovered && e.id === hovered.id;
             const isFocused = focused && e.id === focused.id;
             if (isHovered || isFocused) {
-                const pad = e.race === RaceId.CRABZILLA ? 18 : e.race === RaceId.DRAGON ? 13 : e.race === RaceId.GOLEM ? 10 : 7;
-                const top = e.race === RaceId.CRABZILLA ? 18 : e.race === RaceId.DRAGON ? 14 : 11;
+                const pad = e.race === RaceId.CRABZILLA ? 48 : e.race === RaceId.KRAKEN ? 40 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROST_WYRM) ? 28 : e.race === RaceId.GOLEM ? 16 : 7;
+                const top = e.race === RaceId.CRABZILLA ? 44 : e.race === RaceId.KRAKEN ? 34 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROST_WYRM) ? 28 : 11;
                 const pulse = Math.sin(elapsedTime * 7) > 0;
                 ctx.fillStyle = isFocused ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.16)';
                 ctx.fillRect(wx - pad, wy - top, pad * 2, top + 6);
@@ -2797,10 +2815,18 @@ export class Renderer {
                 ctx.fillStyle = '#fff8dc';
                 ctx.fillRect(wx, wy - 12, 1, 1);
             }
-            if (e.isChild?.()) {
+            const mythicScale =
+                e.race === RaceId.CRABZILLA ? 3.2 :
+                e.race === RaceId.KRAKEN ? 2.75 :
+                (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROST_WYRM) ? 2.15 :
+                (e.race === RaceId.PHOENIX || e.race === RaceId.SAND_WORM || e.race === RaceId.SEA_TURTLE) ? 1.65 :
+                (e.race === RaceId.GOLEM || e.race === RaceId.GRIFFIN || e.race === RaceId.MINOTAUR || e.race === RaceId.TREANT) ? 1.48 :
+                e.isChild?.() ? 0.72 : 1.0;
+
+            if (mythicScale !== 1.0) {
                 ctx.save();
                 ctx.translate(wx, wy);
-                ctx.scale(0.72, 0.72);
+                ctx.scale(mythicScale, mythicScale);
                 this._drawSingleEntitySprite(ctx, e, 0, 0, bob, step, fighting, ai, lunge, elapsedTime);
                 ctx.restore();
             } else {

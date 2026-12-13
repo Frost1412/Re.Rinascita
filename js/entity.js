@@ -1034,6 +1034,9 @@ export class Entity {
                 const killed = enemy.takeDamage(this.getDamage(ai));
                 this._emitBloodHit(ai, enemy);
                 ai.audio?.playHit();
+                const hitAng = Math.atan2(enemy.y - this.y, enemy.x - this.x);
+                ai.vfx?.spawnSlash?.(enemy.x * ai.world.tileSize, enemy.y * ai.world.tileSize - 3, hitAng, this.relic ? '#ffd166' : '#f8f9fa', this.relic ? 12 : 9);
+                ai.vfx?.spawnImpact?.(enemy.x * ai.world.tileSize, enemy.y * ai.world.tileSize - 3, this.relic ? '#ffd166' : '#ffe066');
                 if (killed) this.awardKill();
                 this.attackCooldown = 0.85;
             }
