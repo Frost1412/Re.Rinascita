@@ -5,10 +5,10 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=8.2';
-import { Engine } from './engine.js?v=8.2';
-import { SaveManager } from './saveManager.js?v=8.2';
-import { I18n } from './i18n.js?v=8.2';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=8.3';
+import { Engine } from './engine.js?v=8.3';
+import { SaveManager } from './saveManager.js?v=8.3';
+import { I18n } from './i18n.js?v=8.3';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
