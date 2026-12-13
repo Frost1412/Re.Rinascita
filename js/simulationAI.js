@@ -1313,7 +1313,14 @@ export class AISystem {
                 const b = v.buildings[j];
                 if (dist(b.x + 0.5, b.y + 0.5, cx, cy) <= radius) {
                     if (b.takeDamage(amount)) {
-                        v.buildings.splice(j, 1);
+                        if (b.type !== BuildingType.BRIDGE && !b.ruined) {
+                            b.ruined = true;
+                            b.constructed = false;
+                            b.hp = 1;
+                            this.world.logEvent('🏚', 'event.ruin', `${v.name}`, b.x, b.y);
+                        } else {
+                            v.buildings.splice(j, 1);
+                        }
                         changed = true;
                     }
                 }

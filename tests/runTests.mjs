@@ -635,5 +635,36 @@ test('v12.0 Full System Parity: SaveManager v4 (family/trust/decree/vessels), ch
     assert.ok(rchild, 'Remapped parentIds must survive Save/Load v4');
 });
 
+test('v14.0 Living Chronicle & Legends: relics, favorites, ruined buildings & clickable event coords', () => {
+    const w = new World(30, 30, 16);
+    w.logEvent('👑', 'event.relic', 'Sword of Test', 12, 18);
+    assert.strictEqual(w.majorEvents[0].x, 12);
+    assert.strictEqual(w.majorEvents[0].y, 18);
+
+    const ai = new AISystem(w, new AudioEngine());
+    const v = new Village('human', 10, 10, w);
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+    const e = new Entity('human', 10, 10, v.id);
+    e.isFavorite = true;
+    const baseDmg = e.getDamage(ai);
+    e.awardKill();
+    e.awardKill();
+    e.awardKill();
+    assert.ok(e.relic && e.relic.atkBonus >= 3, 'Veteran hero with 3 kills must forge a relic');
+    assert.ok(e.getDamage(ai) > baseDmg, 'Forged relic must increase damage');
+
+    // Save/Load preserves favorite, relic & ruined buildings
+    v.buildings[0].ruined = true;
+    ai.entities.push(e);
+    const saved = JSON.parse(JSON.stringify(SaveManager.serialize({ world: w, ai, camera: { fitToWorld() {} } })));
+    const w2 = new World(30, 30, 16);
+    const ai2 = new AISystem(w2, new AudioEngine());
+    SaveManager.deserialize({ world: w2, ai: ai2, camera: { fitToWorld() {} } }, saved);
+    assert.strictEqual(ai2.entities[0].isFavorite, true);
+    assert.strictEqual(ai2.entities[0].relic.name, e.relic.name);
+    assert.strictEqual(ai2.villages[0].buildings[0].ruined, true);
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

@@ -466,10 +466,10 @@ export class World {
      * - Major (80 entries): wars, peace, conquest, rebellion, coups, succession, tech, ages, bosses
      * - Activity (40 entries, deduped per year): replant, grove singing, trade, festivals
      */
-    logEvent(icon, textKey, payload = '') {
+    logEvent(icon, textKey, payload = '', x = null, y = null) {
         const year = Math.floor(this.tickCount / 120) + 1;
         const routineKeys = new Set(['event.replant', 'event.groveSinging', 'event.trade', 'event.festival', 'event.breeding', 'event.oreVein']);
-        const entry = { year, icon, textKey, payload };
+        const entry = { year, icon, textKey, payload, x: typeof x === 'number' ? Math.round(x) : null, y: typeof y === 'number' ? Math.round(y) : null };
         if (routineKeys.has(textKey)) {
             const top = this.activityEvents[0];
             if (top && top.textKey === textKey && top.year === year && top.payload === payload) return;

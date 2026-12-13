@@ -402,6 +402,7 @@ export class Building {
         this.progress = constructed ? def.buildWork : 0;
         this.buildWork = def.buildWork;
         this.constructed = constructed;
+        this.ruined = false;
         this.attackCooldown = 0;
     }
 

@@ -60,6 +60,8 @@ export class Entity {
         this.spouseName = null;
         this.parentIds = [];
         this.childrenCount = 0;
+        this.isFavorite = false;
+        this.relic = null; // { name, kind, maker, villageName, year, atkBonus, kills }
         this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
@@ -165,7 +167,8 @@ export class Entity {
     getDamage(ai = null) {
         const techDmg = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techNode?.dmgMult ?? 1) : 1;
         const pDmg = this.personality ? (PERSONALITY_DEFS[this.personality]?.dmgMult ?? 1) : 1;
-        return Math.round(this.raceDef.damage * this._traitMult('dmgMult') * pDmg * techDmg * (1 + (this.level - 1) * 0.14));
+        const relicBonus = this.relic?.atkBonus ?? 0;
+        return Math.round((this.raceDef.damage + relicBonus) * this._traitMult('dmgMult') * pDmg * techDmg * (1 + (this.level - 1) * 0.14));
     }
 
     getSpeed(ai = null) {
@@ -196,13 +199,39 @@ export class Entity {
         return false;
     }
 
+    forgeRelic(village, year = 1) {
+        if (this.relic) return this.relic;
+        const templates = {
+            human: { kind: 'sword', label: 'Blade of Honor' },
+            elf:   { kind: 'bow',   label: 'Sunwood Bow' },
+            dwarf: { kind: 'hammer', label: 'Runeforge Hammer' },
+            orc:   { kind: 'axe',   label: 'Bloodfang Axe' },
+        };
+        const t = templates[this.race] || { kind: 'blade', label: 'Ancient Relic' };
+        const atkBonus = 3 + Math.min(8, Math.floor(this.level * 1.2 + (this.kills || 0) * 0.4));
+        this.relic = {
+            name: `${t.label} of ${this.name}`,
+            kind: t.kind,
+            maker: this.name,
+            villageName: village?.name || 'Wilds',
+            year,
+            atkBonus,
+            kills: this.kills || 0,
+        };
+        return this.relic;
+    }
+
     awardKill() {
         this.kills++;
+        if (this.relic) this.relic.kills = (this.relic.kills || 0) + 1;
         this.gainXp(18);
         if (this.kills >= 2 && !this.traits.includes('veteran')) {
             this.traits.push('veteran');
             this.maxHp = Math.round(this.maxHp * 1.25);
             this.hp = this.maxHp;
+        }
+        if (this.kills >= 3 && !this.relic && this.raceDef.isCivilized) {
+            this.forgeRelic(null, 1);
         }
     }
 

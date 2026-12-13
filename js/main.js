@@ -5,10 +5,10 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=13.0';
-import { Engine } from './engine.js?v=13.0';
-import { SaveManager } from './saveManager.js?v=13.0';
-import { I18n } from './i18n.js?v=13.0';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=14.0';
+import { Engine } from './engine.js?v=14.0';
+import { SaveManager } from './saveManager.js?v=14.0';
+import { I18n } from './i18n.js?v=14.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
@@ -389,9 +389,22 @@ function init() {
         historyList.innerHTML = events
             .map((ev) => {
                 const detail = ev.textKey === 'event.age' ? t(`age.${ev.payload}`) : ev.payload;
-                return `<div class="history-item"><span>${ev.icon}</span><span class="history-year">Y${ev.year}</span><span>${t(ev.textKey)}${detail ? `: ${detail}` : ''}</span></div>`;
+                const hasPos = typeof ev.x === 'number' && typeof ev.y === 'number';
+                const attrs = hasPos ? ` data-ev-x="${ev.x}" data-ev-y="${ev.y}" style="cursor:pointer" title="${t('history.jumpHint')}"` : '';
+                return `<div class="history-item"${attrs}><span>${ev.icon}</span><span class="history-year">Y${ev.year}</span><span>${t(ev.textKey)}${detail ? `: ${detail}` : ''}${hasPos ? ' 📍' : ''}</span></div>`;
             })
             .join('');
+        historyList.querySelectorAll('[data-ev-x]').forEach((row) => {
+            row.addEventListener('click', () => {
+                const ex = Number(row.dataset.evX);
+                const ey = Number(row.dataset.evY);
+                if (!Number.isNaN(ex) && !Number.isNaN(ey)) {
+                    engine.camera.x = (ex + 0.5) * engine.world.tileSize;
+                    engine.camera.y = (ey + 0.5) * engine.world.tileSize;
+                    engine.camera.clamp();
+                }
+            });
+        });
     };
 
     const renderInspector = (tile, entity = engine.inspectedEntity) => {
@@ -427,7 +440,11 @@ function init() {
                             <canvas id="inspAvatar" width="48" height="48" class="char-avatar"></canvas>
                         </div>
                         <div class="char-identity">
-                            <div class="char-name">${entity.name}</div>
+                            <div class="char-name" style="display:flex;align-items:center;gap:6px">
+                                <span>${entity.isFavorite ? '★ ' : ''}${entity.name}</span>
+                                <button type="button" id="btnFavEntity" title="${t('insp.favorite')}" style="background:none;border:1px solid rgba(255,209,102,0.4);color:${entity.isFavorite ? '#ffd166' : '#aaa'};border-radius:4px;padding:0 4px;cursor:pointer;font-size:11px">★</button>
+                                <button type="button" id="btnRenameEntity" title="${t('insp.rename')}" style="background:none;border:1px solid rgba(255,255,255,0.22);color:#ddd;border-radius:4px;padding:0 4px;cursor:pointer;font-size:10px">✎</button>
+                            </div>
                             <div class="char-sub">${t(`race.${entity.race}`)}${entVillage ? ` · ${entVillage.name}` : ` · ${t('insp.wild')}`}</div>
                             <div class="char-badge-row">
                                 <span class="char-lv-badge">Lv.${entity.level}</span>
@@ -470,6 +487,7 @@ function init() {
                     ${entity.memory?.intentReason ? `<div class="insp-row"><span>${t('insp.intent')}</span><strong>${entity.memory.intentReason}</strong></div>` : ''}
                     ${entity.memory ? `<div class="insp-row"><span>${t('insp.fatigueMorale')}</span><strong>${Math.round(entity.memory.fatigue ?? 0)}% / ${Math.round(entity.memory.morale ?? 70)}%</strong></div>` : ''}
                     ${entity.raceDef?.isCivilized ? `<div class="insp-row"><span>${t('insp.family')}</span><strong>${entity.spouseName ? `♥ ${entity.spouseName}` : (entity.isChild?.() ? t('insp.child') : t('insp.single'))}${entity.childrenCount > 0 ? ` · ${entity.childrenCount} ${t('insp.children')}` : ''}</strong></div>` : ''}
+                    ${entity.relic ? `<div class="insp-row"><span>${t('insp.relic')}</span><strong style="color:#ffd166">⚔ ${entity.relic.name} (+${entity.relic.atkBonus} · ${entity.relic.villageName} Y${entity.relic.year})</strong></div>` : ''}
                     <div class="insp-row"><span>${t('insp.gear')}</span><strong>${t(`gear.${entity.getGearTier?.(engine.ai) || 'wood'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
                     <div class="trait-editor-grid">${ALL_EDITABLE_TRAITS.map((id) => `<button type="button" class="trait-toggle${entity.traits.includes(id) ? ' is-on' : ''}" data-trait-id="${id}" title="${t(`trait.${id}`)}">${TRAIT_DEFS[id]?.icon ?? ''} ${t(`trait.${id}`)}</button>`).join('')}</div>
@@ -526,6 +544,25 @@ function init() {
         `);
 
         inspectorBody.innerHTML = sections.join('');
+        if (entity) {
+            const favBtn = document.getElementById('btnFavEntity');
+            if (favBtn) {
+                favBtn.addEventListener('click', () => {
+                    entity.isFavorite = !entity.isFavorite;
+                    renderInspector(tile, entity);
+                });
+            }
+            const renBtn = document.getElementById('btnRenameEntity');
+            if (renBtn) {
+                renBtn.addEventListener('click', () => {
+                    const next = window.prompt(t('insp.rename'), entity.name);
+                    if (next && next.trim()) {
+                        entity.name = next.trim().slice(0, 28);
+                        renderInspector(tile, entity);
+                    }
+                });
+            }
+        }
         if (avatarEntity) {
             const avatarCanvas = document.getElementById('inspAvatar');
             if (avatarCanvas) {

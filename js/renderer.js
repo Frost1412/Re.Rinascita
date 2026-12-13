@@ -1281,6 +1281,22 @@ export class Renderer {
                 const arch = RACES[v.race]?.archStyle || { wall: def.primaryColor, roof: def.roofColor, trim: v.color };
 
                 ctx.save();
+                if (b.ruined) {
+                    // WorldBox-inspired charred ruin silhouette preserving war/disaster storytelling!
+                    ctx.fillStyle = 'rgba(15, 12, 10, 0.34)';
+                    ctx.fillRect(px + 2, py + 12, 13, 4);
+                    ctx.fillStyle = '#2b2626';
+                    ctx.fillRect(px + 2, py + 6, 12, 8);
+                    ctx.fillStyle = '#4a4341';
+                    ctx.fillRect(px + 3, py + 5, 4, 8);
+                    ctx.fillRect(px + 10, py + 7, 3, 6);
+                    ctx.fillStyle = '#1a1616';
+                    ctx.fillRect(px + 6, py + 9, 4, 5);
+                    ctx.fillStyle = '#6c584c';
+                    ctx.fillRect(px + 2, py + 8, 9, 1);
+                    ctx.restore();
+                    continue;
+                }
                 if (!b.constructed) ctx.globalAlpha = 0.58;
 
                 // Subtle SE hue-shifted contact shadow (skip under bridges sitting on water!)
@@ -2775,6 +2791,12 @@ export class Renderer {
                 }
             }
 
+            if (e.isFavorite) {
+                ctx.fillStyle = '#ffd166';
+                ctx.fillRect(wx - 1, wy - 13, 3, 3);
+                ctx.fillStyle = '#fff8dc';
+                ctx.fillRect(wx, wy - 12, 1, 1);
+            }
             if (e.isChild?.()) {
                 ctx.save();
                 ctx.translate(wx, wy);

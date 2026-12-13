@@ -71,6 +71,7 @@ export class SaveManager {
                 hp: b.hp,
                 progress: b.progress,
                 constructed: b.constructed,
+                ruined: Boolean(b.ruined),
             })),
         }));
 
@@ -97,6 +98,8 @@ export class SaveManager {
             spouseName: e.spouseName ?? null,
             parentIds: Array.isArray(e.parentIds) ? [...e.parentIds] : [],
             childrenCount: e.childrenCount ?? 0,
+            isFavorite: Boolean(e.isFavorite),
+            relic: e.relic ? { ...e.relic } : null,
             personality: e.personality,
             leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
             hasReborn: Boolean(e.hasReborn),
@@ -263,6 +266,7 @@ export class SaveManager {
                         const b = new Building(sb.type, sb.x, sb.y, v.id, sb.constructed);
                         b.hp = sb.hp ?? b.maxHp;
                         b.progress = sb.progress ?? b.buildWork;
+                        b.ruined = Boolean(sb.ruined);
                         v.buildings.push(b);
                     }
                 }
@@ -318,6 +322,8 @@ export class SaveManager {
                 if (se.gender) e.gender = se.gender;
                 if (se.spouseName) e.spouseName = se.spouseName;
                 if (typeof se.childrenCount === 'number') e.childrenCount = se.childrenCount;
+                e.isFavorite = Boolean(se.isFavorite);
+                if (se.relic) e.relic = { ...se.relic };
                 if (se.personality !== undefined) e.personality = se.personality;
                 if (se.leaderStats) e.leaderStats = { ...e.leaderStats, ...se.leaderStats };
                 e.hasReborn = Boolean(se.hasReborn);
