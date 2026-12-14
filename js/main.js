@@ -11,6 +11,7 @@ import { SaveManager } from './saveManager.js?v=26.0';
 import { I18n } from './i18n.js?v=26.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
+import { mountTitleScreen } from './title/titleScreen.js?v=27.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 
 const TAB_CATEGORIES = Object.freeze({
@@ -313,16 +314,9 @@ function init() {
         });
     });
 
-    const loadingScreen = document.getElementById('loadingScreen');
-    const portalTransition = document.getElementById('portalTransition');
-    const loadingBar = document.getElementById('loadingBar');
-    const loadingText = document.getElementById('loadingText');
-    const btnEnterWorld = document.getElementById('btnEnterWorld');
-    const worldPreviewCanvas = document.getElementById('worldPreviewCanvas');
-    const btnRerollSeed = document.getElementById('btnRerollSeed');
-    const loadingPresetCards = document.querySelectorAll('.preset-card');
-
-    let currentLoaderKey = 'loading.step1';
+    const titleRoot = document.getElementById('titleScreen');
+    /** Multi-act title screen (js/title/titleScreen.js); mounted near the end of init(). */
+    let titleScreen = null;
     let toastTimer = null;
     const showToast = (msg) => {
         elToast.textContent = msg;
@@ -751,35 +745,6 @@ function init() {
         btnMusic.title = muted ? t('tip.bgmOff') : t('tip.bgmOn');
     };
 
-    let previewPreset = 'continents';
-    let previewSeed = Math.floor(Math.random() * 999999) + 1;
-    const previewCtx = worldPreviewCanvas.getContext('2d', { alpha: false });
-    previewCtx.imageSmoothingEnabled = false;
-
-    const renderWorldPreview = () => {
-        // Generate exact target world & downsample crisply to 80x80 mini-map preview
-        engine.world.generate(previewPreset, previewSeed);
-        const pw = worldPreviewCanvas.width;
-        const ph = worldPreviewCanvas.height;
-        const sx = engine.world.width / pw;
-        const sy = engine.world.height / ph;
-
-        for (let py = 0; py < ph; py++) {
-            const wy = Math.min(engine.world.height - 1, Math.floor(py * sy));
-            for (let px = 0; px < pw; px++) {
-                const wx = Math.min(engine.world.width - 1, Math.floor(px * sx));
-                const tile = engine.world.tiles[wy][wx];
-                previewCtx.fillStyle = PALETTE[tile.type] || '#132a38';
-                previewCtx.fillRect(px, py, 1, 1);
-            }
-        }
-        btnRerollSeed.textContent = `🎲 #${previewSeed}`;
-        presetSelect.value = previewPreset;
-        loadingPresetCards.forEach((c) => {
-            c.classList.toggle('is-active', c.dataset.preset === previewPreset);
-        });
-    };
-
     const presetIcons = {
         continents: '🌍', archipelago: '🏝', pangaea: '🗺', desert: '🏜',
         dragon: '🐉', heart: '♥', star: '✦', flag_vn: '★', flag_it: '❖',
@@ -807,15 +772,7 @@ function init() {
             btn.classList.toggle('is-active', btn.dataset.lang === i18n.lang);
         });
 
-        loadingText.textContent = t(currentLoaderKey);
-        const enterLbl = btnEnterWorld.querySelector('.enter-btn-label');
-        if (enterLbl) enterLbl.textContent = t('loading.enter');
-        else btnEnterWorld.textContent = t('loading.enter');
-        btnRerollSeed.title = t('loading.reroll');
-        loadingPresetCards.forEach((card) => {
-            const id = card.dataset.preset;
-            card.textContent = `${presetIcons[id] ?? '🌍'} ${getPresetLabel(id)}`;
-        });
+        titleScreen?.refreshTexts();
 
         lblYear.textContent = t('stat.year').slice(0, 1);
         lblBrush.textContent = t('label.brush');
@@ -1090,6 +1047,10 @@ function init() {
         try {
             await SaveManager.importFromJson(engine, file);
             presetSelect.value = engine.world.preset;
+            if (titleScreen?.isActive()) {
+                titleScreen.exit();
+                swoopIntoWorld();
+            }
             engine.audio.playClick();
             showToast(t('toast.imported'));
         } catch (err) {
@@ -1132,69 +1093,14 @@ function init() {
     });
 
     applyTranslations();
-    renderWorldPreview();
 
-    loadingPresetCards.forEach((card) => {
-        card.addEventListener('click', () => {
-            engine.audio.playPresetSelect?.();
-            previewPreset = card.dataset.preset;
-            renderWorldPreview();
-        });
-    });
-
-    btnRerollSeed.addEventListener('click', () => {
-        engine.audio.playRerollDice?.();
-        previewSeed = Math.floor(Math.random() * 999999) + 1;
-        renderWorldPreview();
-    });
-
-    // Loading screen sequence with Enter World trigger to unlock Web Audio & Lo-Fi BGM
-    const stages = [
-        { pct: 32, key: 'loading.step1' },
-        { pct: 68, key: 'loading.step2' },
-        { pct: 100, key: 'loading.step3' },
-    ];
-    let stageIdx = 0;
-    const stepLoader = () => {
-        const s = stages[stageIdx++];
-        if (!s) return;
-        currentLoaderKey = s.key;
-        loadingBar.style.width = `${s.pct}%`;
-        loadingText.textContent = t(s.key);
-        if (stageIdx < stages.length) {
-            setTimeout(stepLoader, 240);
-        } else {
-            btnEnterWorld.classList.remove('is-hidden');
-        }
-    };
-    stepLoader();
-
-    let enteringWorld = false;
-    const enterWorld = () => {
-        if (enteringWorld) return;
-        enteringWorld = true;
-
-        engine.audio.unlock();
-        if (!engine.audio.bgmMuted) {
-            engine.audio.startBgm();
-        }
-        engine.audio.playVillageFounded();
-
-        // Seed starter races & wildlife onto the exact previewed world!
-        engine.ai.seedStarterWorld();
+    // Camera swoop from a wide shot down into the freshly chosen world
+    const swoopIntoWorld = () => {
         engine.camera.fitToWorld();
         const targetZoom = engine.camera.zoom;
         const startZoom = Math.max(engine.camera.minZoom, targetZoom * 0.76);
         engine.camera.zoom = startZoom;
         engine.camera.clamp();
-
-        // Trigger golden portal flash & graceful loading card zoom-out
-        portalTransition.classList.remove('is-playing');
-        void portalTransition.offsetWidth; // Force reflow for clean replay
-        portalTransition.classList.add('is-playing');
-        loadingScreen.classList.add('is-entering');
-
-        // Smooth camera swoop-in (ease-out cubic) descending into the living world
         const swoopStart = performance.now();
         const swoopDuration = 1050;
         const animateSwoop = (now) => {
@@ -1205,101 +1111,54 @@ function init() {
             if (p < 1) requestAnimationFrame(animateSwoop);
         };
         requestAnimationFrame(animateSwoop);
-
-        setTimeout(() => {
-            loadingScreen.classList.add('is-done');
-            loadingScreen.classList.remove('is-entering');
-        }, 700);
     };
-    btnEnterWorld.addEventListener('click', enterWorld);
-    window.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !loadingScreen.classList.contains('is-done') && !btnEnterWorld.classList.contains('is-hidden')) {
-            enterWorld();
-        }
+
+    const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
+    const MANUAL_SAVE_KEY = 'worldbox_mini_save_v1';
+    const readLatestSave = () => {
+        try { return localStorage.getItem(AUTOSAVE_KEY) || localStorage.getItem(MANUAL_SAVE_KEY); } catch { return null; }
+    };
+
+    titleScreen = mountTitleScreen({
+        root: titleRoot,
+        engine,
+        i18n,
+        hasSave: () => Boolean(readLatestSave()),
+        onGenesis: (preset, seed) => {
+            engine.audio.unlock();
+            if (!engine.audio.bgmMuted) engine.audio.startBgm();
+            engine.regenerateWorld(preset, seed);
+            presetSelect.value = preset;
+            lastConfirmedPreset = preset;
+            swoopIntoWorld();
+        },
+        onContinue: () => {
+            const raw = readLatestSave();
+            if (!raw) return false;
+            try {
+                SaveManager.deserialize(engine, JSON.parse(raw));
+                presetSelect.value = engine.world.preset;
+                lastConfirmedPreset = engine.world.preset;
+                engine.audio.playLoadWhoosh?.();
+                swoopIntoWorld();
+                showToast(t('toast.loaded'));
+                return true;
+            } catch (err) {
+                showToast(`${t('toast.importFailed')}: ${err.message}`);
+                return false;
+            }
+        },
+        onLoadFile: () => fileImport.click(),
+        onLangChange: (lang) => {
+            if (i18n.setLang(lang)) applyTranslations();
+        },
     });
-
-    // Ambient golden motes & volcanic embers on the title screen (auto-stops on enter)
-    const fxCanvas = document.getElementById('loadingFxCanvas');
-    if (fxCanvas && loadingScreen) {
-        const fxCtx = fxCanvas.getContext('2d');
-        const resizeFx = () => {
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            fxCanvas.width = Math.floor(window.innerWidth * dpr);
-            fxCanvas.height = Math.floor(window.innerHeight * dpr);
-            fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        };
-        resizeFx();
-        window.addEventListener('resize', resizeFx);
-
-        const particles = [];
-        const totalMotes = 46;
-        for (let i = 0; i < totalMotes; i++) {
-            const isEmber = i < 16;
-            particles.push({
-                kind: isEmber ? 'ember' : 'mote',
-                x: isEmber ? (0.62 + Math.random() * 0.28) * window.innerWidth : Math.random() * window.innerWidth,
-                y: Math.random() * window.innerHeight,
-                r: isEmber ? (1.2 + Math.random() * 2.2) : (1.0 + Math.random() * 2.4),
-                vx: isEmber ? (-8 + Math.random() * 18) : (-6 + Math.random() * 12),
-                vy: isEmber ? -(18 + Math.random() * 28) : -(4 + Math.random() * 12),
-                phase: Math.random() * Math.PI * 2,
-                alpha: isEmber ? (0.45 + Math.random() * 0.5) : (0.2 + Math.random() * 0.45),
-            });
-        }
-
-        let fxLast = performance.now();
-        let fxRaf = 0;
-        const tickFx = (now) => {
-            if (loadingScreen.classList.contains('is-done')) {
-                window.removeEventListener('resize', resizeFx);
-                cancelAnimationFrame(fxRaf);
-                fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-                return;
-            }
-            const dt = Math.min(0.05, (now - fxLast) / 1000);
-            fxLast = now;
-            const w = window.innerWidth;
-            const h = window.innerHeight;
-            fxCtx.clearRect(0, 0, w, h);
-
-            for (let i = 0; i < particles.length; i++) {
-                const p = particles[i];
-                p.phase += dt * 1.9;
-                p.x += (p.vx + Math.sin(p.phase) * 9) * dt;
-                p.y += p.vy * dt;
-                if (p.y < -12) {
-                    p.y = h + 10;
-                    p.x = p.kind === 'ember' ? (0.60 + Math.random() * 0.30) * w : Math.random() * w;
-                }
-                if (p.x < -12) p.x = w + 10;
-                if (p.x > w + 12) p.x = -10;
-
-                const twinkle = 0.65 + 0.35 * Math.sin(p.phase * 2.1);
-                const a = p.alpha * twinkle;
-                fxCtx.beginPath();
-                fxCtx.arc(p.x, p.y, p.r * 2.1, 0, Math.PI * 2);
-                fxCtx.fillStyle = p.kind === 'ember'
-                    ? `rgba(255, 138, 52, ${(a * 0.36).toFixed(3)})`
-                    : `rgba(255, 224, 130, ${(a * 0.28).toFixed(3)})`;
-                fxCtx.fill();
-
-                fxCtx.beginPath();
-                fxCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-                fxCtx.fillStyle = p.kind === 'ember'
-                    ? `rgba(255, 206, 118, ${a.toFixed(3)})`
-                    : `rgba(255, 245, 200, ${a.toFixed(3)})`;
-                fxCtx.fill();
-            }
-            fxRaf = requestAnimationFrame(tickFx);
-        };
-        fxRaf = requestAnimationFrame(tickFx);
-    }
 
     // Photo Mode (F): hide/show all HUD chrome to admire the living pixel world
     window.addEventListener('keydown', (e) => {
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
         if (e.key === 'f' || e.key === 'F') {
-            if (!loadingScreen.classList.contains('is-done')) return;
+            if (titleScreen?.isActive()) return;
             document.body.classList.toggle('is-photo-mode');
             const on = document.body.classList.contains('is-photo-mode');
             if (!on) {
@@ -1315,7 +1174,7 @@ function init() {
 
     // Silent Autosave every 60 seconds once inside the live world
     setInterval(() => {
-        if (loadingScreen && loadingScreen.classList.contains('is-done') && engine.ai.entities.length > 0) {
+        if (!titleScreen?.isActive() && engine.ai.entities.length > 0) {
             SaveManager.saveAutosave(engine);
         }
     }, 60000);

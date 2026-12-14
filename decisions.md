@@ -1,0 +1,2 @@
+2026-12-15 — Title backdrop borrows the game's own Engine/worldCanvas (attach/detach overrides) — chosen world is exactly the one entered, no second simulation — rejected: separate Engine on its own canvas (double CPU, world mismatch on enter)
+2026-12-15 — Title CSS scoped under .tp with tp- keyframes; old loading CSS deleted — avoid leaking global button/html rules into HUD and keyframe name clashes (crestFloat, btnSheen) — rejected: keep both stylesheets unscoped

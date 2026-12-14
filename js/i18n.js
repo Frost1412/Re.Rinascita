@@ -9,6 +9,8 @@
  * and automatic browser language detection + localStorage persistence.
  */
 
+import { TITLE_STRINGS } from './title/titleStrings.js';
+
 const LANG_KEY = 're_rinascita_lang';
 
 export const SUPPORTED_LANGS = Object.freeze([
@@ -1527,6 +1529,14 @@ export const DICTIONARY = Object.freeze({
         'defense.allied_reinforcement': 'Soccorso Alleato',
     },
 });
+
+// Title-screen strings live in ./title/titleStrings.js and are exposed as `title.<key>`.
+for (const [lang, entries] of Object.entries(TITLE_STRINGS)) {
+    if (!DICTIONARY[lang]) continue;
+    for (const [key, value] of Object.entries(entries)) {
+        DICTIONARY[lang][`title.${key}`] = value;
+    }
+}
 
 export class I18n {
     constructor() {
