@@ -1,3 +1,4 @@
+import { nextSimId } from './simContext.js';
 /**
  * Village buildings: Town Hall, House, Farm, Watchtower, Mine.
  * Includes build costs, capacities, HP, and production metadata.
@@ -544,7 +545,6 @@ export const BUILDING_DEFS = Object.freeze({
     [BuildingType.GOLDEN_MONUMENT]:    { type: BuildingType.GOLDEN_MONUMENT, label: 'Golden Monument', maxHp: 450, popBonus: 2, cost: { wood: 12, stone: 34 }, buildWork: 68, primaryColor: '#ffd166', roofColor: '#fff3b0' },
 });
 
-let nextBuildingId = 1;
 
 export class Building {
     /**
@@ -556,7 +556,8 @@ export class Building {
      */
     constructor(type, x, y, villageId, constructed = true) {
         const def = BUILDING_DEFS[type];
-        this.id = nextBuildingId++;
+        if (!def) throw new Error(`Unknown building type: ${type}`);
+        this.id = nextSimId('building');
         this.type = type;
         this.x = x;
         this.y = y;
@@ -583,11 +584,12 @@ export class Building {
         return false;
     }
 
-    /** Applies damage and marks ruined when HP reaches 0; returns true if destroyed. */
+    /** Applies damage and marks ruined (no longer constructed) when HP reaches 0; returns true if destroyed. */
     takeDamage(amount) {
         this.hp = Math.max(0, this.hp - amount);
         if (this.hp <= 0) {
             this.ruined = true;
+            this.constructed = false;
             return true;
         }
         return false;
@@ -598,5 +600,13 @@ export class Building {
         if (this.ruined || !this.constructed) return false;
         this.hp = Math.min(this.maxHp, this.hp + amount);
         return this.hp >= this.maxHp;
+    }
+
+    /** Clears a ruin back into an empty construction site so builders raise it through the normal build flow. */
+    resetForRebuild() {
+        this.ruined = false;
+        this.constructed = false;
+        this.progress = 0;
+        this.hp = 1;
     }
 }

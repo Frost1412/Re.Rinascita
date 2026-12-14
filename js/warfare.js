@@ -9,8 +9,10 @@
  */
 
 import { BuildingType } from './building.js';
+import { TileType } from './config.js';
 import { RaceId } from './race.js';
 import { dist } from './pathfinding.js';
+import { simRandom, nextSimId } from './simContext.js';
 
 export const CombatClass = Object.freeze({
     VANGUARD: 'vanguard',
@@ -250,7 +252,7 @@ export const ALL_DEFENSIVE_DOCTRINE_IDS = Object.freeze(Object.keys(DEFENSIVE_DO
  */
 export function computeMilitaryPowerBonuses(village) {
     if (!village) return { hpMult: 1, dmgMult: 1, armor: 0 };
-    const count = (t) => village.countBuildings(t);
+    const count = (t) => village.countActive(t);
     const barracks = count(BuildingType.BARRACKS);
     const smithy = count(BuildingType.SMITHY) + count(BuildingType.FOUNDRY) + count(BuildingType.IRONWORKS);
     const keep = count(BuildingType.KEEP) + count(BuildingType.SKY_CITADEL) + count(BuildingType.GRAND_COLOSSEUM);
@@ -274,10 +276,10 @@ export function assignCombatClass(entity, village, existingSoldiers = []) {
     }
     const total = Math.max(1, existingSoldiers.length);
 
-    const hasArchery = village.countBuildings(BuildingType.ARCHERY_RANGE) > 0 || village.techLevel >= 2;
-    const hasStables = village.countBuildings(BuildingType.STABLES) > 0 || village.countBuildings(BuildingType.CORRAL) > 0 || village.techLevel >= 3;
-    const hasSiege = village.countBuildings(BuildingType.WORKSHOP) > 0 || village.countBuildings(BuildingType.CANNON_FOUNDRY) > 0 || village.countBuildings(BuildingType.FOUNDRY) > 0 || village.techLevel >= 2;
-    const hasMage = village.countBuildings(BuildingType.TEMPLE) > 0 || village.countBuildings(BuildingType.ACADEMY) > 0 || village.countBuildings(BuildingType.ARCANE_SPIRE) > 0;
+    const hasArchery = village.countActive(BuildingType.ARCHERY_RANGE) > 0 || village.techLevel >= 2;
+    const hasStables = village.countActive(BuildingType.STABLES) > 0 || village.countActive(BuildingType.CORRAL) > 0 || village.techLevel >= 3;
+    const hasSiege = village.countActive(BuildingType.WORKSHOP) > 0 || village.countActive(BuildingType.CANNON_FOUNDRY) > 0 || village.countActive(BuildingType.FOUNDRY) > 0 || village.techLevel >= 2;
+    const hasMage = village.countActive(BuildingType.TEMPLE) > 0 || village.countActive(BuildingType.ACADEMY) > 0 || village.countActive(BuildingType.ARCANE_SPIRE) > 0;
 
     // Race-flavored target composition ratios
     const targets = {
@@ -317,7 +319,7 @@ export function routeCrossesDeepWater(world, ax, ay, bx, by) {
     for (let i = 1; i < steps; i++) {
         const t = i / steps;
         const tile = world.getTile(Math.floor(ax + (bx - ax) * t), Math.floor(ay + (by - ay) * t));
-        if (tile && tile.type === 0) { // TileType.DEEP_WATER === 0
+        if (tile && tile.type === TileType.DEEP_WATER) {
             waterTiles++;
             if (waterTiles >= 2) return true;
         }
@@ -347,7 +349,7 @@ export function chooseOffensiveTactic(village, targetVillage, ai, lastTacticId =
     let best = allowed[0];
     let bestScore = -Infinity;
     for (const tac of allowed) {
-        let score = 10 + Math.random() * 14;
+        let score = 10 + simRandom() * 14;
         if (lastTacticId && tac.id === lastTacticId) score -= 18; // Adapt tactic between waves!
         if (crossesSea && tac.preferNaval) score += 28;
         if (enemyTowers + enemyWalls >= 2 && (tac.siegeMult || 1) >= 1.6) score += 22;
@@ -379,7 +381,7 @@ export function chooseDefensiveDoctrine(village, attackers, defenders, ai) {
     if (hallHpRatio < 0.65 || (village.captureProgress || 0) >= 22) {
         return DEFENSIVE_DOCTRINES.militia_levy;
     }
-    if (hasAllies && ratio < 0.85 && Math.random() < 0.55) {
+    if (hasAllies && ratio < 0.85 && simRandom() < 0.55) {
         return DEFENSIVE_DOCTRINES.allied_reinforcement;
     }
     if (village.race === RaceId.ORC && ratio >= 0.7) {
@@ -397,7 +399,6 @@ export function chooseDefensiveDoctrine(village, attackers, defenders, ai) {
     return ratio < 0.6 ? DEFENSIVE_DOCTRINES.guerrilla_harass : DEFENSIVE_DOCTRINES.fortress_stand;
 }
 
-let nextCampaignId = 1;
 
 /**
  * Active coordinated military Campaign (ArmyGroup) belonging to an attacking village.
@@ -405,7 +406,7 @@ let nextCampaignId = 1;
  */
 export class ArmyGroup {
     constructor(village, targetVillage, tactic, isNaval = false) {
-        this.id = nextCampaignId++;
+        this.id = nextSimId('campaign');
         this.villageId = village.id;
         this.kingdomId = village.kingdomId;
         this.targetVillageId = targetVillage.id;

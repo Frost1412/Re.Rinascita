@@ -4,7 +4,7 @@
  * a new "shot" (a village, a coastline, a mountain range, an old forest, or a
  * slow overview) with a gentle dolly, and cycles a time-of-day mood.
  */
-import { CONFIG, TileType } from '../config.js?v=26.0';
+import { CONFIG, TileType } from '../config.js';
 
 const SHOT_KINDS = ['village', 'coast', 'village', 'mountain', 'forest', 'overview'];
 const TIMES_OF_DAY = ['dawn', 'noon', 'dusk', 'night'];

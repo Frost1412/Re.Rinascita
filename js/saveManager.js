@@ -1,23 +1,132 @@
 /**
  * World serialization manager supporting LocalStorage Save/Load (with autosave & slots)
  * and JSON file Export/Import for RE.Rinascita.
+ *
+ * Loading is validate-then-swap: the whole payload is validated and rebuilt into fresh objects
+ * first; the live world/AI are only touched once that succeeded, so a corrupt or foreign save
+ * leaves the running world exactly as it was.
  */
 
-import { TileType } from './config.js';
+import { TileType, WORLD_PRESETS } from './config.js';
+import { RACES, WORLD_AGES } from './race.js';
+import { MAX_TECH_TIER } from './techTree.js';
+import { CombatClass } from './warfare.js';
 import { Village } from './village.js';
-import { Building } from './building.js';
-import { Entity } from './entity.js';
+import { Building, BUILDING_DEFS } from './building.js';
+import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
+import { IdCounters, createSimRng, withSimIds, withSimRng, windAngleForSeed } from './simContext.js';
 
 const STORAGE_KEY = 'worldbox_mini_save_v1';
 const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
 
+/** Current save format. v5 adds building/vessel ids, tile paving/stilts/clearing, chronicle & war state. */
+export const SAVE_VERSION = 5;
+
 // Compact integer mapping to keep save files small & fast
 const TYPE_LIST = Object.values(TileType);
 const TYPE_TO_IDX = new Map(TYPE_LIST.map((t, i) => [t, i]));
+const PRESET_IDS = new Set(WORLD_PRESETS.map((p) => p.id));
+const UNIT_CLASSES = new Set(Object.values(CombatClass));
+const VESSEL_KINDS = new Set(['fishing', 'trader', 'expedition', 'ferry', 'warship']);
+const VESSEL_STATES = new Set(['docked', 'boarding', 'outbound', 'returning']);
+const REST_REASONS = new Set(['sleep', 'eat', 'heal', 'flee', 'routed']);
+const DEFAULT_RESOURCE_AMOUNT = 4;
+
+/** Village constructor only needs getTile/markDirty; a stub keeps it from claiming live tiles. */
+const DETACHED_WORLD = Object.freeze({ getTile: () => null, markDirty() {} });
+
+/** Thrown for any payload that fails validation; the live world is untouched when this is raised. */
+export class SaveValidationError extends Error {
+    constructor(message) {
+        super(`Corrupt save: ${message}`);
+        this.name = 'SaveValidationError';
+    }
+}
+
+/** Thrown by loadFromLocalStorage when no save exists (distinct from a corrupt save). */
+export class NoSaveError extends Error {
+    constructor() {
+        super('No saved world found in LocalStorage.');
+        this.name = 'NoSaveError';
+        this.code = 'NO_SAVE';
+    }
+}
+
+// ----------------------------------------------------------------------------------------------
+// Validation helpers
+// ----------------------------------------------------------------------------------------------
+
+const fail = (msg) => {
+    throw new SaveValidationError(msg);
+};
+const isObj = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
+const isFiniteNum = (n) => typeof n === 'number' && Number.isFinite(n);
+const absent = (v) => v === undefined || v === null;
+
+/** Optional finite number: undefined/null -> fallback; anything else must be finite. */
+function num(obj, key, ctx, fallback) {
+    const v = obj[key];
+    if (absent(v)) return fallback;
+    if (!isFiniteNum(v)) fail(`${ctx}.${key} is not a finite number (${String(v)})`);
+    return v;
+}
+function reqNum(obj, key, ctx) {
+    const v = obj[key];
+    if (!isFiniteNum(v)) fail(`${ctx}.${key} is missing or not a finite number (${String(v)})`);
+    return v;
+}
+function int(obj, key, ctx, fallback) {
+    const v = num(obj, key, ctx, fallback);
+    if (v !== fallback && !Number.isInteger(v)) fail(`${ctx}.${key} is not an integer (${v})`);
+    return v;
+}
+function str(obj, key, ctx, fallback) {
+    const v = obj[key];
+    if (absent(v) || v === '') return fallback;
+    if (typeof v !== 'string') fail(`${ctx}.${key} is not a string`);
+    return v;
+}
+function arr(obj, key, ctx) {
+    const v = obj[key];
+    if (absent(v)) return [];
+    if (!Array.isArray(v)) fail(`${ctx}.${key} must be an array`);
+    return v;
+}
+/** Merges finite numeric values from `src` into a copy of `defaults` (only known keys; negatives clamp to 0). */
+function numberBag(src, defaults, ctx) {
+    const out = { ...defaults };
+    if (absent(src)) return out;
+    if (!isObj(src)) fail(`${ctx} must be an object`);
+    for (const k of Object.keys(defaults)) {
+        if (absent(src[k])) continue;
+        if (!isFiniteNum(src[k])) fail(`${ctx}.${k} is not a finite number (${String(src[k])})`);
+        out[k] = Math.max(0, src[k]);
+    }
+    return out;
+}
+function sanitizeEvents(list, ctx, cap) {
+    if (absent(list)) return [];
+    if (!Array.isArray(list)) fail(`${ctx} must be an array`);
+    const out = [];
+    for (const ev of list.slice(0, cap)) {
+        if (!isObj(ev) || typeof ev.textKey !== 'string') fail(`${ctx} entry is malformed`);
+        out.push({
+            year: isFiniteNum(ev.year) ? ev.year : 1,
+            icon: typeof ev.icon === 'string' ? ev.icon : '',
+            textKey: ev.textKey,
+            payload: typeof ev.payload === 'string' || isFiniteNum(ev.payload) ? ev.payload : '',
+            x: isFiniteNum(ev.x) ? ev.x : null,
+            y: isFiniteNum(ev.y) ? ev.y : null,
+        });
+    }
+    return out;
+}
+
+const round2 = (n) => Number((n ?? 0).toFixed(2));
 
 export class SaveManager {
-    /** Serializes the full engine state (world grid, villages, entities) to a plain object. */
+    /** Serializes the full engine state (world grid, villages, entities, vessels) to a plain object. */
     static serialize(engine) {
         const w = engine.world;
         const ai = engine.ai;
@@ -25,18 +134,33 @@ export class SaveManager {
         const types = new Array(w.width * w.height);
         const elev = new Array(w.width * w.height);
         const resources = [];
+        const amounts = [];
         const blood = [];
+        const paved = [];
+        const stilts = [];
+        const cleared = [];
         let idx = 0;
         for (let y = 0; y < w.height; y++) {
             for (let x = 0; x < w.width; x++) {
                 const t = w.tiles[y][x];
                 types[idx] = TYPE_TO_IDX.get(t.type) ?? 0;
                 elev[idx] = Math.round(t.elevation * 100);
-                if (t.resource) resources.push([idx, t.resource, t.resourceAmount ?? 4]);
+                if (t.resource) resources.push([idx, t.resource, t.resourceAmount ?? DEFAULT_RESOURCE_AMOUNT]);
+                else if (isFiniteNum(t.resourceAmount) && t.resourceAmount !== DEFAULT_RESOURCE_AMOUNT) amounts.push([idx, t.resourceAmount]);
                 if (t.blood > 0) blood.push([idx, t.blood]);
+                if (t.paved > 0) paved.push([idx, t.paved]);
+                if (t.hasStilts) stilts.push(idx);
+                if (t.cleared) cleared.push(idx);
                 idx++;
             }
         }
+
+        // Only write references that resolve, so our own saves always pass strict (v5) validation.
+        const liveVillageIds = new Set(ai.villages.map((v) => v.id));
+        const liveBuildingIds = new Set();
+        for (const v of ai.villages) for (const b of v.buildings) liveBuildingIds.add(b.id);
+        const liveEntityIds = new Set(ai.entities.map((e) => e.id));
+        const bRef = (id) => (id != null && liveBuildingIds.has(id) ? id : null);
 
         const villages = ai.villages.map((v) => ({
             id: v.id,
@@ -55,17 +179,38 @@ export class SaveManager {
             stability: v.stability,
             rulerStatus: v.rulerStatus,
             successionCount: v.successionCount,
+            leaderId: v.leaderId ?? null,
             leaderName: v.leaderName,
             leaderRating: v.leaderRating,
             lastLeaderId: v.lastLeaderId ?? null,
             activeDecree: v.activeDecree || 'expand_realm',
             taxRate: v.taxRate || 'normal',
+            doctrine: v.doctrine ?? null,
+            bloodFeuds: v.bloodFeuds ? Array.from(v.bloodFeuds) : [],
+            warTargetVillageId: v.warTargetVillageId ?? null,
+            reliefTargetVillageId: v.reliefTargetVillageId ?? null,
+            warTimer: v.warTimer ?? 0,
+            captureProgress: v.captureProgress ?? 0,
+            capturingKingdomId: v.capturingKingdomId ?? null,
+            activeDefense: v.activeDefense ?? null,
+            lastTacticId: v.lastTacticId ?? null,
+            festivalSeason: v.festivalSeason ?? -1,
+            timers: {
+                expansion: v.expansionTimer ?? 0,
+                growth: v.growthTimer ?? 0,
+                plan: v.planTimer ?? 0,
+                trade: v.tradeTimer ?? 0,
+                decree: v.decreeTimer ?? 0,
+                task: v.taskTimer ?? 0,
+            },
+            exploredCells: v.exploredCells ? Array.from(v.exploredCells) : [],
             trust: v.trust ? Array.from(v.trust.entries()) : [],
             knownNodes: Array.isArray(v.knownNodes) ? v.knownNodes.slice(0, 48) : [],
             resources: { ...v.resources },
             tiles: Array.from(v.tiles),
             diplomacy: Array.from(v.diplomacy.entries()),
             buildings: v.buildings.map((b) => ({
+                id: b.id,
                 type: b.type,
                 x: b.x,
                 y: b.y,
@@ -80,11 +225,12 @@ export class SaveManager {
             id: e.id,
             race: e.race,
             name: e.name,
-            x: Number(e.x.toFixed(2)),
-            y: Number(e.y.toFixed(2)),
+            x: round2(e.x),
+            y: round2(e.y),
             hp: Math.round(e.hp),
             maxHp: e.maxHp,
-            age: Number(e.age.toFixed(2)),
+            age: round2(e.age),
+            maxAge: round2(e.maxAge),
             hunger: Math.round(e.hunger),
             kills: e.kills,
             level: e.level,
@@ -101,39 +247,59 @@ export class SaveManager {
             childrenCount: e.childrenCount ?? 0,
             isFavorite: Boolean(e.isFavorite),
             relic: e.relic ? { ...e.relic } : null,
-            homeBuildingId: e.homeBuildingId ?? null,
-            workBuildingId: e.workBuildingId ?? null,
+            homeBuildingId: bRef(e.homeBuildingId),
+            workBuildingId: bRef(e.workBuildingId),
+            corralId: bRef(e.corralId),
             clanName: e.clanName ?? null,
             guild: e.guild ?? null,
             personality: e.personality,
             leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
             hasReborn: Boolean(e.hasReborn),
-            poisonTimer: Number((e.poisonTimer ?? 0).toFixed(2)),
-            frozenTimer: Number((e.frozenTimer ?? 0).toFixed(2)),
+            poisonTimer: round2(e.poisonTimer),
+            frozenTimer: round2(e.frozenTimer),
+            routedTimer: round2(e.routedTimer),
             isBannerBearer: Boolean(e.isBannerBearer),
+            unitClass: e.unitClass ?? null,
+            isMilitia: Boolean(e.isMilitia),
+            armor: e.armor ?? 0,
             variant: e.variant ?? 0,
             traits: [...e.traits],
             infected: e.infected,
-            villageId: e.villageId,
+            villageId: e.villageId != null && liveVillageIds.has(e.villageId) ? e.villageId : null,
             inventory: { ...e.inventory },
+            // Only REST is resumable without a target; every other activity restarts from IDLE.
+            resting: e.state === EntityState.REST,
+            restReason: e.state === EntityState.REST ? (e.memory?.restReason ?? null) : null,
+            fatigue: round2(e.memory?.fatigue),
+            morale: round2(e.memory?.morale ?? 70),
         }));
 
-        const vessels = (ai.vessels || []).map((s) => ({
+        const vessels = (ai.vessels || []).filter((s) => liveVillageIds.has(s.villageId)).map((s) => ({
+            id: s.id,
             race: s.race,
             kind: s.kind,
             villageId: s.villageId,
-            x: Number(s.x.toFixed(2)),
-            y: Number(s.y.toFixed(2)),
-            homeX: Number(s.homeX.toFixed(2)),
-            homeY: Number(s.homeY.toFixed(2)),
-            tx: Number(s.tx.toFixed(2)),
-            ty: Number(s.ty.toFixed(2)),
+            x: round2(s.x),
+            y: round2(s.y),
+            homeX: round2(s.homeX),
+            homeY: round2(s.homeY),
+            tx: round2(s.tx),
+            ty: round2(s.ty),
             state: s.state,
+            timer: round2(s.timer),
+            hp: s.hp,
+            facing: s.facing ?? 1,
+            passengers: Array.isArray(s.passengers) ? s.passengers.filter((id) => liveEntityIds.has(id)) : [],
+            targetVillageId: s.targetVillageId ?? null,
+            beachhead: s.beachhead ? { x: s.beachhead.x, y: s.beachhead.y } : null,
+            bombardTimer: round2(s.bombardTimer),
+            targetResource: s.targetResource ?? null,
+            targetLand: s.targetLand ? { x: s.targetLand.x, y: s.targetLand.y } : null,
             cargo: { ...s.cargo },
         }));
 
         return {
-            version: 4,
+            version: SAVE_VERSION,
             savedAt: new Date().toISOString(),
             world: {
                 width: w.width,
@@ -141,14 +307,22 @@ export class SaveManager {
                 seed: w.seed,
                 preset: w.preset,
                 tickCount: w.tickCount,
+                rngState: w.rng ? w.rng.state >>> 0 : undefined,
                 ageIndex: w.ageIndex,
+                ageTimer: w.ageTimer ?? 0,
                 seasonPhase: w.seasonPhase,
                 seasonTimer: w.seasonTimer,
                 laws: { ...w.laws },
                 types,
                 elev,
                 resources,
+                amounts,
                 blood,
+                paved,
+                stilts,
+                cleared,
+                majorEvents: Array.isArray(w.majorEvents) ? w.majorEvents.slice(0, 80) : [],
+                activityEvents: Array.isArray(w.activityEvents) ? w.activityEvents.slice(0, 40) : [],
             },
             villages,
             entities,
@@ -156,239 +330,527 @@ export class SaveManager {
         };
     }
 
-    /** Restores a serialized object back into the running Engine. */
+    /**
+     * Restores a serialized object into the running Engine. Validates and rebuilds everything first;
+     * throws (SaveValidationError) without touching the live world when the payload is unusable.
+     */
     static deserialize(engine, data) {
-        if (!data || !data.world || !Array.isArray(data.world.types)) {
-            throw new Error('Invalid RE.Rinascita save format.');
+        const state = SaveManager.buildState(engine.world, data);
+        SaveManager._commit(engine, state);
+        engine.camera?.fitToWorld?.();
+    }
+
+    /**
+     * Validates `data` against `world` and builds fresh Village/Building/Entity/Vessel objects plus
+     * per-tile arrays. Pure with respect to the live world/AI: objects get ids from a fresh
+     * IdCounters (returned as state.ids) and constructor rolls use a throw-away RNG stream.
+     */
+    static buildState(world, data) {
+        const ids = new IdCounters();
+        const seedHint = isObj(data) && isObj(data.world) && Number.isInteger(data.world.seed) ? data.world.seed : 1;
+        const scratchRng = createSimRng(seedHint ^ 0x5bd1e995);
+        const state = withSimRng(scratchRng, () => withSimIds(ids, () => SaveManager._buildState(world, data)));
+        state.ids = ids;
+        return state;
+    }
+
+    static _buildState(world, data) {
+        if (!isObj(data) || !isObj(data.world)) fail('missing world payload');
+        const version = data.version === undefined ? 1 : data.version;
+        if (!Number.isInteger(version) || version < 1 || version > SAVE_VERSION) {
+            fail(`unsupported save version ${JSON.stringify(data.version)}`);
+        }
+        const strictRefs = version >= 5;
+        const sw = data.world;
+        const W = world.width;
+        const H = world.height;
+        const N = W * H;
+
+        if (sw.width !== W || sw.height !== H) {
+            throw new SaveValidationError(`incompatible grid size (${sw.width}x${sw.height}, expected ${W}x${H})`);
         }
 
+        // ---- World scalars ----
+        const ageIndex = int(sw, 'ageIndex', 'world', 0);
+        if (ageIndex < 0 || ageIndex >= WORLD_AGES.length) fail(`world.ageIndex out of range (${ageIndex})`);
+        const seasonPhase = int(sw, 'seasonPhase', 'world', 0);
+        if (seasonPhase < 0 || seasonPhase > 3) fail(`world.seasonPhase out of range (${seasonPhase})`);
+        const laws = {};
+        if (!absent(sw.laws)) {
+            if (!isObj(sw.laws)) fail('world.laws must be an object');
+            for (const k of Object.keys(world.laws)) {
+                if (typeof sw.laws[k] === 'boolean') laws[k] = sw.laws[k];
+            }
+        }
+        const preset = typeof sw.preset === 'string' && PRESET_IDS.has(sw.preset) ? sw.preset : 'continents';
+        const ws = {
+            seed: int(sw, 'seed', 'world', world.seed),
+            preset,
+            tickCount: Math.max(0, int(sw, 'tickCount', 'world', 0)),
+            rngState: null,
+            ageIndex,
+            ageTimer: Math.max(0, num(sw, 'ageTimer', 'world', 0)),
+            seasonPhase,
+            seasonTimer: Math.max(0, num(sw, 'seasonTimer', 'world', 0)),
+            laws,
+            majorEvents: sanitizeEvents(sw.majorEvents, 'world.majorEvents', 80),
+            activityEvents: sanitizeEvents(sw.activityEvents, 'world.activityEvents', 40),
+        };
+
+        // Optional (added within v5): seeded simulation RNG state. Absent -> reseed from seed + tickCount.
+        if (!absent(sw.rngState)) {
+            const rs = sw.rngState;
+            if (!Number.isInteger(rs) || rs < 0 || rs > 0xffffffff) fail(`world.rngState is not a uint32 (${String(rs)})`);
+            ws.rngState = rs;
+        }
+
+        // ---- Terrain ----
+        if (!Array.isArray(sw.types)) fail('world.types must be an array');
+        if (sw.types.length !== N) fail(`terrain length ${sw.types.length}, expected ${N}`);
+        const tileType = new Array(N);
+        for (let i = 0; i < N; i++) {
+            const ti = sw.types[i];
+            if (!Number.isInteger(ti) || ti < 0 || ti >= TYPE_LIST.length) fail(`unknown tile type ${JSON.stringify(ti)} at ${i}`);
+            tileType[i] = TYPE_LIST[ti];
+        }
+        const elevation = new Float64Array(N).fill(0.5);
+        if (!absent(sw.elev)) {
+            if (!Array.isArray(sw.elev) || sw.elev.length !== N) fail('world.elev length mismatch');
+            for (let i = 0; i < N; i++) {
+                const ev = sw.elev[i];
+                if (absent(ev)) continue;
+                if (!isFiniteNum(ev)) fail(`world.elev[${i}] is not a finite number`);
+                elevation[i] = Math.max(0, Math.min(1, ev / 100));
+            }
+        }
+        const checkIdx = (i, ctx) => {
+            if (!Number.isInteger(i) || i < 0 || i >= N) fail(`${ctx} tile index ${JSON.stringify(i)} out of bounds`);
+            return i;
+        };
+        const resource = new Array(N).fill(null);
+        const resourceAmount = new Array(N).fill(DEFAULT_RESOURCE_AMOUNT);
+        for (const entry of arr(sw, 'resources', 'world')) {
+            if (!Array.isArray(entry)) fail('world.resources entry is malformed');
+            const [ri, rType, rAmt] = entry;
+            checkIdx(ri, 'world.resources');
+            if (typeof rType !== 'string') fail('world.resources type must be a string');
+            if (!absent(rAmt) && !isFiniteNum(rAmt)) fail('world.resources amount is not finite');
+            resource[ri] = rType;
+            if (isFiniteNum(rAmt)) resourceAmount[ri] = rAmt;
+        }
+        for (const entry of arr(sw, 'amounts', 'world')) {
+            if (!Array.isArray(entry) || !isFiniteNum(entry[1])) fail('world.amounts entry is malformed');
+            resourceAmount[checkIdx(entry[0], 'world.amounts')] = entry[1];
+        }
+        const blood = new Array(N).fill(0);
+        for (const entry of arr(sw, 'blood', 'world')) {
+            if (!Array.isArray(entry) || !isFiniteNum(entry[1])) fail('world.blood entry is malformed');
+            blood[checkIdx(entry[0], 'world.blood')] = entry[1];
+        }
+        const paved = new Array(N).fill(0);
+        for (const entry of arr(sw, 'paved', 'world')) {
+            if (!Array.isArray(entry) || !Number.isInteger(entry[1]) || entry[1] < 0 || entry[1] > 3) fail('world.paved entry is malformed');
+            paved[checkIdx(entry[0], 'world.paved')] = entry[1];
+        }
+        const stilts = new Uint8Array(N);
+        for (const i of arr(sw, 'stilts', 'world')) stilts[checkIdx(i, 'world.stilts')] = 1;
+        const cleared = new Uint8Array(N);
+        for (const i of arr(sw, 'cleared', 'world')) cleared[checkIdx(i, 'world.cleared')] = 1;
+        const zoneOwner = new Array(N).fill(null);
+
+        const parseTileKey = (key, ctx) => {
+            if (typeof key !== 'string') fail(`${ctx} tile key ${JSON.stringify(key)} is not a string`);
+            const m = /^(\d+),(\d+)$/.exec(key);
+            if (!m) fail(`${ctx} tile key "${key}" is malformed`);
+            const x = Number(m[1]);
+            const y = Number(m[2]);
+            if (x >= W || y >= H) fail(`${ctx} tile key "${key}" out of bounds`);
+            return y * W + x;
+        };
+        const inBoundsCell = (x, y) => Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < W && y < H;
+        const inBoundsPos = (x, y) => x >= 0 && y >= 0 && x <= W && y <= H;
+
+        // ---- Villages: pass 1 (validate & index ids) ----
+        const savedVillages = arr(data, 'villages', 'save');
+        const savedEntities = arr(data, 'entities', 'save');
+        const savedVessels = arr(data, 'vessels', 'save');
+        const oldVillageIds = new Set();
+        const oldBuildingIds = new Set();
+        for (let i = 0; i < savedVillages.length; i++) {
+            const sv = savedVillages[i];
+            const ctx = `villages[${i}]`;
+            if (!isObj(sv)) fail(`${ctx} is not an object`);
+            const vid = int(sv, 'id', ctx, undefined);
+            if (vid === undefined) fail(`${ctx}.id is missing`);
+            if (oldVillageIds.has(vid)) fail(`${ctx}.id ${vid} is duplicated`);
+            oldVillageIds.add(vid);
+            const raceDef = RACES[sv.race];
+            if (!raceDef || !raceDef.isCivilized || !Array.isArray(raceDef.namePrefixes)) fail(`${ctx}.race "${sv.race}" is not a known civilized race`);
+            if (!inBoundsCell(sv.centerX, sv.centerY)) fail(`${ctx} center (${sv.centerX},${sv.centerY}) out of bounds`);
+            const tl = int(sv, 'techLevel', ctx, 1);
+            if (tl < 1 || tl > MAX_TECH_TIER) fail(`${ctx}.techLevel out of range (${tl})`);
+            for (const k of ['techPoints', 'stability', 'successionCount', 'leaderRating', 'warTimer', 'captureProgress', 'festivalSeason']) num(sv, k, ctx, 0);
+            if (!absent(sv.timers)) {
+                if (!isObj(sv.timers)) fail(`${ctx}.timers must be an object`);
+                for (const k of Object.keys(sv.timers)) num(sv.timers, k, `${ctx}.timers`, 0);
+            }
+            for (const key of arr(sv, 'tiles', ctx)) parseTileKey(key, ctx);
+            for (const pair of arr(sv, 'diplomacy', ctx)) {
+                if (!Array.isArray(pair) || (pair[1] !== 'peace' && pair[1] !== 'war')) fail(`${ctx}.diplomacy entry is malformed`);
+            }
+            for (const pair of arr(sv, 'trust', ctx)) {
+                if (!Array.isArray(pair) || !isFiniteNum(pair[1])) fail(`${ctx}.trust entry is malformed`);
+            }
+            const buildings = arr(sv, 'buildings', ctx);
+            for (let j = 0; j < buildings.length; j++) {
+                const sb = buildings[j];
+                const bctx = `${ctx}.buildings[${j}]`;
+                if (!isObj(sb)) fail(`${bctx} is not an object`);
+                if (typeof sb.type !== 'string' || !BUILDING_DEFS[sb.type]) fail(`${bctx}.type "${sb.type}" is not a known building type`);
+                if (!inBoundsCell(sb.x, sb.y)) fail(`${bctx} position (${sb.x},${sb.y}) out of bounds`);
+                num(sb, 'hp', bctx, 0);
+                num(sb, 'progress', bctx, 0);
+                const bid = int(sb, 'id', bctx, undefined);
+                if (bid !== undefined) {
+                    if (oldBuildingIds.has(bid)) fail(`${bctx}.id ${bid} is duplicated`);
+                    oldBuildingIds.add(bid);
+                } else if (strictRefs) {
+                    fail(`${bctx}.id is missing`);
+                }
+            }
+        }
+
+        // ---- Entities & vessels: validate ----
+        const oldEntityIds = new Set();
+        for (let i = 0; i < savedEntities.length; i++) {
+            const se = savedEntities[i];
+            const ctx = `entities[${i}]`;
+            if (!isObj(se)) fail(`${ctx} is not an object`);
+            if (typeof se.race !== 'string' || !RACES[se.race]) fail(`${ctx}.race "${se.race}" is not a known race`);
+            const x = reqNum(se, 'x', ctx);
+            const y = reqNum(se, 'y', ctx);
+            if (!inBoundsPos(x, y)) fail(`${ctx} position (${x},${y}) out of bounds`);
+            const eid = int(se, 'id', ctx, undefined);
+            if (eid !== undefined) {
+                if (oldEntityIds.has(eid)) fail(`${ctx}.id ${eid} is duplicated`);
+                oldEntityIds.add(eid);
+            }
+            for (const k of ['hp', 'maxHp', 'age', 'maxAge', 'hunger', 'kills', 'level', 'xp', 'skillLevel', 'skillXp',
+                'childrenCount', 'poisonTimer', 'frozenTimer', 'routedTimer', 'armor', 'variant', 'fatigue', 'morale']) {
+                num(se, k, ctx, 0);
+            }
+            if (!absent(se.villageId)) {
+                if (!Number.isInteger(se.villageId)) fail(`${ctx}.villageId is not an integer`);
+                if (strictRefs && !oldVillageIds.has(se.villageId)) fail(`${ctx}.villageId ${se.villageId} does not exist`);
+            }
+            if (strictRefs) {
+                for (const k of ['homeBuildingId', 'workBuildingId']) {
+                    if (!absent(se[k]) && !oldBuildingIds.has(se[k])) fail(`${ctx}.${k} ${se[k]} does not exist`);
+                }
+            }
+            if (!absent(se.unitClass) && !UNIT_CLASSES.has(se.unitClass)) fail(`${ctx}.unitClass "${se.unitClass}" is unknown`);
+            if (!absent(se.traits) && (!Array.isArray(se.traits) || se.traits.some((t) => typeof t !== 'string'))) fail(`${ctx}.traits is malformed`);
+            if (!absent(se.parentIds) && !Array.isArray(se.parentIds)) fail(`${ctx}.parentIds must be an array`);
+            numberBag(se.inventory, { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, herb: 0 }, `${ctx}.inventory`);
+        }
+        const oldVesselIds = new Set();
+        for (let i = 0; i < savedVessels.length; i++) {
+            const ss = savedVessels[i];
+            const ctx = `vessels[${i}]`;
+            if (!isObj(ss)) fail(`${ctx} is not an object`);
+            if (typeof ss.race !== 'string' || !RACES[ss.race]) fail(`${ctx}.race "${ss.race}" is not a known race`);
+            if (!VESSEL_KINDS.has(ss.kind)) fail(`${ctx}.kind "${ss.kind}" is unknown`);
+            if (!absent(ss.state) && !VESSEL_STATES.has(ss.state)) fail(`${ctx}.state "${ss.state}" is unknown`);
+            const x = reqNum(ss, 'x', ctx);
+            const y = reqNum(ss, 'y', ctx);
+            if (!inBoundsPos(x, y)) fail(`${ctx} position out of bounds`);
+            for (const k of ['homeX', 'homeY', 'tx', 'ty', 'timer', 'hp', 'facing', 'bombardTimer']) num(ss, k, ctx, 0);
+            if (strictRefs && !oldVillageIds.has(ss.villageId)) fail(`${ctx}.villageId ${ss.villageId} does not exist`);
+            const sid = int(ss, 'id', ctx, undefined);
+            if (sid !== undefined) {
+                if (oldVesselIds.has(sid)) fail(`${ctx}.id ${sid} is duplicated`);
+                oldVesselIds.add(sid);
+            }
+            if (!absent(ss.passengers) && (!Array.isArray(ss.passengers) || ss.passengers.some((p) => !Number.isInteger(p)))) fail(`${ctx}.passengers is malformed`);
+            if (strictRefs) {
+                for (const p of ss.passengers || []) if (!oldEntityIds.has(p)) fail(`${ctx}.passengers -> missing entity ${p}`);
+            }
+            numberBag(ss.cargo, { fish: 0, pearl: 0, kelp: 0, gold: 0 }, `${ctx}.cargo`);
+        }
+
+        // ================== Build (validation passed; construct fresh objects) ==================
+        const villageIdMap = new Map();
+        const buildingIdMap = new Map();
+        const villages = [];
+        for (const sv of savedVillages) {
+            const v = new Village(sv.race, sv.centerX, sv.centerY, DETACHED_WORLD);
+            villageIdMap.set(sv.id, v.id);
+            villages.push(v);
+        }
+        const mapVillage = (oldId) => (absent(oldId) ? null : (villageIdMap.get(oldId) ?? null));
+
+        for (let i = 0; i < savedVillages.length; i++) {
+            const sv = savedVillages[i];
+            const v = villages[i];
+            const ctx = `villages[${i}]`;
+            v.tiles = new Set();
+            v.buildings = [];
+            v.name = str(sv, 'name', ctx, v.name);
+            v.color = str(sv, 'color', ctx, v.color);
+            v.techLevel = int(sv, 'techLevel', ctx, 1);
+            v.techPoints = num(sv, 'techPoints', ctx, 0);
+            v.hasBoats = Boolean(sv.hasBoats);
+            v.dynastyName = str(sv, 'dynastyName', ctx, v.dynastyName);
+            v.kingdomName = str(sv, 'kingdomName', ctx, v.kingdomName);
+            if (typeof sv.isCapital === 'boolean') v.isCapital = sv.isCapital;
+            v.stability = num(sv, 'stability', ctx, v.stability);
+            v.rulerStatus = str(sv, 'rulerStatus', ctx, v.rulerStatus);
+            v.successionCount = num(sv, 'successionCount', ctx, v.successionCount);
+            v.leaderName = str(sv, 'leaderName', ctx, v.leaderName);
+            v.leaderRating = num(sv, 'leaderRating', ctx, v.leaderRating);
+            v.activeDecree = str(sv, 'activeDecree', ctx, v.activeDecree);
+            v.taxRate = str(sv, 'taxRate', ctx, v.taxRate);
+            v.doctrine = str(sv, 'doctrine', ctx, v.doctrine);
+            v.warTimer = num(sv, 'warTimer', ctx, 0);
+            v.captureProgress = Math.max(0, Math.min(100, num(sv, 'captureProgress', ctx, 0)));
+            v.activeDefense = str(sv, 'activeDefense', ctx, null);
+            v.lastTacticId = str(sv, 'lastTacticId', ctx, null);
+            v.activeTactic = null; // tied to a campaign; campaigns are not persisted
+            v.festivalSeason = num(sv, 'festivalSeason', ctx, -1);
+            const tm = isObj(sv.timers) ? sv.timers : {};
+            v.expansionTimer = num(tm, 'expansion', `${ctx}.timers`, 0);
+            v.growthTimer = num(tm, 'growth', `${ctx}.timers`, 0);
+            v.planTimer = num(tm, 'plan', `${ctx}.timers`, 0);
+            v.tradeTimer = num(tm, 'trade', `${ctx}.timers`, 0);
+            v.decreeTimer = num(tm, 'decree', `${ctx}.timers`, 0);
+            v.taskTimer = num(tm, 'task', `${ctx}.timers`, 0);
+            v.exploredCells = new Set(arr(sv, 'exploredCells', ctx).filter((k) => typeof k === 'string'));
+            v.knownNodes = arr(sv, 'knownNodes', ctx).filter((n) => isObj(n) && isFiniteNum(n.x) && isFiniteNum(n.y)).map((n) => ({ ...n }));
+            v.resources = numberBag(sv.resources, Object.fromEntries(Object.keys(v.resources).map((k) => [k, 0])), `${ctx}.resources`);
+
+            for (const key of arr(sv, 'tiles', ctx)) {
+                const ti = parseTileKey(key, ctx);
+                if (zoneOwner[ti] !== null) continue; // first claimant keeps a doubly-claimed tile
+                zoneOwner[ti] = v.id;
+                v.tiles.add(`${ti % W},${Math.floor(ti / W)}`);
+            }
+            for (const sb of arr(sv, 'buildings', ctx)) {
+                const b = new Building(sb.type, sb.x, sb.y, v.id, sb.constructed === undefined ? true : Boolean(sb.constructed));
+                b.hp = Math.max(0, Math.min(b.maxHp, num(sb, 'hp', 'building', b.maxHp)));
+                b.progress = Math.max(0, Math.min(b.buildWork, num(sb, 'progress', 'building', b.buildWork)));
+                b.ruined = Boolean(sb.ruined);
+                if (b.ruined) b.constructed = false; // older saves kept ruins flagged as constructed
+                if (Number.isInteger(sb.id)) buildingIdMap.set(sb.id, b.id);
+                v.buildings.push(b);
+            }
+            v.recalcMaxPop();
+        }
+
+        // Cross-village links (kingdoms, diplomacy, trust, feuds, war targets)
+        for (let i = 0; i < savedVillages.length; i++) {
+            const sv = savedVillages[i];
+            const v = villages[i];
+            v.kingdomId = mapVillage(sv.kingdomId) ?? v.id;
+            v.diplomacy = new Map();
+            for (const [otherOld, status] of arr(sv, 'diplomacy', 'village')) {
+                const other = mapVillage(otherOld);
+                if (other !== null && other !== v.id) v.diplomacy.set(other, status);
+            }
+            v.warTargetVillageId = mapVillage(sv.warTargetVillageId);
+            v.reliefTargetVillageId = mapVillage(sv.reliefTargetVillageId);
+        }
+        const liveKingdoms = new Set(villages.map((v) => v.kingdomId));
+        for (let i = 0; i < savedVillages.length; i++) {
+            const sv = savedVillages[i];
+            const v = villages[i];
+            v.trust = new Map();
+            for (const [oldK, score] of arr(sv, 'trust', 'village')) {
+                const k = mapVillage(oldK);
+                if (k !== null && liveKingdoms.has(k)) v.trust.set(k, Math.max(-100, Math.min(100, score)));
+            }
+            v.bloodFeuds = new Set();
+            for (const oldK of arr(sv, 'bloodFeuds', 'village')) {
+                const k = mapVillage(oldK);
+                if (k !== null && liveKingdoms.has(k)) v.bloodFeuds.add(k);
+            }
+            const capK = mapVillage(sv.capturingKingdomId);
+            v.capturingKingdomId = capK !== null && liveKingdoms.has(capK) ? capK : null;
+            if (v.capturingKingdomId === null) v.captureProgress = 0;
+        }
+
+        // ---- Entities ----
+        const entityIdMap = new Map();
+        const entities = [];
+        const rawLinks = [];
+        const mapBuilding = (oldId) => (absent(oldId) ? null : (buildingIdMap.get(oldId) ?? null));
+        for (let i = 0; i < savedEntities.length; i++) {
+            const se = savedEntities[i];
+            const ctx = `entities[${i}]`;
+            const e = new Entity(se.race, se.x, se.y, mapVillage(se.villageId));
+            if (Number.isInteger(se.id)) entityIdMap.set(se.id, e.id);
+            e.name = str(se, 'name', ctx, e.name);
+            e.maxHp = num(se, 'maxHp', ctx, e.maxHp);
+            e.hp = num(se, 'hp', ctx, e.maxHp);
+            e.age = Math.max(0, num(se, 'age', ctx, 0));
+            e.maxAge = num(se, 'maxAge', ctx, e.maxAge);
+            e.hunger = Math.max(0, Math.min(100, num(se, 'hunger', ctx, 0)));
+            e.kills = num(se, 'kills', ctx, 0);
+            e.level = num(se, 'level', ctx, 1);
+            e.xp = num(se, 'xp', ctx, 0);
+            e.role = str(se, 'role', ctx, e.role);
+            e.caste = str(se, 'caste', ctx, e.caste);
+            e.profession = str(se, 'profession', ctx, e.profession);
+            e.skillLevel = num(se, 'skillLevel', ctx, e.skillLevel);
+            e.skillXp = num(se, 'skillXp', ctx, e.skillXp);
+            e.gender = str(se, 'gender', ctx, e.gender);
+            e.spouseName = str(se, 'spouseName', ctx, null);
+            e.childrenCount = num(se, 'childrenCount', ctx, 0);
+            e.isFavorite = Boolean(se.isFavorite);
+            e.relic = isObj(se.relic) ? { ...se.relic } : null;
+            // Building refs only resolve in saves that recorded building ids (v5+); older saves re-home.
+            e.homeBuildingId = mapBuilding(se.homeBuildingId);
+            e.workBuildingId = mapBuilding(se.workBuildingId);
+            e.corralId = mapBuilding(se.corralId);
+            e.clanName = str(se, 'clanName', ctx, e.clanName);
+            e.guild = str(se, 'guild', ctx, null);
+            if (se.personality !== undefined) e.personality = se.personality;
+            if (isObj(se.leaderStats)) e.leaderStats = { ...e.leaderStats, ...numberBag(se.leaderStats, e.leaderStats, `${ctx}.leaderStats`) };
+            e.hasReborn = Boolean(se.hasReborn);
+            e.poisonTimer = num(se, 'poisonTimer', ctx, 0);
+            e.frozenTimer = num(se, 'frozenTimer', ctx, 0);
+            e.routedTimer = num(se, 'routedTimer', ctx, 0);
+            e.isBannerBearer = Boolean(se.isBannerBearer);
+            e.unitClass = absent(se.unitClass) ? null : se.unitClass;
+            e.isMilitia = Boolean(se.isMilitia);
+            e.armor = Math.max(0, num(se, 'armor', ctx, 0));
+            e.variant = num(se, 'variant', ctx, e.variant);
+            if (Array.isArray(se.traits)) e.traits = [...se.traits];
+            e.infected = Boolean(se.infected);
+            e.inventory = numberBag(se.inventory, e.inventory, `${ctx}.inventory`);
+            e.memory.fatigue = Math.max(0, num(se, 'fatigue', ctx, 0));
+            e.memory.morale = num(se, 'morale', ctx, e.memory.morale);
+            if (se.resting === true) {
+                e.state = EntityState.REST;
+                e.memory.restReason = REST_REASONS.has(se.restReason) ? se.restReason : null;
+            }
+            rawLinks.push({ e, spouse: se.spouseId, parents: Array.isArray(se.parentIds) ? se.parentIds : [] });
+            entities.push(e);
+        }
+        const mapEntity = (oldId) => (absent(oldId) ? null : (entityIdMap.get(oldId) ?? null));
+        for (const { e, spouse, parents } of rawLinks) {
+            e.spouseId = mapEntity(spouse);
+            e.parentIds = parents.map(mapEntity).filter((x) => x !== null);
+        }
+        for (let i = 0; i < savedVillages.length; i++) {
+            villages[i].leaderId = mapEntity(savedVillages[i].leaderId);
+            villages[i].lastLeaderId = mapEntity(savedVillages[i].lastLeaderId);
+        }
+
+        // ---- Vessels (passenger lists are the source of truth for onVesselId) ----
+        const vessels = [];
+        const entityByNewId = new Map(entities.map((e) => [e.id, e]));
+        for (let i = 0; i < savedVessels.length; i++) {
+            const ss = savedVessels[i];
+            const ctx = `vessels[${i}]`;
+            const vid = mapVillage(ss.villageId);
+            if (vid === null) continue; // legacy saves only: orphan vessel
+            const s = new Vessel(ss.race, ss.kind, vid, ss.x, ss.y);
+            s.homeX = num(ss, 'homeX', ctx, ss.x);
+            s.homeY = num(ss, 'homeY', ctx, ss.y);
+            s.tx = num(ss, 'tx', ctx, ss.x);
+            s.ty = num(ss, 'ty', ctx, ss.y);
+            s.state = absent(ss.state) ? 'docked' : ss.state;
+            s.timer = num(ss, 'timer', ctx, 0);
+            s.hp = Math.max(0, Math.min(s.maxHp, num(ss, 'hp', ctx, s.maxHp)));
+            s.facing = num(ss, 'facing', ctx, 1) < 0 ? -1 : 1;
+            s.bombardTimer = num(ss, 'bombardTimer', ctx, 0);
+            s.targetVillageId = mapVillage(ss.targetVillageId);
+            s.beachhead = isObj(ss.beachhead) && isFiniteNum(ss.beachhead.x) && isFiniteNum(ss.beachhead.y) ? { x: ss.beachhead.x, y: ss.beachhead.y } : null;
+            s.targetResource = typeof ss.targetResource === 'string' ? ss.targetResource : null;
+            if (isObj(ss.targetLand) && isFiniteNum(ss.targetLand.x) && isFiniteNum(ss.targetLand.y)) s.targetLand = { x: ss.targetLand.x, y: ss.targetLand.y };
+            s.campaignId = null; // campaigns are not persisted; warships head home on their next update
+            s.cargo = numberBag(ss.cargo, s.cargo, `${ctx}.cargo`);
+            for (const oldP of Array.isArray(ss.passengers) ? ss.passengers : []) {
+                const pe = entityByNewId.get(mapEntity(oldP));
+                if (!pe || pe.onVesselId != null || s.passengers.length >= s.capacity) continue;
+                s.passengers.push(pe.id);
+                pe.onVesselId = s.id;
+            }
+            vessels.push(s);
+        }
+
+        return {
+            world: ws,
+            tiles: { tileType, elevation, resource, resourceAmount, blood, paved, stilts, cleared, zoneOwner },
+            villages,
+            entities,
+            vessels,
+        };
+    }
+
+    /** Swaps a fully built state into the live engine. Only plain assignments: cannot fail half-way. */
+    static _commit(engine, state) {
         const w = engine.world;
         const ai = engine.ai;
-        const sw = data.world;
-
-        if (sw.width !== w.width || sw.height !== w.height) {
-            throw new Error(`Incompatible grid size (${sw.width}x${sw.height}, expected ${w.width}x${w.height}).`);
-        }
-        // Validate full payload integrity BEFORE mutating live world state
-        const expectedCells = w.width * w.height;
-        if (sw.types.length !== expectedCells) {
-            throw new Error(`Corrupt save terrain length (${sw.types.length}, expected ${expectedCells}).`);
-        }
-        if (data.villages !== undefined && !Array.isArray(data.villages)) {
-            throw new Error('Corrupt save: villages must be an array.');
-        }
-        if (data.entities !== undefined && !Array.isArray(data.entities)) {
-            throw new Error('Corrupt save: entities must be an array.');
-        }
-
-        w.seed = sw.seed ?? w.seed;
-        w.preset = sw.preset ?? 'continents';
-        w.tickCount = sw.tickCount ?? 0;
-        if (typeof sw.ageIndex === 'number') w.ageIndex = sw.ageIndex;
-        if (typeof sw.seasonPhase === 'number') w.seasonPhase = sw.seasonPhase;
-        if (typeof sw.seasonTimer === 'number') w.seasonTimer = sw.seasonTimer;
-        if (sw.laws) w.laws = { ...w.laws, ...sw.laws };
+        const ws = state.world;
+        w.seed = ws.seed;
+        w.rng = createSimRng(ws.rngState === null ? (ws.seed ^ Math.imul(ws.tickCount, 0x9e3779b1)) >>> 0 : ws.seed);
+        if (ws.rngState !== null) w.rng.state = ws.rngState;
+        const windAngle = windAngleForSeed(ws.seed);
+        w.wind = { x: Math.cos(windAngle), y: Math.sin(windAngle) };
+        w.preset = ws.preset;
+        w.tickCount = ws.tickCount;
+        w.ageIndex = ws.ageIndex;
+        w.ageTimer = ws.ageTimer;
+        w.seasonPhase = ws.seasonPhase;
+        w.seasonTimer = ws.seasonTimer;
+        w.laws = { ...w.laws, ...ws.laws };
+        w.majorEvents = ws.majorEvents;
+        w.activityEvents = ws.activityEvents;
+        w.events = w.majorEvents;
         w.burningTiles.clear();
         w.lavaTiles.clear();
+        w.dirtyTiles?.clear?.();
 
+        const T = state.tiles;
         let idx = 0;
         for (let y = 0; y < w.height; y++) {
             for (let x = 0; x < w.width; x++) {
                 const t = w.tiles[y][x];
-                const typeName = TYPE_LIST[sw.types[idx]] ?? TileType.DEEP_WATER;
-                t.type = typeName;
-                t.elevation = (sw.elev?.[idx] ?? 50) / 100;
-                t.resource = null;
+                const type = T.tileType[idx];
+                t.type = type;
+                t.elevation = T.elevation[idx];
+                t.resource = T.resource[idx];
+                t.resourceAmount = T.resourceAmount[idx];
+                t.blood = T.blood[idx];
+                t.paved = T.paved[idx];
+                t.hasStilts = T.stilts[idx] === 1;
+                t.cleared = T.cleared[idx] === 1;
+                t.zoneOwner = T.zoneOwner[idx];
                 t.fireDuration = 0;
                 t.isBurning = false;
-                t.zoneOwner = null;
+                t.temperature = 0.5;
                 t.moisture = t.isWater() ? 1 : 0.5;
-                t.vegetation = typeName === TileType.FOREST ? 0.9 : typeName === TileType.GRASS ? 0.45 : 0;
-                if (typeName === TileType.LAVA) w.lavaTiles.add(t);
+                t.vegetation = type === TileType.FOREST ? 0.9 : type === TileType.GRASS ? 0.45 : 0;
+                if (type === TileType.LAVA) w.lavaTiles.add(t);
                 idx++;
-            }
-        }
-        if (Array.isArray(sw.resources)) {
-            for (const entry of sw.resources) {
-                const [rIdx, resType, resAmt] = entry;
-                const ry = Math.floor(rIdx / w.width);
-                const rx = rIdx % w.width;
-                const rt = w.getTile(rx, ry);
-                if (rt) {
-                    rt.resource = resType;
-                    if (typeof resAmt === 'number') rt.resourceAmount = resAmt;
-                }
-            }
-        }
-        if (Array.isArray(sw.blood)) {
-            for (const [bIdx, lvl] of sw.blood) {
-                const by = Math.floor(bIdx / w.width);
-                const bx = bIdx % w.width;
-                const bt = w.getTile(bx, by);
-                if (bt) bt.blood = lvl;
             }
         }
 
         ai.reset();
-
-        // Restore villages and remap IDs cleanly
-        const idMap = new Map();
-        if (Array.isArray(data.villages)) {
-            for (const sv of data.villages) {
-                const v = new Village(sv.race, sv.centerX, sv.centerY, w);
-                v.clearTerritory(w);
-                v.buildings = [];
-                v.name = sv.name || v.name;
-                v.color = sv.color || v.color;
-                v.techLevel = sv.techLevel ?? 1;
-                v.techPoints = sv.techPoints ?? 0;
-                v.hasBoats = Boolean(sv.hasBoats);
-                if (sv.dynastyName) v.dynastyName = sv.dynastyName;
-                if (sv.kingdomName) v.kingdomName = sv.kingdomName;
-                if (typeof sv.isCapital === 'boolean') v.isCapital = sv.isCapital;
-                if (typeof sv.stability === 'number') v.stability = sv.stability;
-                if (sv.rulerStatus) v.rulerStatus = sv.rulerStatus;
-                if (typeof sv.successionCount === 'number') v.successionCount = sv.successionCount;
-                if (sv.leaderName) v.leaderName = sv.leaderName;
-                if (typeof sv.leaderRating === 'number') v.leaderRating = sv.leaderRating;
-                if (sv.activeDecree) v.activeDecree = sv.activeDecree;
-                if (sv.taxRate) v.taxRate = sv.taxRate;
-                if (Array.isArray(sv.knownNodes)) v.knownNodes = sv.knownNodes;
-                v.resources = { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, ...sv.resources };
-                idMap.set(sv.id, v.id);
-
-                if (Array.isArray(sv.tiles)) {
-                    for (const key of sv.tiles) {
-                        const [tx, ty] = key.split(',').map(Number);
-                        const tile = w.getTile(tx, ty);
-                        if (tile) {
-                            tile.zoneOwner = v.id;
-                            v.tiles.add(key);
-                        }
-                    }
-                }
-                if (Array.isArray(sv.buildings)) {
-                    for (const sb of sv.buildings) {
-                        const b = new Building(sb.type, sb.x, sb.y, v.id, sb.constructed);
-                        b.hp = sb.hp ?? b.maxHp;
-                        b.progress = sb.progress ?? b.buildWork;
-                        b.ruined = Boolean(sb.ruined);
-                        v.buildings.push(b);
-                    }
-                }
-                v.recalcMaxPop();
-                ai.villages.push(v);
-                ai.villageMap.set(v.id, v);
-            }
-            // Restore kingdomId & diplomacy links after all villages exist
-            for (const sv of data.villages) {
-                const newId = idMap.get(sv.id);
-                const v = ai.villageMap.get(newId);
-                if (!v) continue;
-                if (typeof sv.kingdomId === 'number' && idMap.has(sv.kingdomId)) {
-                    v.kingdomId = idMap.get(sv.kingdomId);
-                } else {
-                    v.kingdomId = v.id;
-                }
-                if (Array.isArray(sv.diplomacy)) {
-                    for (const [otherOldId, status] of sv.diplomacy) {
-                        const otherNewId = idMap.get(otherOldId);
-                        if (otherNewId) v.setRelation(otherNewId, status);
-                    }
-                }
-                if (Array.isArray(sv.trust)) {
-                    for (const [oldKingdomId, score] of sv.trust) {
-                        const newKingdomId = idMap.get(oldKingdomId);
-                        if (newKingdomId) v.trust.set(newKingdomId, score);
-                    }
-                }
-            }
+        if (state.ids) ai.ids.copyFrom(state.ids);
+        ai._activateContext?.();
+        ai.spatialGrid?.clear?.();
+        for (const v of state.villages) {
+            ai.villages.push(v);
+            ai.villageMap.set(v.id, v);
         }
-
-        // Restore entities (with ID remapping so family links stay intact!)
-        const entityIdMap = new Map();
-        if (Array.isArray(data.entities)) {
-            for (const se of data.entities) {
-                const mappedVillageId = se.villageId !== null ? (idMap.get(se.villageId) ?? null) : null;
-                const e = new Entity(se.race, se.x, se.y, mappedVillageId);
-                if (typeof se.id === 'number') entityIdMap.set(se.id, e.id);
-                e.name = se.name || e.name;
-                e.maxHp = se.maxHp ?? e.maxHp;
-                e.hp = se.hp ?? e.maxHp;
-                e.age = se.age ?? 0;
-                e.hunger = se.hunger ?? 0;
-                e.kills = se.kills ?? 0;
-                e.level = se.level ?? 1;
-                e.xp = se.xp ?? 0;
-                e.role = se.role ?? e.role;
-                if (se.caste) e.caste = se.caste;
-                if (se.profession) e.profession = se.profession;
-                if (typeof se.skillLevel === 'number') e.skillLevel = se.skillLevel;
-                if (typeof se.skillXp === 'number') e.skillXp = se.skillXp;
-                if (se.gender) e.gender = se.gender;
-                if (se.spouseName) e.spouseName = se.spouseName;
-                if (typeof se.childrenCount === 'number') e.childrenCount = se.childrenCount;
-                e.isFavorite = Boolean(se.isFavorite);
-                if (se.relic) e.relic = { ...se.relic };
-                e.homeBuildingId = se.homeBuildingId ?? null;
-                e.workBuildingId = se.workBuildingId ?? null;
-                if (se.clanName) e.clanName = se.clanName;
-                if (se.guild) e.guild = se.guild;
-                if (se.personality !== undefined) e.personality = se.personality;
-                if (se.leaderStats) e.leaderStats = { ...e.leaderStats, ...se.leaderStats };
-                e.hasReborn = Boolean(se.hasReborn);
-                e.poisonTimer = se.poisonTimer ?? 0;
-                e.frozenTimer = se.frozenTimer ?? 0;
-                e.isBannerBearer = Boolean(se.isBannerBearer);
-                e.variant = se.variant ?? 0;
-                if (Array.isArray(se.traits)) e.traits = [...se.traits];
-                e.infected = Boolean(se.infected);
-                if (se.inventory) e.inventory = { ...e.inventory, ...se.inventory };
-                e._rawSpouseId = se.spouseId ?? null;
-                e._rawParentIds = Array.isArray(se.parentIds) ? se.parentIds : [];
-                ai.entities.push(e);
-                ai.entityMap.set(e.id, e);
-            }
-            // Second pass: remap spouseId, parentIds & village lastLeaderId
-            for (const e of ai.entities) {
-                if (e._rawSpouseId !== null && entityIdMap.has(e._rawSpouseId)) {
-                    e.spouseId = entityIdMap.get(e._rawSpouseId);
-                }
-                if (e._rawParentIds.length > 0) {
-                    e.parentIds = e._rawParentIds.map((pid) => entityIdMap.get(pid)).filter((x) => typeof x === 'number');
-                }
-                delete e._rawSpouseId;
-                delete e._rawParentIds;
-            }
-            if (Array.isArray(data.villages)) {
-                for (const sv of data.villages) {
-                    const v = ai.villageMap.get(idMap.get(sv.id));
-                    if (v && typeof sv.lastLeaderId === 'number' && entityIdMap.has(sv.lastLeaderId)) {
-                        v.lastLeaderId = entityIdMap.get(sv.lastLeaderId);
-                    }
-                }
-            }
+        for (const e of state.entities) {
+            ai.entities.push(e);
+            ai.entityMap.set(e.id, e);
         }
-
-        // Restore active Vessels
-        ai.vessels = [];
-        if (Array.isArray(data.vessels)) {
-            for (const sv of data.vessels) {
-                const mappedVillageId = idMap.get(sv.villageId);
-                if (!mappedVillageId) continue;
-                const s = new Vessel(sv.race, sv.kind, mappedVillageId, sv.x, sv.y);
-                s.homeX = sv.homeX ?? sv.x;
-                s.homeY = sv.homeY ?? sv.y;
-                s.tx = sv.tx ?? sv.x;
-                s.ty = sv.ty ?? sv.y;
-                s.state = sv.state || 'docked';
-                if (sv.cargo) s.cargo = { ...s.cargo, ...sv.cargo };
-                ai.vessels.push(s);
-            }
-        }
-
+        ai.vessels = state.vessels;
         w.needsFullRedraw = true;
-        engine.camera.fitToWorld();
     }
 
     static saveToLocalStorage(engine) {
@@ -397,19 +859,52 @@ export class SaveManager {
         return payload;
     }
 
+    /** Writes the autosave slot. Returns true on success; on failure (e.g. quota) warns and returns false. */
     static saveAutosave(engine) {
         try {
             const payload = SaveManager.serialize(engine);
             localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(payload));
             return true;
-        } catch {
+        } catch (err) {
+            console.warn('[RE.Rinascita] Autosave failed:', err);
             return false;
         }
     }
 
+    /**
+     * Returns the newest stored save (manual slot or autosave, by `savedAt`) as a raw JSON string,
+     * or null when none exists. Unparseable entries rank last so a valid save is preferred,
+     * but are still returned when they are the only one (so the caller can report the corruption).
+     */
+    static readLatestRaw(storage = globalThis.localStorage) {
+        if (!storage) return null;
+        const candidates = [];
+        for (const key of [STORAGE_KEY, AUTOSAVE_KEY]) {
+            let raw = null;
+            try {
+                raw = storage.getItem(key);
+            } catch {
+                raw = null;
+            }
+            if (!raw) continue;
+            let time = -Infinity;
+            try {
+                const parsed = Date.parse(JSON.parse(raw)?.savedAt);
+                time = Number.isFinite(parsed) ? parsed : -1;
+            } catch {
+                time = -Infinity;
+            }
+            candidates.push({ raw, time });
+        }
+        if (candidates.length === 0) return null;
+        candidates.sort((a, b) => b.time - a.time);
+        return candidates[0].raw;
+    }
+
+    /** Loads the newest stored save. Throws NoSaveError when none exists, or the load/validation error. */
     static loadFromLocalStorage(engine) {
-        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(AUTOSAVE_KEY);
-        if (!raw) throw new Error('No saved world found in LocalStorage.');
+        const raw = SaveManager.readLatestRaw();
+        if (!raw) throw new NoSaveError();
         const data = JSON.parse(raw);
         SaveManager.deserialize(engine, data);
         return data;

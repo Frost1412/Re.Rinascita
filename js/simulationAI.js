@@ -7,7 +7,7 @@ import { TileType } from './config.js';
 import { RACES, RaceId } from './race.js';
 import { BUILDING_DEFS, BuildingType } from './building.js';
 import { Village } from './village.js';
-import { Entity } from './entity.js';
+import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
 import { dist, isTileWalkable } from './pathfinding.js';
 import {
@@ -18,6 +18,7 @@ import {
     chooseOffensiveTactic,
     routeCrossesDeepWater,
 } from './warfare.js';
+import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simContext.js';
 
 export class AISystem {
     /**
@@ -53,11 +54,167 @@ export class AISystem {
         /** @type {Map<number, ArmyGroup>} Active coordinated war campaigns */
         this.campaigns = new Map();
         this.warfareTimer = 0;
+
+        /** Per-world id counters for entities/buildings/villages/vessels/campaigns (reset with the world). */
+        this.ids = new IdCounters();
+        this._activateContext();
+    }
+
+    /** Seeded simulation RNG stream of this world (owned by World, reseeded on generate / load). */
+    get rng() {
+        return this.world.rng;
+    }
+
+    /** Makes this world's RNG stream and id counters the ones used by simRandom() / nextSimId(). */
+    _activateContext() {
+        activateSimRng(this.world.rng);
+        activateSimIds(this.ids);
     }
 
     getCampaign(campaignId) {
         if (campaignId == null) return null;
         return this.campaigns.get(campaignId) || null;
+    }
+
+    // =========================================================================
+    // Object Lifecycle (single place to add/remove entities, villages, vessels & campaigns)
+    // =========================================================================
+
+    /** Adds an entity to the simulation (respects maxEntities); returns it, or null when at the cap. */
+    _registerEntity(entity) {
+        if (this.entities.length >= this.maxEntities) return null;
+        this.entities.push(entity);
+        this.entityMap.set(entity.id, entity);
+        return entity;
+    }
+
+    /**
+     * Removes an entity from every index: entities list, entityMap, vessel passenger lists and campaign rosters.
+     * @param {Entity} entity
+     * @param {number} [index] - Known position in this.entities (skips the lookup)
+     */
+    _removeEntity(entity, index = -1) {
+        const i = index >= 0 && this.entities[index] === entity ? index : this.entities.indexOf(entity);
+        if (i >= 0) this.entities.splice(i, 1);
+        if (this.entityMap.get(entity.id) === entity) this.entityMap.delete(entity.id);
+        for (const s of this.vessels) {
+            const k = s.passengers.indexOf(entity.id);
+            if (k >= 0) s.passengers.splice(k, 1);
+        }
+        entity.onVesselId = null;
+        const camp = this.getCampaign(entity.campaignId);
+        if (camp) {
+            camp.memberIds = camp.memberIds.filter((mid) => mid !== entity.id);
+            if (camp.commanderId === entity.id) camp.commanderId = camp.memberIds[0] ?? null;
+        }
+        entity.campaignId = null;
+    }
+
+    /** Disbands a campaign: members drop their orders (state IDLE, no target) and the ArmyGroup is deleted. */
+    _disbandCampaign(campaignId) {
+        const camp = this.campaigns.get(campaignId);
+        if (!camp) return;
+        for (const mid of camp.memberIds) {
+            const e = this.entityMap.get(mid);
+            if (e && e.campaignId === campaignId) {
+                e.campaignId = null;
+                e.state = EntityState.IDLE;
+                e.target = null;
+            }
+        }
+        this.campaigns.delete(campaignId);
+    }
+
+    /** Finds the nearest walkable land tile centre around (x, y) for unloading passengers. */
+    _findUnloadSpot(x, y, maxRadius = 12) {
+        const tx = Math.floor(x);
+        const ty = Math.floor(y);
+        for (let r = 0; r <= maxRadius; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const tile = this.world.getTile(tx + dx, ty + dy);
+                    if (tile && tile.isLand() && isTileWalkable(this.world, tx + dx, ty + dy)) {
+                        return { x: tx + dx + 0.5, y: ty + dy + 0.5 };
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Removes a vessel, first unloading every passenger still aboard onto the nearest walkable land
+     * (near the vessel first, then near its home dock) so nobody is left frozen with a stale onVesselId.
+     * @param {number|Vessel} vesselOrIndex
+     */
+    _discardVessel(vesselOrIndex) {
+        const idx = typeof vesselOrIndex === 'number' ? vesselOrIndex : this.vessels.indexOf(vesselOrIndex);
+        const s = this.vessels[idx];
+        if (!s) return;
+        const spot = this._findUnloadSpot(s.x, s.y) || this._findUnloadSpot(s.homeX, s.homeY, 24);
+        const ids = s.disembarkAll();
+        for (const e of this.entities) {
+            if (e.onVesselId === s.id && !ids.includes(e.id)) ids.push(e.id);
+        }
+        for (let k = 0; k < ids.length; k++) {
+            const pe = this.entityMap.get(ids[k]);
+            if (!pe || pe.onVesselId !== s.id) continue;
+            pe.onVesselId = null;
+            pe.path = [];
+            if (spot) {
+                const ang = (k * 2.39996) % (Math.PI * 2);
+                const nx = spot.x + Math.cos(ang) * 0.35;
+                const ny = spot.y + Math.sin(ang) * 0.35;
+                const ok = isTileWalkable(this.world, Math.floor(nx), Math.floor(ny)) && this.world.getTile(Math.floor(nx), Math.floor(ny))?.isLand();
+                pe.x = ok ? nx : spot.x;
+                pe.y = ok ? ny : spot.y;
+            }
+        }
+        this.vessels.splice(idx, 1);
+    }
+
+    /** Drops trust & blood-feud entries keyed by kingdoms that no longer own any village. */
+    _pruneDeadKingdoms() {
+        const live = new Set();
+        for (const v of this.villages) live.add(v.kingdomId);
+        for (const v of this.villages) {
+            for (const k of Array.from(v.trust.keys())) if (!live.has(k)) v.trust.delete(k);
+            for (const k of Array.from(v.bloodFeuds)) if (!live.has(k)) v.bloodFeuds.delete(k);
+        }
+    }
+
+    /**
+     * Removes a village and every reference to it: territory, diplomacy/trust/feuds of other villages,
+     * war & relief targets, campaigns from or against it, and its vessels (passengers unloaded).
+     * @param {Village} village
+     */
+    _removeVillage(village) {
+        const vid = village.id;
+        village.clearTerritory(this.world);
+        const idx = this.villages.indexOf(village);
+        if (idx >= 0) this.villages.splice(idx, 1);
+        if (this.villageMap.get(vid) === village) this.villageMap.delete(vid);
+        for (const o of this.villages) {
+            o.diplomacy.delete(vid);
+            o.warIntel?.delete?.(vid);
+            if (o.warTargetVillageId === vid) o.warTargetVillageId = null;
+            if (o.reliefTargetVillageId === vid) o.reliefTargetVillageId = null;
+        }
+        for (const [cid, camp] of Array.from(this.campaigns.entries())) {
+            if (camp.villageId === vid || camp.targetVillageId === vid) this._disbandCampaign(cid);
+        }
+        for (let i = this.vessels.length - 1; i >= 0; i--) {
+            if (this.vessels[i].villageId === vid) this._discardVessel(i);
+        }
+        for (const e of this.entities) {
+            if (e.villageId === vid) {
+                e.villageId = null;
+                e.homeBuildingId = null;
+                e.workBuildingId = null;
+            }
+        }
+        this._pruneDeadKingdoms();
     }
 
     /** Rebuilds the spatial hash grid once per tick for O(1) bucket lookups. */
@@ -66,7 +223,7 @@ export class AISystem {
         const cs = this.cellSize;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
-            if (!e.isAlive()) continue;
+            if (!e.isAlive() || e.onVesselId != null) continue;
             const cx = Math.floor(e.x / cs);
             const cy = Math.floor(e.y / cs);
             const key = (cx << 16) ^ (cy & 0xffff);
@@ -98,8 +255,61 @@ export class AISystem {
         }
     }
 
+    /**
+     * Audits cross-object references (debug / tests). Returns human-readable violations; empty means consistent.
+     * @returns {string[]}
+     */
+    checkInvariants() {
+        const out = [];
+        const vesselById = new Map(this.vessels.map((s) => [s.id, s]));
+        const liveKingdoms = new Set(this.villages.map((v) => v.kingdomId));
+        const buildingById = new Map();
+        for (const v of this.villages) for (const b of v.buildings) buildingById.set(b.id, b);
+
+        for (const e of this.entities) {
+            if (this.entityMap.get(e.id) !== e) out.push(`entity ${e.id} missing from entityMap`);
+            if (e.onVesselId != null) {
+                const s = vesselById.get(e.onVesselId);
+                if (!s) out.push(`entity ${e.id} aboard missing vessel ${e.onVesselId}`);
+                else if (!s.passengers.includes(e.id)) out.push(`entity ${e.id} not in passengers of vessel ${s.id}`);
+            }
+            for (const key of ['homeBuildingId', 'workBuildingId']) {
+                if (e[key] != null && !buildingById.has(e[key])) out.push(`entity ${e.id} ${key} ${e[key]} does not exist`);
+            }
+            if (e.villageId != null && !this.villageMap.has(e.villageId)) out.push(`entity ${e.id} in missing village ${e.villageId}`);
+        }
+        const listed = new Set(this.entities);
+        for (const [id, e] of this.entityMap) {
+            if (!listed.has(e)) out.push(`entityMap entry ${id} not in entities`);
+        }
+        for (const s of this.vessels) {
+            if (!this.villageMap.has(s.villageId)) out.push(`vessel ${s.id} owned by missing village ${s.villageId}`);
+        }
+        if (this.villages.length !== this.villageMap.size) out.push('villages / villageMap size mismatch');
+        for (const v of this.villages) {
+            if (this.villageMap.get(v.id) !== v) out.push(`village ${v.id} missing from villageMap`);
+            for (const k of v.diplomacy.keys()) if (!this.villageMap.has(k)) out.push(`village ${v.id} diplomacy -> missing village ${k}`);
+            for (const k of v.trust.keys()) if (!liveKingdoms.has(k)) out.push(`village ${v.id} trust -> dead kingdom ${k}`);
+            for (const k of v.bloodFeuds) if (!liveKingdoms.has(k)) out.push(`village ${v.id} bloodFeud -> dead kingdom ${k}`);
+            if (v.warTargetVillageId != null && !this.villageMap.has(v.warTargetVillageId)) out.push(`village ${v.id} warTarget missing`);
+            for (const b of v.buildings) {
+                if (b.ruined && b.constructed) out.push(`building ${b.id} (${b.type}) ruined && constructed`);
+            }
+            for (const [k, val] of Object.entries(v.resources)) {
+                if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) out.push(`village ${v.id} resource ${k}=${val}`);
+            }
+        }
+        for (const [cid, camp] of this.campaigns) {
+            if (!this.villageMap.has(camp.villageId)) out.push(`campaign ${cid} from missing village ${camp.villageId}`);
+            if (!this.villageMap.has(camp.targetVillageId)) out.push(`campaign ${cid} against missing village ${camp.targetVillageId}`);
+        }
+        return out;
+    }
+
     /** Clears all agents & villages (e.g., when generating a new world). */
     reset() {
+        this.ids.reset();
+        this._activateContext();
         this.entities = [];
         this.entityMap.clear();
         this.villages = [];
@@ -119,8 +329,8 @@ export class AISystem {
             const spot = this._findSuitableLandSpot(race);
             if (spot) {
                 for (let i = 0; i < 4; i++) {
-                    const ox = spot.x + (Math.random() - 0.5) * 2.2;
-                    const oy = spot.y + (Math.random() - 0.5) * 2.2;
+                    const ox = spot.x + (simRandom() - 0.5) * 2.2;
+                    const oy = spot.y + (simRandom() - 0.5) * 2.2;
                     const tile = this.world.getTile(Math.floor(ox), Math.floor(oy));
                     // Always place starter citizens firmly on dry land!
                     if (tile && tile.isLand()) {
@@ -179,8 +389,8 @@ export class AISystem {
         const w = this.world.width;
         const h = this.world.height;
         for (let i = 0; i < 160; i++) {
-            const tx = 4 + Math.floor(Math.random() * (w - 8));
-            const ty = 4 + Math.floor(Math.random() * (h - 8));
+            const tx = 4 + Math.floor(simRandom() * (w - 8));
+            const ty = 4 + Math.floor(simRandom() * (h - 8));
             const tile = this.world.getTile(tx, ty);
             if (tile && tile.type === biomeType) return { x: tx, y: ty };
         }
@@ -196,8 +406,8 @@ export class AISystem {
 
         // Pass 1: strongly prefer each race's ideal homeland biome (e.g., Elves->Forest, Dwarves->Mountain, Humans->Grass, Orcs->Sand/Ash)
         for (let i = 0; i < 180; i++) {
-            const tx = 6 + Math.floor(Math.random() * (w - 12));
-            const ty = 6 + Math.floor(Math.random() * (h - 12));
+            const tx = 6 + Math.floor(simRandom() * (w - 12));
+            const ty = 6 + Math.floor(simRandom() * (h - 12));
             const tile = this.world.getTile(tx, ty);
             if (!tile || !isTileWalkable(this.world, tx, ty, fireImmune)) continue;
             if (!favored.includes(tile.type)) continue;
@@ -207,8 +417,8 @@ export class AISystem {
 
         // Pass 2: graceful fallback for restricted presets (e.g. Desert World)
         for (let i = 0; i < 120; i++) {
-            const tx = 8 + Math.floor(Math.random() * (w - 16));
-            const ty = 8 + Math.floor(Math.random() * (h - 16));
+            const tx = 8 + Math.floor(simRandom() * (w - 16));
+            const ty = 8 + Math.floor(simRandom() * (h - 16));
             const tile = this.world.getTile(tx, ty);
             if (!tile || !isTileWalkable(this.world, tx, ty, fireImmune)) continue;
             if (tile.type === TileType.SHALLOW_WATER) continue;
@@ -236,6 +446,7 @@ export class AISystem {
 
     /** Spawns a single entity near tile coordinates (tx, ty). */
     spawnEntity(raceId, tx, ty, villageId = null) {
+        this._activateContext();
         if (this.entities.length >= this.maxEntities) return null;
         const def = RACES[raceId];
         if (!def) return null;
@@ -258,10 +469,7 @@ export class AISystem {
             return null;
         }
 
-        const entity = new Entity(raceId, gx, gy, villageId);
-        this.entities.push(entity);
-        this.entityMap.set(entity.id, entity);
-        return entity;
+        return this._registerEntity(new Entity(raceId, gx, gy, villageId));
     }
 
     getEntity(id) {
@@ -330,6 +538,7 @@ export class AISystem {
      * @param {number} dt
      */
     step(dt) {
+        this._activateContext();
         this.aiTick++;
         this._rebuildSpatialHash();
 
@@ -417,8 +626,7 @@ export class AISystem {
                 if (e.infected && e.race !== RaceId.ZOMBIE && e.race !== RaceId.DEMON) {
                     newZombies.push({ x: e.x, y: e.y });
                 }
-                this.entityMap.delete(e.id);
-                this.entities.splice(i, 1);
+                this._removeEntity(e, i);
             }
         }
         for (const z of newZombies) {
@@ -474,9 +682,7 @@ export class AISystem {
                         continue;
                     }
                 }
-                v.clearTerritory(this.world);
-                this.villageMap.delete(v.id);
-                this.villages.splice(i, 1);
+                this._removeVillage(v);
                 continue;
             }
 
@@ -537,7 +743,7 @@ export class AISystem {
             }
 
             // Appoint 1–2 dedicated Scouts (prefers 'explorer' / 'brave' personality, boosted by ScoutPost)
-            const scoutCap = v.countBuildings(BuildingType.SCOUT_POST) > 0 ? 2 : (members.length >= 6 ? 1 : 0);
+            const scoutCap = v.countActive(BuildingType.SCOUT_POST) > 0 ? 2 : (members.length >= 6 ? 1 : 0);
             let scoutCount = 0;
             for (const m of members) if (m.role === 'scout') scoutCount++;
             if (scoutCount < scoutCap && members.length >= 4) {
@@ -550,7 +756,7 @@ export class AISystem {
             }
 
             // Periodic society stability drift based on ruler competence
-            if (Math.random() < dt * 0.14) {
+            if (simRandom() < dt * 0.14) {
                 if (v.leaderRating >= 7.5) {
                     v.stability = Math.min(100, v.stability + 2);
                 } else if (v.leaderRating < 4.2) {
@@ -563,7 +769,7 @@ export class AISystem {
                 // Royal Assassination / Coup when stability is critically low & ruler is weak!
                 const hasAmbitious = members.some((m) => m.id !== curLeader?.id && m.personality === 'ambitious');
                 const coupChance = (v.race === RaceId.ORC ? 0.18 : 0.08) * (hasAmbitious ? 2.0 : 1.0);
-                if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && Math.random() < coupChance) {
+                if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
                     const challengers = members.filter((m) => m.id !== curLeader.id);
                     challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
                     const usurper = challengers[0];
@@ -590,15 +796,21 @@ export class AISystem {
             }
 
             // Civil War / Rebellion secession only when stability collapses critically (< 14) & world has room
-            if (v.stability < 14 && members.length >= 12 && this.villages.length < 12 && Math.random() < dt * 0.03) {
-                const rebelSpot = this.findNearestLandTile(v.centerX + (Math.random() < 0.5 ? 12 : -12), v.centerY + (Math.random() < 0.5 ? 10 : -10), 8);
+            if (v.stability < 14 && members.length >= 12 && this.villages.length < 12 && simRandom() < dt * 0.03) {
+                const rebelSpot = this.findNearestLandTile(v.centerX + (simRandom() < 0.5 ? 12 : -12), v.centerY + (simRandom() < 0.5 ? 10 : -10), 8);
                 if (rebelSpot && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
                     const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
+                    this._ensureUniqueVillageName(rebelVillage);
                     rebelVillage.setRelation(v.id, 'war');
                     v.setRelation(rebelVillage.id, 'war');
-                    const defectors = members.filter((m) => m.role !== 'leader').slice(0, 3);
+                    const defectors = members.filter((m) => m.role !== 'leader' && m.onVesselId == null).slice(0, 3);
                     for (const d of defectors) {
+                        const camp = this.getCampaign(d.campaignId);
+                        if (camp) camp.memberIds = camp.memberIds.filter((mid) => mid !== d.id);
                         d.villageId = rebelVillage.id;
+                        d.homeBuildingId = null;
+                        d.workBuildingId = null;
+                        d.campaignId = null;
                         d.x = rebelSpot.x + 0.5;
                         d.y = rebelSpot.y + 0.5;
                         d.path = [];
@@ -644,15 +856,24 @@ export class AISystem {
             const realHouses = v.buildings.filter((b) => b.constructed && !b.ruined && b.type === BuildingType.HOUSE);
             const townHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
             const houses = realHouses.length > 0 ? realHouses : (townHall ? [townHall] : []);
-            if (houses.length > 0) {
+            // Home/job/guild assignment runs at ~1 Hz (first pass immediately) instead of every tick.
+            v._assignTimer = (v._assignTimer ?? 1) + dt;
+            const runAssignment = v._assignTimer >= 1.0;
+            if (runAssignment) v._assignTimer = 0;
+            if (houses.length > 0 && runAssignment) {
                 const occupancy = new Map();
                 for (const m of members) {
                     if (m.homeBuildingId !== null) occupancy.set(m.homeBuildingId, (occupancy.get(m.homeBuildingId) || 0) + 1);
                 }
+                const houseIds = new Set(houses.map((h) => h.id));
+                const activeBuildingIds = new Set();
+                for (const b of v.buildings) if (b.constructed && !b.ruined) activeBuildingIds.add(b.id);
+                // Workers per building, computed once per village pass and kept current as jobs are handed out.
+                let workLoad = null;
                 for (let mi = 0; mi < members.length; mi++) {
                     const m = members[mi];
                     const stuckInHall = realHouses.length > 0 && townHall && m.homeBuildingId === townHall.id;
-                    const invalidHome = m.homeBuildingId === null || !houses.some((h) => h.id === m.homeBuildingId);
+                    const invalidHome = m.homeBuildingId === null || !houseIds.has(m.homeBuildingId);
                     if (invalidHome || stuckInHall) {
                         const spouse = m.spouseId !== null ? this.entityMap.get(m.spouseId) : null;
                         const parent = (m.parentIds?.length > 0) ? this.entityMap.get(m.parentIds[0]) : null;
@@ -669,7 +890,7 @@ export class AISystem {
                     }
                     // v26.0 Load-Balanced Workplace Assignment (fixes .find() pileup into first Farm/Mine!)
                     if (m.role === 'worker' && !m.isChild?.()) {
-                        const hasValidWork = m.workBuildingId !== null && v.buildings.some((b) => b.id === m.workBuildingId && b.constructed && !b.ruined);
+                        const hasValidWork = m.workBuildingId !== null && activeBuildingIds.has(m.workBuildingId);
                         if (!hasValidWork) {
                             const matchTypes =
                                 m.profession === 'farmer' ? [BuildingType.FARM, BuildingType.WINDMILL, BuildingType.GREENHOUSE] :
@@ -678,13 +899,17 @@ export class AISystem {
                                 m.profession === 'fisher' ? [BuildingType.FISHING_HUT, BuildingType.HARBOR, BuildingType.DOCKYARD] :
                                 [BuildingType.WORKSHOP, BuildingType.MARKET, BuildingType.WOOD_HUT];
                             const candidates = v.buildings.filter((b) => b.constructed && !b.ruined && matchTypes.includes(b.type));
-                            if (candidates.length > 0) {
-                                const workLoad = new Map();
+                            if (!workLoad) {
+                                workLoad = new Map();
                                 for (const om of members) {
                                     if (om.workBuildingId !== null) workLoad.set(om.workBuildingId, (workLoad.get(om.workBuildingId) || 0) + 1);
                                 }
+                            }
+                            if (m.workBuildingId !== null) workLoad.set(m.workBuildingId, (workLoad.get(m.workBuildingId) || 0) - 1);
+                            if (candidates.length > 0) {
                                 candidates.sort((a, b) => (workLoad.get(a.id) || 0) - (workLoad.get(b.id) || 0));
                                 m.workBuildingId = candidates[0].id;
+                                workLoad.set(m.workBuildingId, (workLoad.get(m.workBuildingId) || 0) + 1);
                             } else {
                                 m.workBuildingId = null;
                             }
@@ -696,9 +921,11 @@ export class AISystem {
                     else if (m.profession === 'scout' || m.profession === 'fisher') m.guild = 'navigator';
                     else if (m.role === 'worker') m.guild = 'artisan';
                 }
+            }
+            if (houses.length > 0) {
                 // Master artisans/scholars (skillLevel >= 4) mentor nearby youths (skillLevel === 1)
                 const masters = members.filter((m) => (m.skillLevel ?? 1) >= 4);
-                if (masters.length > 0 && Math.random() < dt * 0.4) {
+                if (masters.length > 0 && simRandom() < dt * 0.4) {
                     for (const master of masters) {
                         const apprentice = members.find((y) => y.id !== master.id && (y.skillLevel ?? 1) === 1 && dist(y.x, y.y, master.x, master.y) < 3.5);
                         if (apprentice) apprentice.gainSkillXp(8);
@@ -708,9 +935,9 @@ export class AISystem {
 
             // Harbor Trade Routes: peaceful coastal kingdoms exchange gold & food!
             v.tradeTimer += dt;
-            if (v.tradeTimer >= 18 && v.countBuildings(BuildingType.HARBOR) > 0) {
+            if (v.tradeTimer >= 18 && v.countActive(BuildingType.HARBOR) > 0) {
                 v.tradeTimer = 0;
-                const partner = this.villages.find((o) => o.id !== v.id && !v.isAtWarWith(o.id) && o.countBuildings(BuildingType.HARBOR) > 0);
+                const partner = this.villages.find((o) => o.id !== v.id && !v.isAtWarWith(o.id) && o.countActive(BuildingType.HARBOR) > 0);
                 if (partner) {
                     v.resources.gold += 2;
                     v.resources.food += 4;
@@ -770,23 +997,23 @@ export class AISystem {
 
             // Passive output from specialized era & knowledge buildings (Campfire -> Library -> Academy -> Portal -> Wonder)
             const curYear = Math.floor(this.world.tickCount / 120) + 1;
-            const campfires = v.countBuildings(BuildingType.CAMPFIRE);
-            const libraries = v.countBuildings(BuildingType.LIBRARY);
-            const academies = v.countBuildings(BuildingType.ACADEMY);
-            const monuments = v.countBuildings(BuildingType.MONUMENT);
-            const workshops = v.countBuildings(BuildingType.WORKSHOP);
-            const portals = v.countBuildings(BuildingType.PORTAL);
-            const wonders = v.countBuildings(BuildingType.WONDER);
+            const campfires = v.countActive(BuildingType.CAMPFIRE);
+            const libraries = v.countActive(BuildingType.LIBRARY);
+            const academies = v.countActive(BuildingType.ACADEMY);
+            const monuments = v.countActive(BuildingType.MONUMENT);
+            const workshops = v.countActive(BuildingType.WORKSHOP);
+            const portals = v.countActive(BuildingType.PORTAL);
+            const wonders = v.countActive(BuildingType.WONDER);
             const knowledgeRate =
                 campfires * 0.55 +
                 libraries * 0.95 +
                 academies * 1.45 +
-                v.countBuildings(BuildingType.UNIVERSITY) * 1.85 +
-                v.countBuildings(BuildingType.OBSERVATORY) * 1.7 +
-                v.countBuildings(BuildingType.PRINTING_PRESS) * 1.5 +
-                v.countBuildings(BuildingType.RESEARCH_LAB) * 2.2 +
-                v.countBuildings(BuildingType.WORLD_LIBRARY) * 2.8 +
-                v.countBuildings(BuildingType.ASTRAL_OBSERVATORY) * 2.6 +
+                v.countActive(BuildingType.UNIVERSITY) * 1.85 +
+                v.countActive(BuildingType.OBSERVATORY) * 1.7 +
+                v.countActive(BuildingType.PRINTING_PRESS) * 1.5 +
+                v.countActive(BuildingType.RESEARCH_LAB) * 2.2 +
+                v.countActive(BuildingType.WORLD_LIBRARY) * 2.8 +
+                v.countActive(BuildingType.ASTRAL_OBSERVATORY) * 2.6 +
                 portals * 1.9 +
                 wonders * 2.4;
             if (knowledgeRate > 0) {
@@ -794,13 +1021,13 @@ export class AISystem {
             }
             // v18.0 Peaceful Relic Forging: master artisans (skillLevel >= 3) & monarchs craft relics at Smithy/Workshop/Artisan Plaza/Academy
             const hasForge = (
-                v.countBuildings(BuildingType.SMITHY) > 0 ||
-                v.countBuildings(BuildingType.WORKSHOP) > 0 ||
-                v.countBuildings(BuildingType.ARTISAN_PLAZA) > 0 ||
-                v.countBuildings(BuildingType.AETHER_FORGE) > 0 ||
-                v.countBuildings(BuildingType.ACADEMY) > 0
+                v.countActive(BuildingType.SMITHY) > 0 ||
+                v.countActive(BuildingType.WORKSHOP) > 0 ||
+                v.countActive(BuildingType.ARTISAN_PLAZA) > 0 ||
+                v.countActive(BuildingType.AETHER_FORGE) > 0 ||
+                v.countActive(BuildingType.ACADEMY) > 0
             );
-            if (hasForge && Math.random() < dt * 0.045) {
+            if (hasForge && simRandom() < dt * 0.045) {
                 const artisan = members.find((m) => !m.relic && (m.skillLevel >= 3 || m.role === 'leader'));
                 if (artisan && typeof artisan.forgeRelic === 'function') {
                     const rel = artisan.forgeRelic(v, Math.floor(this.world.tickCount / 120) + 1);
@@ -810,37 +1037,37 @@ export class AISystem {
                     }
                 }
             }
-            if (monuments > 0 && Math.random() < dt * 0.16) {
+            if (monuments > 0 && simRandom() < dt * 0.16) {
                 v.stability = Math.min(100, v.stability + 1);
             }
-            const mines = v.countBuildings(BuildingType.MINE);
-            if (mines > 0 && Math.random() < dt * 0.45) {
+            const mines = v.countActive(BuildingType.MINE);
+            if (mines > 0 && simRandom() < dt * 0.45) {
                 v.resources.stone += 1;
-            } else if (v.resources.stone < 8 && Math.random() < dt * 0.32) {
+            } else if (v.resources.stone < 8 && simRandom() < dt * 0.32) {
                 v.resources.stone += 1; // Local cobblestone / quarry scavenging so flat-land villages never stall!
             }
-            if (workshops > 0 && Math.random() < dt * 0.28) {
+            if (workshops > 0 && simRandom() < dt * 0.28) {
                 v.resources.iron += 1;
-                if (Math.random() < 0.4) v.resources.gold += 1;
+                if (simRandom() < 0.4) v.resources.gold += 1;
             }
-            const goldMakers = v.countBuildings(BuildingType.MARKET) + v.countBuildings(BuildingType.MINT) + v.countBuildings(BuildingType.BANK);
-            if (goldMakers > 0 && Math.random() < dt * (0.22 * goldMakers)) {
+            const goldMakers = v.countActive(BuildingType.MARKET) + v.countActive(BuildingType.MINT) + v.countActive(BuildingType.BANK);
+            if (goldMakers > 0 && simRandom() < dt * (0.22 * goldMakers)) {
                 v.resources.gold += 1;
             }
-            const crystalMakers = v.countBuildings(BuildingType.OBSERVATORY) + v.countBuildings(BuildingType.TEMPLE) + v.countBuildings(BuildingType.ACADEMY) + portals + wonders;
-            if (crystalMakers > 0 && Math.random() < dt * (0.14 * crystalMakers)) {
+            const crystalMakers = v.countActive(BuildingType.OBSERVATORY) + v.countActive(BuildingType.TEMPLE) + v.countActive(BuildingType.ACADEMY) + portals + wonders;
+            if (crystalMakers > 0 && simRandom() < dt * (0.14 * crystalMakers)) {
                 v.resources.crystal += 1;
                 v.stability = Math.min(100, v.stability + 0.5);
             }
-            const woodMakers = v.countBuildings(BuildingType.WOOD_HUT) + v.countBuildings(BuildingType.NURSERY) + v.countBuildings(BuildingType.BOTANICAL_GARDEN);
-            if ((woodMakers > 0 || v.resources.wood < 18) && Math.random() < dt * (0.22 + woodMakers * 0.25)) {
+            const woodMakers = v.countActive(BuildingType.WOOD_HUT) + v.countActive(BuildingType.NURSERY) + v.countActive(BuildingType.BOTANICAL_GARDEN);
+            if ((woodMakers > 0 || v.resources.wood < 18) && simRandom() < dt * (0.22 + woodMakers * 0.25)) {
                 v.resources.wood += 2;
             }
 
             // Race-Unique Renewable Ecosystem Balance:
-            if (Math.random() < dt * 0.12 && v.tiles.size > 0) {
+            if (simRandom() < dt * 0.12 && v.tiles.size > 0) {
                 const tileKeys = Array.from(v.tiles);
-                const pickKey = tileKeys[Math.floor(Math.random() * tileKeys.length)];
+                const pickKey = tileKeys[Math.floor(simRandom() * tileKeys.length)];
                 const [kx, ky] = pickKey.split(',').map(Number);
                 const rt = this.world.getTile(kx, ky);
                 if (rt && !rt.isBurning && !rt.cleared && !rt.paved && !v.getBuildingAt(kx, ky)) {
@@ -858,8 +1085,8 @@ export class AISystem {
                             this.world.markDirty(rt);
                             this.vfx?.spawnBurst((kx + 0.5) * this.world.tileSize, (ky + 0.5) * this.world.tileSize, 3, { color: '#72efdd', minSpeed: 6, maxSpeed: 18, size: 1.5, life: 0.65, gravity: -12 });
                             this.world.logEvent('festival', 'event.groveSinging', v.name);
-                        } else if (!rt.resource && rt.type === TileType.GRASS && Math.random() < 0.3) {
-                            rt.resource = Math.random() < 0.5 ? 'herb' : 'berry';
+                        } else if (!rt.resource && rt.type === TileType.GRASS && simRandom() < 0.3) {
+                            rt.resource = simRandom() < 0.5 ? 'herb' : 'berry';
                             rt.resourceAmount = 4;
                             this.world.markDirty(rt);
                         }
@@ -872,14 +1099,14 @@ export class AISystem {
                         this.world.logEvent('festival', 'event.replant', v.name);
                     } else if (v.race === RaceId.DWARF && rt.type === TileType.MOUNTAIN && !rt.resource && workshops > 0) {
                         // Dwarf Runic Crystallization: regenerate iron/gold ore veins on mountain tiles
-                        rt.resource = Math.random() < 0.68 ? 'iron' : 'gold';
+                        rt.resource = simRandom() < 0.68 ? 'iron' : 'gold';
                         rt.resourceAmount = 5;
                         this.world.markDirty(rt);
                         this.vfx?.spawnBurst((kx + 0.5) * this.world.tileSize, (ky + 0.5) * this.world.tileSize, 3, { color: '#ffd166', minSpeed: 6, maxSpeed: 16, size: 1.5, life: 0.55, gravity: -8 });
                         this.world.logEvent('tech', 'event.oreVein', `${v.name} (${rt.resource})`);
                     } else if (v.race === RaceId.ORC && this.entities.length < this.maxEntities && v.resources.food < 35) {
                         // Orc Livestock Breeding: breed sheep/chicken inside territory when meat is needed!
-                        const species = Math.random() < 0.5 ? RaceId.SHEEP : RaceId.CHICKEN;
+                        const species = simRandom() < 0.5 ? RaceId.SHEEP : RaceId.CHICKEN;
                         const baby = this.spawnEntity(species, kx + 0.5, ky + 0.5, null);
                         if (baby) {
                             v.resources.food += 5;
@@ -895,8 +1122,10 @@ export class AISystem {
             const curSeason = this.world.getEffectiveSeason(hallTile);
             const favoredSeason = RACES[v.race]?.favoredSeason;
             const inFestival = favoredSeason && curSeason === favoredSeason;
-            if (inFestival && v.festivalYear !== curYear) {
-                v.festivalYear = curYear;
+            // A season lasts 10 years: celebrate once per season instance (keyed by its start tick), not once per year.
+            const seasonKey = (this.world.tickCount ?? 0) - (this.world.seasonTimer ?? 0);
+            if (inFestival && v.festivalSeason !== seasonKey) {
+                v.festivalSeason = seasonKey;
                 v.addTech(6, this.world);
                 v.resources.food += 4;
                 for (const m of members) m.hp = Math.min(m.maxHp, m.hp + 12);
@@ -914,18 +1143,18 @@ export class AISystem {
                 }
             }
             // Sustainable village pantry & farm harvest so growing cities never starve out
-            const farms = v.countBuildings(BuildingType.FARM) + v.countBuildings(BuildingType.BAKERY) + v.countBuildings(BuildingType.GREENHOUSE);
-            if ((farms > 0 || v.resources.food < 16) && Math.random() < dt * (0.28 + farms * 0.22)) {
+            const farms = v.countActive(BuildingType.FARM) + v.countActive(BuildingType.BAKERY) + v.countActive(BuildingType.GREENHOUSE) + v.countActive(BuildingType.NURSERY);
+            if ((farms > 0 || v.resources.food < 16) && simRandom() < dt * (0.28 + farms * 0.22)) {
                 v.resources.food += farms > 0 ? 2 : 1;
             }
 
             // Passive food/stone/tech from Windmill & Nursery buildings
-            const windmills = v.countBuildings(BuildingType.WINDMILL);
-            const nurseries = v.countBuildings(BuildingType.NURSERY);
-            if (windmills > 0 && Math.random() < dt * 0.35) {
+            const windmills = v.countActive(BuildingType.WINDMILL);
+            const nurseries = v.countActive(BuildingType.NURSERY);
+            if (windmills > 0 && simRandom() < dt * 0.35) {
                 v.resources.food += 3;
             }
-            if (nurseries > 0 && Math.random() < dt * 0.25) {
+            if (nurseries > 0 && simRandom() < dt * 0.25) {
                 v.addTech(0.8, this.world);
             }
 
@@ -1089,7 +1318,7 @@ export class AISystem {
             if (this._tryExcavateCanal(v)) continue;
 
             // 2. Overland Mountain Pass carving when miners have stone & mountains block expansion
-            if (v.resources.stone >= 12 && (v.countBuildings(BuildingType.MINE) > 0 || v.countBuildings(BuildingType.QUARRY) > 0)) {
+            if (v.resources.stone >= 12 && (v.countActive(BuildingType.MINE) > 0 || v.countActive(BuildingType.QUARRY) > 0)) {
                 for (const key of v.tiles) {
                     const [tx, ty] = key.split(',').map(Number);
                     const t = this.world.getTile(tx, ty);
@@ -1111,9 +1340,9 @@ export class AISystem {
             }
 
             // 3. Overland Market Caravan trade between peaceful neighboring cities
-            if (v.countBuildings(BuildingType.MARKET) > 0 && Math.random() < 0.35) {
+            if (v.countActive(BuildingType.MARKET) > 0 && simRandom() < 0.35) {
                 const partner = this.villages.find((o) =>
-                    o.id !== v.id && !v.isAtWarWith(o.id) && o.countBuildings(BuildingType.MARKET) > 0 && dist(v.centerX, v.centerY, o.centerX, o.centerY) < 38
+                    o.id !== v.id && !v.isAtWarWith(o.id) && o.countActive(BuildingType.MARKET) > 0 && dist(v.centerX, v.centerY, o.centerX, o.centerY) < 38
                 );
                 if (partner) {
                     v.resources.gold += 3;
@@ -1125,7 +1354,7 @@ export class AISystem {
             }
 
             // 4. Low-tax Market Day celebration boosting morale!
-            if (v.taxRate === 'low' && v.countBuildings(BuildingType.MARKET) > 0 && Math.random() < 0.14) {
+            if (v.taxRate === 'low' && v.countActive(BuildingType.MARKET) > 0 && simRandom() < 0.14) {
                 v.stability = Math.min(100, (v.stability ?? 75) + 2);
                 this.world.logEvent('festival', 'event.marketDay', `${v.name}`, v.centerX, v.centerY);
             }
@@ -1144,7 +1373,7 @@ export class AISystem {
                 return;
             }
         }
-        village.name = `${base} ${Math.floor(11 + Math.random() * 88)}`;
+        village.name = `${base} ${Math.floor(11 + simRandom() * 88)}`;
     }
 
     _spawnAmbientOceanPredators() {
@@ -1153,8 +1382,8 @@ export class AISystem {
         const serpents = this.entities.filter((e) => e.isAlive() && e.race === RaceId.SEA_SERPENT).length;
         if (sharks >= 3 && serpents >= 2) return;
         for (let attempt = 0; attempt < 20; attempt++) {
-            const tx = 2 + Math.floor(Math.random() * (w.width - 4));
-            const ty = 2 + Math.floor(Math.random() * (w.height - 4));
+            const tx = 2 + Math.floor(simRandom() * (w.width - 4));
+            const ty = 2 + Math.floor(simRandom() * (w.height - 4));
             const tile = w.getTile(tx, ty);
             if (!tile || tile.type !== TileType.DEEP_WATER) continue;
             if (this.villages.some((v) => dist(tx, ty, v.centerX, v.centerY) < 10)) continue;
@@ -1195,8 +1424,8 @@ export class AISystem {
         }
         if (!best) {
             for (let i = 0; i < 16; i++) {
-                const ang = Math.random() * Math.PI * 2;
-                const rad = 3 + Math.random() * 9;
+                const ang = simRandom() * Math.PI * 2;
+                const rad = 3 + simRandom() * 9;
                 const tx = Math.floor(cx + Math.cos(ang) * rad);
                 const ty = Math.floor(cy + Math.sin(ang) * rad);
                 const t = w.getTile(tx, ty);
@@ -1239,14 +1468,14 @@ export class AISystem {
             const s = this.vessels[i];
             const v = this.villageMap.get(s.villageId);
             if (!v) {
-                this.vessels.splice(i, 1);
+                this._discardVessel(i);
                 continue;
             }
             const curTile = this.world.getTile(Math.floor(s.x), Math.floor(s.y));
             if (!curTile || !curTile.isWater()) {
                 const rescue = this._findWaterTileNear(Math.floor(s.homeX), Math.floor(s.homeY));
                 if (!rescue) {
-                    this.vessels.splice(i, 1);
+                    this._discardVessel(i);
                     continue;
                 }
                 s.x = rescue.x;
@@ -1255,10 +1484,34 @@ export class AISystem {
                 s.homeY = rescue.y;
             }
 
+            // Warships only sail while their campaign exists and the owner is still at war with the target.
+            if (s.kind === 'warship') {
+                const camp = this.getCampaign(s.campaignId);
+                const missionLive = Boolean(camp) && s.targetVillageId != null && v.isAtWarWith(s.targetVillageId) &&
+                    this.villageMap.has(s.targetVillageId);
+                if (!missionLive) {
+                    if (s.state === 'boarding' || s.state === 'docked') {
+                        this._discardVessel(i);
+                        continue;
+                    }
+                    if (s.state === 'outbound') {
+                        s.state = 'returning';
+                        s.timer = 0;
+                    }
+                    s.campaignId = null;
+                    s.targetVillageId = null;
+                    s.beachhead = null;
+                }
+            }
+
             if (s.state === 'boarding') {
                 s.timer += dt;
                 // Recruit eligible citizens (or campaign soldiers for warships!) near the dock to physically board!
-                const candidates = s.kind === 'warship'
+                // The full-entity scan (and the navigate orders it issues) runs at ~4 Hz, first pass immediately.
+                s._recruitTimer = (s._recruitTimer ?? 0.25) + dt;
+                const recruitNow = s._recruitTimer >= 0.25;
+                if (recruitNow) s._recruitTimer = 0;
+                const candidates = !recruitNow ? [] : s.kind === 'warship'
                     ? this.entities.filter((e) => e.isAlive() && e.villageId === v.id && (e.role === 'soldier' || e.role === 'leader') && e.campaignId === s.campaignId && e.onVesselId == null && !s.passengers.includes(e.id))
                     : this.entities.filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null && !s.passengers.includes(e.id));
                 for (const c of candidates) {
@@ -1280,7 +1533,11 @@ export class AISystem {
                     s.state = 'outbound';
                     s.timer = 0;
                 } else if (s.kind === 'warship' && s.timer >= 14 && s.passengers.length === 0) {
-                    this.vessels.splice(i, 1);
+                    this._discardVessel(i);
+                    continue;
+                } else if (s.kind !== 'warship' && s.timer >= 20) {
+                    // Crew never assembled: abandon the voyage and put anyone aboard back ashore.
+                    this._discardVessel(i);
                     continue;
                 }
             } else if (s.state === 'docked') {
@@ -1307,16 +1564,12 @@ export class AISystem {
                         monster.takeDamage(28);
                         this.vfx?.spawnProjectile?.(s.x * this.world.tileSize, s.y * this.world.tileSize - 6, monster.x * this.world.tileSize, monster.y * this.world.tileSize, 'cannon');
                     }
-                    if (Math.random() < dt * 0.85) {
+                    if (simRandom() < dt * 0.85) {
                         const sunk = s.takeDamage(monster.getDamage?.(this) || 16);
                         if (sunk) {
-                            for (const pid of s.disembarkAll()) {
-                                const pe = this.entityMap.get(pid) || this.entities.find((x) => x.id === pid);
-                                if (pe) { pe.onVesselId = null; pe.x = s.x; pe.y = s.y; }
-                            }
                             this.vfx?.spawnExplosion?.(s.x * this.world.tileSize, s.y * this.world.tileSize, 0.7);
                             this.world.logEvent('☠', 'event.shipwreck', `${v.name}`, s.x, s.y);
-                            this.vessels.splice(i, 1);
+                            this._discardVessel(i);
                             continue;
                         }
                     }
@@ -1350,19 +1603,23 @@ export class AISystem {
                             if (enemyCity) {
                                 const bld = enemyCity.buildings.find((b) => b.constructed && !b.ruined);
                                 if (bld) {
-                                    bld.takeDamage(55);
+                                    if (bld.takeDamage(55)) enemyCity.recalcMaxPop();
                                     this.vfx?.spawnProjectile?.(s.x * this.world.tileSize, s.y * this.world.tileSize - 6, (bld.x + 0.5) * this.world.tileSize, (bld.y + 0.5) * this.world.tileSize, 'cannon');
                                     this.vfx?.spawnExplosion?.((bld.x + 0.5) * this.world.tileSize, (bld.y + 0.5) * this.world.tileSize, 0.7);
                                 }
                             }
                             this.world.logEvent('war', 'event.navalAssault', `${v.kingdomName} → ${enemyCity?.name || ''}`, shore.x, shore.y);
                         }
+                        // Landing done: the warship sails home empty and is decommissioned there.
+                        s.campaignId = null;
+                        s.targetVillageId = null;
+                        s.beachhead = null;
                         s.state = 'returning';
                         continue;
                     }
                     if (s.kind === 'expedition') {
                         this._settleExpedition(s, v);
-                        this.vessels.splice(i, 1);
+                        this._discardVessel(i);
                         continue;
                     }
                     if (s.kind === 'fishing') {
@@ -1396,6 +1653,10 @@ export class AISystem {
                     s.cargo.kelp = 0;
                     s.cargo.pearl = 0;
                     s.cargo.gold = 0;
+                    if (s.kind === 'warship') {
+                        this._discardVessel(i);
+                        continue;
+                    }
                     s.state = 'docked';
                 }
             }
@@ -1451,7 +1712,7 @@ export class AISystem {
             }
 
             // B) Married couples bear children when housing & food allow (thriving cities grow cleanly!)
-            if (members.length < v.maxPop && v.resources.food >= 8) {
+            if (members.length < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
                 const coupleA = members.find((m) => {
                     if (m.spouseId === null || m.isElder() || m.hunger >= 72 || m.childrenCount >= 5) return false;
                     const sp = entityById.get(m.spouseId);
@@ -1459,31 +1720,31 @@ export class AISystem {
                 });
                 if (coupleA) {
                     const coupleB = entityById.get(coupleA.spouseId);
-                    v.resources.food = Math.max(0, v.resources.food - 4);
                     const cx = Math.max(0.5, Math.min(this.world.width - 0.5, (coupleA.x + coupleB.x) * 0.5));
                     const cy = Math.max(0.5, Math.min(this.world.height - 0.5, (coupleA.y + coupleB.y) * 0.5));
-                    const child = new Entity(v.race, cx, cy, v.id);
+                    const child = this._registerEntity(new Entity(v.race, cx, cy, v.id));
+                    if (!child) continue;
+                    v.resources.food = Math.max(0, v.resources.food - 4);
                     child.age = 0;
                     child.parentIds = [coupleA.id, coupleB.id];
                     if (coupleA.clanName) child.clanName = coupleA.clanName;
                     if (coupleA.leaderStats && coupleB.leaderStats) {
                         for (const k of ['stewardship', 'wisdom', 'warfare', 'diplomacy']) {
                             const avg = Math.round((coupleA.leaderStats[k] + coupleB.leaderStats[k]) / 2);
-                            const jitter = Math.floor(Math.random() * 3) - 1;
+                            const jitter = Math.floor(simRandom() * 3) - 1;
                             child.leaderStats[k] = Math.max(1, Math.min(10, avg + jitter));
                         }
                     }
                     const parentTraits = [...new Set([...(coupleA.traits || []), ...(coupleB.traits || [])])];
-                    if (parentTraits.length > 0 && Math.random() < 0.45) {
-                        const inherited = parentTraits[Math.floor(Math.random() * parentTraits.length)];
+                    if (parentTraits.length > 0 && simRandom() < 0.45) {
+                        const inherited = parentTraits[Math.floor(simRandom() * parentTraits.length)];
                         if (!child.traits.includes(inherited)) child.traits.push(inherited);
                     }
-                    if (Math.random() < 0.5 && coupleA.personality) {
-                        child.personality = Math.random() < 0.5 ? coupleA.personality : (coupleB.personality || coupleA.personality);
+                    if (simRandom() < 0.5 && coupleA.personality) {
+                        child.personality = simRandom() < 0.5 ? coupleA.personality : (coupleB.personality || coupleA.personality);
                     }
                     coupleA.childrenCount++;
                     coupleB.childrenCount++;
-                    this.entities.push(child);
                     this.vfx?.spawnBurst?.(cx * this.world.tileSize, cy * this.world.tileSize - 6, 5, {
                         color: '#ffd166',
                         minSpeed: 6,
@@ -1608,7 +1869,7 @@ export class AISystem {
             const startWater = dock ? this._findWaterTileNear(dock.x, dock.y) : null;
 
             if (crossesSea && startWater) {
-                const canSail = v.hasBoats || v.techLevel >= 2 || v.countBuildings(BuildingType.HARBOR) > 0 || v.countBuildings(BuildingType.SHIPYARD) > 0;
+                const canSail = v.hasBoats || v.techLevel >= 2 || v.countActive(BuildingType.HARBOR) > 0 || v.countActive(BuildingType.SHIPYARD) > 0;
                 if (!canSail || v.population < 12) continue;
                 const colonists = this.entities
                     .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
@@ -1631,9 +1892,12 @@ export class AISystem {
                     .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
                     .slice(0, 5);
                 if (pioneers.length < 4) continue;
-                v.resources.wood = Math.max(0, v.resources.wood - 10);
-                v.resources.food = Math.max(0, v.resources.food - 12);
-                this._settleExpedition({ passengers: pioneers.map((c) => c.id), targetLand: target }, v);
+                const colony = this._settleExpedition({ passengers: pioneers.map((c) => c.id), targetLand: target }, v);
+                // Convoy supplies are only spent once the colony actually exists
+                if (colony) {
+                    v.resources.wood = Math.max(0, v.resources.wood - 10);
+                    v.resources.food = Math.max(0, v.resources.food - 12);
+                }
                 return;
             }
         }
@@ -1667,8 +1931,8 @@ export class AISystem {
             if (!e || !e.isAlive()) continue;
             e.onVesselId = null;
             e.villageId = colony.id;
-            e.x = tgt.x + 0.5 + (Math.random() - 0.5) * 1.2;
-            e.y = tgt.y + 0.5 + (Math.random() - 0.5) * 1.2;
+            e.x = tgt.x + 0.5 + (simRandom() - 0.5) * 1.2;
+            e.y = tgt.y + 0.5 + (simRandom() - 0.5) * 1.2;
             e.path = [];
             settlers.push(e);
         }
@@ -1679,6 +1943,26 @@ export class AISystem {
         this.vfx?.spawnPillar?.((tgt.x + 0.5) * w.tileSize, (tgt.y + 0.5) * w.tileSize, colony.color || '#ffd166', 18, 1.1);
         this.world.logEvent('🚩', 'event.colonize', `${homeVillage.kingdomName} → ${colony.name}`, tgt.x, tgt.y);
         return colony;
+    }
+
+    /**
+     * Makes `v` (already re-flagged to `lord`'s kingdom) share that kingdom's foreign policy:
+     * relations toward every other village, trust & blood feuds (keyed by kingdom id) and doctrine.
+     */
+    _adoptKingdomStance(v, lord) {
+        for (const other of this.villages) {
+            if (other.id === v.id) continue;
+            const rel = other.kingdomId === lord.kingdomId
+                ? 'peace'
+                : (lord.isAtWarWith(other.id) ? 'war' : 'peace');
+            v.setRelation(other.id, rel);
+            other.setRelation(v.id, rel);
+        }
+        v.trust = new Map(lord.trust);
+        v.trust.delete(lord.kingdomId);
+        v.bloodFeuds = new Set(lord.bloodFeuds);
+        v.bloodFeuds.delete(lord.kingdomId);
+        v.doctrine = lord.doctrine;
     }
 
     _setKingdomRelation(kA, kB, status) {
@@ -1732,7 +2016,7 @@ export class AISystem {
                         if (!v.isAtWarWith(other.id)) continue;
                         const isBloodFeud = v.bloodFeuds?.has(other.kingdomId) || other.bloodFeuds?.has(v.kingdomId);
                         const refusesPeace = (isBloodFeud || v.doctrine === 'blood_hegemon' || other.doctrine === 'blood_hegemon') && v.population >= 8 && other.population >= 8;
-                        if (refusesPeace && Math.random() < 0.82) {
+                        if (refusesPeace && simRandom() < 0.82) {
                             this.world.logEvent('war', 'event.peaceRejected', `${v.kingdomName} ✕ ${other.kingdomName}`, v.centerX, v.centerY);
                             v.warTimer = 50;
                             continue;
@@ -1779,13 +2063,14 @@ export class AISystem {
                 nearest.kingdomName = v.kingdomName;
                 nearest.color = v.color;
                 nearest.isCapital = false;
-                this._setKingdomRelation(v.kingdomId, nearest.kingdomId, 'peace');
+                this._adoptKingdomStance(nearest, v);
+                this._pruneDeadKingdoms();
                 this.world.logEvent('crown', 'event.confederation', `${oldName} → ${v.kingdomName}`, nearest.centerX, nearest.centerY);
                 return;
             }
             // Path B: Targeted Imperial War & Blood Feud!
             const hostileTrigger = v.doctrine === 'blood_hegemon' || tier === 'rival' || v.getTrust(nearest.kingdomId) <= -15;
-            if (hostileTrigger && Math.random() < (v.doctrine === 'blood_hegemon' ? 0.72 : 0.45)) {
+            if (hostileTrigger && simRandom() < (v.doctrine === 'blood_hegemon' ? 0.72 : 0.45)) {
                 v.warTargetVillageId = nearest.id;
                 nearest.warTargetVillageId = v.id;
                 v.adjustTrust(nearest.kingdomId, -50);
@@ -1845,14 +2130,14 @@ export class AISystem {
                 if (a.race === b.race) loreBonus = -4; // Rebelled kingdoms remain wary
                 else if (pair === 'dwarf:human') loreBonus = 18;
                 else if (pair === 'elf:orc') loreBonus = -24;
-                else if (pair === 'elf:human' && (a.countBuildings(BuildingType.ACADEMY) > 0 || b.countBuildings(BuildingType.MARKET) > 0)) loreBonus = 12;
+                else if (pair === 'elf:human' && (a.countActive(BuildingType.ACADEMY) > 0 || b.countActive(BuildingType.MARKET) > 0)) loreBonus = 12;
 
                 // Envoy negotiation roll shaped by ruler diplomacy & lore doctrines
                 const dipScore = ((a.leaderRating ?? 5) + (b.leaderRating ?? 5)) * 1.5;
                 const successChance = Math.max(0.18, Math.min(0.85, 0.48 + (dipScore + loreBonus) * 0.008 - (aggMult - 1) * 0.15));
                 const prevTier = a.getRelationTier(b.kingdomId);
 
-                if (Math.random() < successChance) {
+                if (simRandom() < successChance) {
                     const isBloodFeud = a.bloodFeuds?.has(b.kingdomId) || b.bloodFeuds?.has(a.kingdomId);
                     const activeSiege = prevTier === 'war' && (
                         (a.captureProgress || 0) > 2 || (b.captureProgress || 0) > 2 ||
@@ -1864,11 +2149,11 @@ export class AISystem {
                     );
                     if (activeSiege) continue;
                     const refusesPeace = prevTier === 'war' && (isBloodFeud || a.doctrine === 'blood_hegemon' || b.doctrine === 'blood_hegemon') && a.population >= 8 && b.population >= 8;
-                    if (refusesPeace && Math.random() < 0.82) {
+                    if (refusesPeace && simRandom() < 0.82) {
                         this.world.logEvent('war', 'event.peaceRejected', `${a.kingdomName} ✕ ${b.kingdomName}`, a.centerX, a.centerY);
                         continue;
                     }
-                    const delta = 12 + Math.floor(Math.random() * 14);
+                    const delta = 12 + Math.floor(simRandom() * 14);
                     a.adjustTrust(b.kingdomId, delta);
                     b.adjustTrust(a.kingdomId, delta);
                     const tier = a.getRelationTier(b.kingdomId);
@@ -1876,7 +2161,7 @@ export class AISystem {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
                         this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
-                    } else if (tier === 'trade_pact' && prevTier === 'trade_pact' && Math.random() < 0.28) {
+                    } else if (tier === 'trade_pact' && prevTier === 'trade_pact' && simRandom() < 0.28) {
                         // Royal Marriage cements a trade pact into a deep bloodline alliance!
                         a.adjustTrust(b.kingdomId, 25);
                         b.adjustTrust(a.kingdomId, 25);
@@ -1886,7 +2171,7 @@ export class AISystem {
                         this._executeSpecialtyBarter(a, b);
                     }
                 } else {
-                    const drop = -(12 + Math.floor(Math.random() * 16));
+                    const drop = -(12 + Math.floor(simRandom() * 16));
                     a.adjustTrust(b.kingdomId, drop);
                     b.adjustTrust(a.kingdomId, drop);
                     const tier = a.getRelationTier(b.kingdomId);
@@ -1917,7 +2202,8 @@ export class AISystem {
     // =========================================================================
     // Threat & Target Queries
     // =========================================================================
-    findNearestEnemyFor(entity, maxRange, preferCombatants = false) {
+    /** @param {(other: Entity, d: number) => boolean} [accept] optional extra filter (e.g. reachability) */
+    findNearestEnemyFor(entity, maxRange, preferCombatants = false, accept = null) {
         let best = null;
         let bestScore = Infinity;
 
@@ -1925,6 +2211,8 @@ export class AISystem {
             if (other.id === entity.id || !other.isAlive()) return;
             if (!this._isHostilePair(entity, other)) return;
             const d = dist(entity.x, entity.y, other.x, other.y);
+            if (d > maxRange) return;
+            if (accept && !accept(other, d)) return;
             // During active sieges, ignore fleeing non-combatant workers > 2.2 tiles away so armies focus on defenders & towers!
             if (preferCombatants && other.raceDef?.isCivilized && other.role === 'worker' && !other.isMilitia && d > 2.2) {
                 return;
@@ -2086,25 +2374,13 @@ export class AISystem {
         if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
 
         // Disband campaigns aimed at this now-conquered city
-        for (const [cid, camp] of this.campaigns.entries()) {
-            if (camp.targetVillageId === v.id || camp.villageId === v.id) {
-                for (const mid of camp.memberIds) {
-                    const e = this.entityMap.get(mid);
-                    if (e && e.campaignId === cid) e.campaignId = null;
-                }
-                this.campaigns.delete(cid);
-            }
+        for (const [cid, camp] of Array.from(this.campaigns.entries())) {
+            if (camp.targetVillageId === v.id || camp.villageId === v.id) this._disbandCampaign(cid);
         }
 
-        // Sync diplomacy with captor's entire kingdom (never self-war!)
-        for (const other of this.villages) {
-            if (other.id === v.id) continue;
-            const rel = other.kingdomId === captor.kingdomId
-                ? 'peace'
-                : (captor.isAtWarWith(other.id) ? 'war' : 'peace');
-            v.setRelation(other.id, rel);
-            other.setRelation(v.id, rel);
-        }
+        // Sync diplomacy, trust, feuds & doctrine with captor's entire kingdom (never self-war!)
+        this._adoptKingdomStance(v, captor);
+        this._pruneDeadKingdoms();
 
         this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 1.0);
         this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
@@ -2191,12 +2467,8 @@ export class AISystem {
             const attacker = this.villageMap.get(camp.villageId);
             const target = this.villageMap.get(camp.targetVillageId);
             if (!attacker || !target || !attacker.isAtWarWith(target.id) || attacker.kingdomId === target.kingdomId) {
-                for (const mid of camp.memberIds) {
-                    const e = this.entityMap.get(mid);
-                    if (e && e.campaignId === cid) e.campaignId = null;
-                }
                 if (attacker && attacker.activeTactic === camp.tacticId) attacker.activeTactic = null;
-                this.campaigns.delete(cid);
+                this._disbandCampaign(cid);
                 continue;
             }
 
@@ -2212,15 +2484,32 @@ export class AISystem {
 
             camp.timer += dt;
 
+            // Per-phase watchdog: no phase may run forever (a long assault is allowed while the city is being captured).
+            if (camp.phaseName !== camp.phase) {
+                camp.phaseName = camp.phase;
+                camp.phaseTime = 0;
+            }
+            camp.phaseTime = (camp.phaseTime || 0) + dt;
+            const capturing = camp.phase === 'assaulting' && (target.captureProgress || 0) >= 5;
+            if ((camp.phaseTime > 60 && !capturing) || camp.phaseTime > 120) {
+                attacker.lastTacticId = camp.tacticId;
+                attacker.activeTactic = null;
+                this._disbandCampaign(cid);
+                continue;
+            }
+
+            // Naval wave whose warship is gone (sunk, discarded or never launched) continues overland.
+            if (camp.phase === 'naval' && !this.vessels.some((vs) => vs.id === camp.vesselId)) {
+                camp.phase = 'marching';
+                camp.vesselId = null;
+                camp.timer = 0;
+            }
+
             // If campaign wiped out (< 2 soldiers left after launch), disband & adapt tactic for next wave!
             if (camp.phase !== 'staging' && camp.memberIds.length < 2) {
                 attacker.lastTacticId = camp.tacticId;
                 attacker.activeTactic = null;
-                for (const mid of camp.memberIds) {
-                    const e = this.entityMap.get(mid);
-                    if (e) e.campaignId = null;
-                }
-                this.campaigns.delete(cid);
+                this._disbandCampaign(cid);
                 continue;
             }
 
@@ -2298,11 +2587,7 @@ export class AISystem {
                 if (camp.timer >= 45 && (target.captureProgress || 0) < 5) {
                     attacker.lastTacticId = camp.tacticId;
                     attacker.activeTactic = null;
-                    for (const mid of camp.memberIds) {
-                        const e = this.entityMap.get(mid);
-                        if (e) e.campaignId = null;
-                    }
-                    this.campaigns.delete(cid);
+                    this._disbandCampaign(cid);
                 }
             }
         }
@@ -2403,8 +2688,9 @@ export class AISystem {
             for (let j = v.buildings.length - 1; j >= 0; j--) {
                 const b = v.buildings[j];
                 if (dist(b.x + 0.5, b.y + 0.5, cx, cy) <= radius) {
+                    const wasRuined = b.ruined;
                     if (b.takeDamage(amount)) {
-                        if (b.type !== BuildingType.BRIDGE && !b.ruined) {
+                        if (b.type !== BuildingType.BRIDGE && !wasRuined) {
                             b.ruined = true;
                             b.constructed = false;
                             b.hp = 1;
@@ -2425,8 +2711,7 @@ export class AISystem {
         for (let i = this.entities.length - 1; i >= 0; i--) {
             const e = this.entities[i];
             if (dist(e.x, e.y, cx, cy) <= radius) {
-                this.entityMap.delete(e.id);
-                this.entities.splice(i, 1);
+                this._removeEntity(e, i);
             }
         }
     }

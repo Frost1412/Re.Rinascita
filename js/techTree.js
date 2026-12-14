@@ -6,7 +6,8 @@
 
 export const MAX_TECH_TIER = 6;
 
-export const TECH_THRESHOLDS = Object.freeze([0, 45, 100, 175, 270, 400]);
+/** Knowledge cost to leave each tier (index = current techLevel). Single source used by Village.addTech. */
+export const TECH_THRESHOLDS = Object.freeze([0, 45, 110, 210, 360, 580]);
 
 export const TECH_TREES = Object.freeze({
     human: [

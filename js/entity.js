@@ -14,6 +14,7 @@ import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPer
 import { BuildingType } from './building.js';
 import { dist, findPath, isTileWalkable } from './pathfinding.js';
 import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses } from './warfare.js';
+import { simRandom, nextSimId } from './simContext.js';
 
 export const EntityState = Object.freeze({
     IDLE: 'idle',
@@ -23,7 +24,6 @@ export const EntityState = Object.freeze({
     DEFEND: 'defend',
 });
 
-let nextEntityId = 1;
 
 const NAME_A = ['Al', 'Bel', 'Cor', 'Dor', 'El', 'Fin', 'Gar', 'Hal', 'Kor', 'Lun', 'Mor', 'Nor', 'Tor', 'Val', 'Zan'];
 const NAME_B = ['an', 'en', 'or', 'is', 'ar', 'ek', 'in', 'us', 'ia', 'on', 'ra', 'th', 'ok', 'ul'];
@@ -33,7 +33,7 @@ function generateEntityName(raceId) {
     if (raceId === RaceId.WOLF) return 'Fang';
     if (raceId === RaceId.DEMON) return 'Azazel';
     if (raceId === RaceId.ZOMBIE) return 'Walker';
-    return NAME_A[Math.floor(Math.random() * NAME_A.length)] + NAME_B[Math.floor(Math.random() * NAME_B.length)];
+    return NAME_A[Math.floor(simRandom() * NAME_A.length)] + NAME_B[Math.floor(simRandom() * NAME_B.length)];
 }
 
 export class Entity {
@@ -45,7 +45,7 @@ export class Entity {
      */
     constructor(raceId, x, y, villageId = null) {
         const def = RACES[raceId] || RACES[RaceId.HUMAN];
-        this.id = nextEntityId++;
+        this.id = nextSimId('entity');
         this.race = raceId;
         this.name = generateEntityName(raceId);
         this.kills = 0;
@@ -56,7 +56,7 @@ export class Entity {
         this.profession = def.isCivilized ? 'builder' : 'wild';
         this.skillLevel = 1;
         this.skillXp = 0;
-        this.gender = Math.random() < 0.5 ? 'm' : 'f';
+        this.gender = simRandom() < 0.5 ? 'm' : 'f';
         this.spouseId = null;
         this.spouseName = null;
         this.parentIds = [];
@@ -66,18 +66,18 @@ export class Entity {
         this.onVesselId = null; // entity ID is physically aboard a Vessel when non-null
         this.homeBuildingId = null; // Fixed residence shared with spouse & children
         this.workBuildingId = null; // Fixed workplace matching citizen profession
-        this.clanName = def.isCivilized ? ['Thorne', 'Valen', 'Ironcrest', 'Sunweaver', 'Ashborn', 'Goldleaf', 'Stormward', 'Duskmore'][Math.floor(Math.random() * 8)] : null;
+        this.clanName = def.isCivilized ? ['Thorne', 'Valen', 'Ironcrest', 'Sunweaver', 'Ashborn', 'Goldleaf', 'Stormward', 'Duskmore'][Math.floor(simRandom() * 8)] : null;
         this.guild = null; // 'artisan' | 'scholar' | 'navigator' | 'council' | null
         this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
-        this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
-        this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left
+        this.variant = Math.floor(simRandom() * 4); // 0..3 unique visual appearance per citizen
+        this.facing = simRandom() < 0.5 ? 1 : -1; // 1 = right, -1 = left
         this.hitFlashTimer = 0;
         // 4-stat royal leadership profile (1..10) driving kingdom prosperity & succession
         const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
         const wiseBonus = (def.innateTraits?.includes('wise') ? 1 : 0) + (pDef?.wisdomBonus ?? 0);
         const warBonus = def.innateTraits?.includes('strong') ? 1 : 0;
         const dipBonus = pDef?.diplomacyBonus ?? 0;
-        const rollStat = (bonus = 0) => Math.max(1, Math.min(10, Math.floor(2 + Math.random() * 8) + bonus));
+        const rollStat = (bonus = 0) => Math.max(1, Math.min(10, Math.floor(2 + simRandom() * 8) + bonus));
         this.leaderStats = {
             stewardship: rollStat(0),
             wisdom: rollStat(wiseBonus),
@@ -92,8 +92,8 @@ export class Entity {
             }
         }
         // Plus 1 random individual trait chance
-        if (Math.random() < 0.48) {
-            const pick = RANDOM_TRAIT_POOL[Math.floor(Math.random() * RANDOM_TRAIT_POOL.length)];
+        if (simRandom() < 0.48) {
+            const pick = RANDOM_TRAIT_POOL[Math.floor(simRandom() * RANDOM_TRAIT_POOL.length)];
             if (!this.traits.includes(pick)) this.traits.push(pick);
         }
         if (def.fireImmune && !this.traits.includes('fireproof')) {
@@ -107,7 +107,7 @@ export class Entity {
         this.maxHp = Math.round(def.maxHp * this._traitMult('hpMult'));
         this.hp = this.maxHp;
         this.age = 0;
-        this.maxAge = def.maxAge * (0.85 + Math.random() * 0.3);
+        this.maxAge = def.maxAge * (0.85 + simRandom() * 0.3);
         this.hunger = 0; // [0..100] (100 = starving)
 
         this.state = EntityState.IDLE;
@@ -121,11 +121,14 @@ export class Entity {
             iron: 0,
             gold: 0,
             crystal: 0,
+            herb: 0,
         };
 
         this.path = [];
+        /** Goal the current `path` was computed for (null = path not owned by _moveToward). */
+        this.pathGoal = null;
         this.pathCooldown = 0;
-        this.stateTimer = 0.5 + Math.random() * 1.5;
+        this.stateTimer = 0.5 + simRandom() * 1.5;
         this.attackCooldown = 0;
         this.bobPhase = Math.random() * Math.PI * 2;
         this.infected = false;
@@ -161,6 +164,20 @@ export class Entity {
             lastX: x,
             lastY: y,
             commitTimer: 0,
+            /** Why the entity is in REST: 'sleep' | 'eat' | 'heal' | 'flee' | 'routed' | null */
+            restReason: null,
+            /** DEFEND give-up bookkeeping: target being fought and seconds without landing a hit */
+            defendTargetId: null,
+            defendNoHitTimer: 0,
+            /** Threat temporarily ignored after giving up on it (unreachable / never hit) */
+            ignoreThreatId: null,
+            ignoreThreatTimer: 0,
+            /** Approach progress toward the current gather/build target */
+            progressKey: null,
+            progressBest: Infinity,
+            progressTimer: 0,
+            /** Short-lived per-entity skip list of unreachable targets: key -> seconds left */
+            skipTargets: new Map(),
         };
     }
 
@@ -393,7 +410,7 @@ export class Entity {
     _emitBloodHit(ai, victim) {
         if (!ai?.world?.laws?.bloodEffects) return;
         const t = ai.world.getTile(Math.floor(victim.x), Math.floor(victim.y));
-        if (t && t.isLand() && t.type !== TileType.LAVA && Math.random() < 0.45) {
+        if (t && t.isLand() && t.type !== TileType.LAVA && simRandom() < 0.45) {
             t.blood = Math.min(3, (t.blood || 0) + 1);
         }
         if (ai.vfx) {
@@ -480,6 +497,16 @@ export class Entity {
         this.healPulseCooldown = Math.max(0, this.healPulseCooldown - dt);
         if (this.memory) {
             this.memory.commitTimer = Math.max(0, this.memory.commitTimer - dt);
+            if (this.memory.ignoreThreatTimer > 0) {
+                this.memory.ignoreThreatTimer = Math.max(0, this.memory.ignoreThreatTimer - dt);
+                if (this.memory.ignoreThreatTimer === 0) this.memory.ignoreThreatId = null;
+            }
+            if (this.memory.skipTargets?.size > 0) {
+                for (const [key, left] of this.memory.skipTargets) {
+                    if (left - dt <= 0) this.memory.skipTargets.delete(key);
+                    else this.memory.skipTargets.set(key, left - dt);
+                }
+            }
             if (this.state !== EntityState.DEFEND) {
                 this.memory.morale = Math.min(90, (this.memory.morale ?? 75) + dt * 2.5);
             }
@@ -531,7 +558,7 @@ export class Entity {
         // Plague / Zombie infection progression (respects World Law)
         if (this.infected && this.race !== RaceId.ZOMBIE && this.race !== RaceId.DEMON) {
             this.takeDamage(4.2 * dt);
-            if (world.laws.plagueSpread && Math.random() < 0.05) {
+            if (world.laws.plagueSpread && simRandom() < 0.05) {
                 ai.trySpreadInfection(this, 1.8);
             }
         }
@@ -544,14 +571,14 @@ export class Entity {
         // Dispatch AI behavior
         if (!def.isCivilized) {
             // Signature mythical passive auras
-            if (this.race === RaceId.ENT && Math.random() < 0.04) {
+            if (this.race === RaceId.ENT && simRandom() < 0.04) {
                 const et = world.getTile(Math.floor(this.x), Math.floor(this.y));
                 if (et && (et.type === TileType.ASH || et.type === TileType.GRASS)) {
                     et.type = et.type === TileType.ASH ? TileType.GRASS : TileType.FOREST;
                     et.resourceAmount = 4;
                     world.markDirty(et);
                 }
-            } else if (this.race === RaceId.UNICORN && Math.random() < 0.1) {
+            } else if (this.race === RaceId.UNICORN && simRandom() < 0.1) {
                 const ally = ai.findNearestSameRace(this, 3.5);
                 if (ally && ally.hp < ally.maxHp) ally.hp = Math.min(ally.maxHp, ally.hp + 10);
                 ai.vfx?.spawnBurst(this.x * world.tileSize, this.y * world.tileSize - 6, 1, { color: '#ffd166', minSpeed: 2, maxSpeed: 8, size: 1.5, life: 0.45, gravity: -12 });
@@ -608,7 +635,8 @@ export class Entity {
         if (!ai || !ai._forEntitiesInRadius) return false;
         let near = 0;
         ai._forEntitiesInRadius(gx, gy, 1.8, (other) => {
-            if (other.id !== this.id && other.isAlive() && other.onVesselId == null) near++;
+            if (other.id === this.id || !other.isAlive() || other.onVesselId != null) return;
+            if (Math.hypot(other.x - gx, other.y - gy) <= 1.8) near++;
         });
         return near >= limit;
     }
@@ -620,7 +648,7 @@ export class Entity {
         const p = this.personality;
 
         // 1. Married couple family stroll together
-        if (this.spouseId !== null && Math.random() < 0.28) {
+        if (this.spouseId !== null && simRandom() < 0.28) {
             const spouse = ai.entityMap?.get(this.spouseId);
             if (spouse && spouse.isAlive() && spouse.villageId === village.id && spouse.onVesselId == null) {
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
@@ -630,14 +658,14 @@ export class Entity {
                     this.path = [{ x: gx, y: gy }];
                     this.memory.intent = 'family_walk';
                     this.memory.intentReason = 'Strolling with spouse';
-                    this.stateTimer = 3.2 + Math.random() * 2.0;
+                    this.stateTimer = 3.2 + simRandom() * 2.0;
                     return true;
                 }
             }
         }
 
         // 2. Brave / Berserker / Orc spontaneous outer-forest wild hunt
-        if ((p === 'brave' || p === 'berserker' || this.race === RaceId.ORC) && this.role !== 'leader' && Math.random() < 0.35) {
+        if ((p === 'brave' || p === 'berserker' || this.race === RaceId.ORC) && this.role !== 'leader' && simRandom() < 0.35) {
             const prey = ai.entities.find((o) =>
                 o.isAlive() && (o.race === RaceId.BOAR || o.race === RaceId.DEER || o.race === RaceId.WOLF) &&
                 dist(o.x, o.y, village.centerX, village.centerY) < urbanR + 8
@@ -646,7 +674,7 @@ export class Entity {
                 this.path = [{ x: prey.x, y: prey.y }];
                 this.memory.intent = 'wild_hunt';
                 this.memory.intentReason = 'Hunting in outer woods';
-                this.stateTimer = 3.5 + Math.random() * 2.0;
+                this.stateTimer = 3.5 + simRandom() * 2.0;
                 return true;
             }
         }
@@ -659,8 +687,8 @@ export class Entity {
              b.type === BuildingType.TAVERN || b.type === BuildingType.MARKET || b.type === BuildingType.BOTANICAL_GARDEN ||
              b.type === BuildingType.AMPHITHEATER || b.type === BuildingType.BRIDGE)
         );
-        if (sights.length > 0 && Math.random() < 0.42) {
-            const pick = sights[Math.floor(Math.random() * sights.length)];
+        if (sights.length > 0 && simRandom() < 0.42) {
+            const pick = sights[Math.floor(simRandom() * sights.length)];
             const ang = (this.id * 1.61803) % (Math.PI * 2);
             const gx = pick.x + 0.5 + Math.cos(ang) * 1.4;
             const gy = pick.y + 0.5 + Math.sin(ang) * 1.4;
@@ -669,24 +697,38 @@ export class Entity {
                 this.memory.intent = 'cultural_visit';
                 this.memory.intentReason = `Visiting ${pick.type}`;
                 this.memory.morale = Math.min(100, (this.memory.morale ?? 70) + 4);
-                this.stateTimer = 3.2 + Math.random() * 2.2;
+                this.stateTimer = 3.2 + simRandom() * 2.2;
                 return true;
             }
         }
 
         // 4. Scenic Nature / Frontier Stroll across the wider territory (6..urbanR tiles from center!)
         const tileKeys = Array.from(village.tiles);
-        for (let attempt = 0; attempt < 10 && tileKeys.length > 0; attempt++) {
-            const [tx, ty] = tileKeys[Math.floor(Math.random() * tileKeys.length)].split(',').map(Number);
+        const isStrollSpot = (tx, ty) => {
             const t = w.getTile(tx, ty);
-            if (!t || !t.isLand() || t.type === TileType.LAVA || t.isBurning) continue;
-            const dCenter = dist(tx, ty, village.centerX, village.centerY);
-            if (dCenter < 5) continue; // Spread OUT of Town Hall core!
-            if (this._isSpotCrowded(ai, tx + 0.5, ty + 0.5, 2)) continue;
+            if (!t || !t.isLand() || t.type === TileType.LAVA || t.isBurning) return false;
+            if (dist(tx, ty, village.centerX, village.centerY) < 5) return false; // Spread OUT of Town Hall core!
+            return !this._isSpotCrowded(ai, tx + 0.5, ty + 0.5, 2);
+        };
+        let spot = null;
+        for (let attempt = 0; attempt < 10 && tileKeys.length > 0 && !spot; attempt++) {
+            const [tx, ty] = tileKeys[Math.floor(simRandom() * tileKeys.length)].split(',').map(Number);
+            if (isStrollSpot(tx, ty)) spot = [tx, ty];
+        }
+        // Random picks can all land in the core; fall back to a full scan from a random offset.
+        if (!spot && tileKeys.length > 0) {
+            const start = Math.floor(simRandom() * tileKeys.length);
+            for (let k = 0; k < tileKeys.length && !spot; k++) {
+                const [tx, ty] = tileKeys[(start + k) % tileKeys.length].split(',').map(Number);
+                if (isStrollSpot(tx, ty)) spot = [tx, ty];
+            }
+        }
+        if (spot) {
+            const [tx, ty] = spot;
             this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
             this.memory.intent = (this.role === 'soldier' || this.role === 'scout') ? 'frontier_walk' : 'stroll_nature';
             this.memory.intentReason = this.memory.intent === 'frontier_walk' ? 'Patrolling frontier' : 'Enjoying nature stroll';
-            this.stateTimer = 3.5 + Math.random() * 2.5;
+            this.stateTimer = 3.5 + simRandom() * 2.5;
             return true;
         }
         return false;
@@ -696,17 +738,77 @@ export class Entity {
     // Civilized Citizen FSM
     // =========================================================================
     _updateCitizenFSM(dt, ai) {
+        const startState = this.state;
+        const startPath = this.path;
+        this._decideCitizen(dt, ai);
+        // A new activity never inherits the previous activity's route.
+        if (this.state !== startState) {
+            if (this.path === startPath) this.path = [];
+            this.pathGoal = null;
+        }
+        if (this.state !== EntityState.REST && this.memory) this.memory.restReason = null;
+    }
+
+    /** Enters REST for `reason`; an ongoing sleep is not downgraded (its exit condition is the strictest). */
+    _enterRest(reason) {
+        if (!(this.state === EntityState.REST && this.memory.restReason === 'sleep')) {
+            this.memory.restReason = reason;
+        }
+        this.state = EntityState.REST;
+    }
+
+    _isSkippedTarget(key) {
+        return (this.memory?.skipTargets?.get(key) ?? 0) > 0;
+    }
+
+    /**
+     * Tracks approach progress toward a gather/build target. Returns true (and puts the target on
+     * the skip list) when the distance has not shrunk by >= 0.5 tile for ~6 s.
+     */
+    _approachStalled(dt, key, d) {
+        const m = this.memory;
+        if (m.progressKey !== key) {
+            m.progressKey = key;
+            m.progressBest = d;
+            m.progressTimer = 0;
+            return false;
+        }
+        if (d <= m.progressBest - 0.5) {
+            m.progressBest = d;
+            m.progressTimer = 0;
+            return false;
+        }
+        m.progressTimer += dt;
+        if (m.progressTimer < 6) return false;
+        m.progressKey = null;
+        m.progressTimer = 0;
+        m.skipTargets.set(key, 20);
+        return true;
+    }
+
+    _decideCitizen(dt, ai) {
         const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
 
         // Children don't fight, build, or mine — they play safely near parents & study at knowledge sites!
         if (this.isChild()) {
+            // ...but a hungry child still goes home to eat like everyone else.
+            const childCanEat = this.inventory.food > 0 || (village && village.resources.food > 0);
+            if (this.hunger > 70 && childCanEat) {
+                this._enterRest('eat');
+                this.memory.intent = 'eat';
+                this.memory.intentReason = 'Going home to eat';
+            }
+            if (this.state === EntityState.REST && this.memory.restReason === 'eat') {
+                this._stateRest(dt, ai, village);
+                if (this.state === EntityState.REST) return;
+            }
             this.state = EntityState.IDLE;
             this._followPath(dt, ai);
             if (this.stateTimer <= 0) {
                 const school = village?.buildings.find((b) =>
                     b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY)
                 );
-                if (school && Math.random() < 0.65) {
+                if (school && simRandom() < 0.65) {
                     this.path = [{ x: school.x + 0.5, y: school.y + 0.5 }];
                     this.memory.intent = 'study';
                     this.memory.intentReason = 'Learning';
@@ -716,7 +818,7 @@ export class Entity {
                     this.memory.intent = 'play';
                     this.memory.intentReason = 'Playing';
                 }
-                this.stateTimer = 2.4 + Math.random() * 1.8;
+                this.stateTimer = 2.4 + simRandom() * 1.8;
             }
             return;
         }
@@ -724,6 +826,7 @@ export class Entity {
         // Morale Rout: broken troops flee back toward home for a few seconds before regrouping!
         if (this.routedTimer > 0 && village) {
             this.state = EntityState.REST;
+            this.memory.restReason = 'routed';
             this.memory.intent = 'routed';
             this.memory.intentReason = 'Routing from battle';
             this._moveToward(dt, ai, village.centerX + 0.5, village.centerY + 0.5);
@@ -742,6 +845,7 @@ export class Entity {
             this.routedTimer = 4.2;
             this.target = null;
             this.state = EntityState.REST;
+            this.memory.restReason = 'routed';
             this.memory.intent = 'routed';
             this.memory.intentReason = 'Morale broken!';
             return;
@@ -756,11 +860,19 @@ export class Entity {
 
         const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (!isCombatant ? 0.35 : 0));
         if (fleeRatio > 0 && this.hp < this.maxHp * fleeRatio && village) {
-            this.state = EntityState.REST;
+            this._enterRest('flee');
         } else {
             const detectRange = (isCombatant ? 9.5 : 5.5) + (pDef?.detectBonus ?? 0);
             const hasBuildingTarget = this.state === EntityState.DEFEND && this.target?.kind === 'building';
-            const threat = ai.findNearestEnemyFor(this, detectRange, inActiveAssault);
+            // Only react to threats we can actually reach (no fighting a kraken out in deep water)
+            // and not to one we recently gave up on.
+            const ignoredId = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
+            const fireImmune = this.isFireImmune();
+            const sail = this.canSail(ai);
+            const reach = this.getAttackRange(ai);
+            const threat = ai.findNearestEnemyFor(this, detectRange, inActiveAssault, (o, d) =>
+                o.id !== ignoredId && (d <= reach || isTileWalkable(ai.world, Math.floor(o.x), Math.floor(o.y), fireImmune, sail))
+            );
             if (threat && (!hasBuildingTarget || (dist(this.x, this.y, threat.x, threat.y) < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
                 this.state = EntityState.DEFEND;
                 this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
@@ -772,13 +884,14 @@ export class Entity {
 
         // Wounded soldier tactical retreat to Hospital ONLY when not mid-assault (preserves army cohesion!)
         if (this.role === 'soldier' && !pDef?.noFlee && !inActiveAssault && this.hp < this.maxHp * 0.28 && village) {
-            this.state = EntityState.REST;
+            this._enterRest('heal');
             this.memory.intent = 'heal';
             this.memory.intentReason = 'Retreating to heal';
         }
 
         // Anti-Clumping Idle Crowd Breaker: if >= 4 peaceful citizens huddle within 1.6 tiles for > 2s, disperse!
-        if (this.state !== EntityState.DEFEND && village && !village.isAtWar()) {
+        const asleep = this.state === EntityState.REST && this.memory.restReason === 'sleep';
+        if (this.state !== EntityState.DEFEND && !asleep && village && !village.isAtWar()) {
             if (this._isSpotCrowded(ai, this.x, this.y, 4)) {
                 this.crowdTimer += dt;
                 if (this.crowdTimer >= 2.0) {
@@ -798,14 +911,18 @@ export class Entity {
         const isOffShift = !isCombatant || (!village?.isAtWar() && this.id % 2 === 0);
         if (this.state !== EntityState.DEFEND && village && isOffShift && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 48) || (this.memory?.fatigue ?? 0) > 86)) {
             this.state = EntityState.REST;
+            this.memory.restReason = 'sleep';
             this.memory.intent = 'sleep';
             this.memory.intentReason = 'Resting at home';
         }
         // If hungry or badly injured, prioritize REST / EAT (unless village food is empty -> go forage instead!)
         const canEatAtHome = this.inventory.food > 0 || (village && village.resources.food > 0);
-        if (this.state !== EntityState.DEFEND && ((this.hunger > 70 && canEatAtHome) || (this.hp < this.maxHp * 0.42 && !inActiveAssault && village))) {
-            this.state = EntityState.REST;
-        } else if (this.state !== EntityState.DEFEND && this.hunger > 72 && !canEatAtHome && village && !isCombatant) {
+        // Starving non-combatants abandon a fight to go eat.
+        const mayLeaveDefend = this.state !== EntityState.DEFEND || (!isCombatant && this.hunger >= 90);
+        if (mayLeaveDefend && ((this.hunger > 70 && canEatAtHome) || (this.hp < this.maxHp * 0.42 && !inActiveAssault && village))) {
+            if (this.state === EntityState.DEFEND) this.target = null;
+            this._enterRest(this.hunger > 70 && canEatAtHome ? 'eat' : 'heal');
+        } else if (mayLeaveDefend && this.hunger > 72 && !canEatAtHome && village && !isCombatant) {
             // Village pantry is empty -> immediately go forage food instead of huddling in REST!
             this.state = EntityState.GATHER;
             this.target = null;
@@ -840,7 +957,7 @@ export class Entity {
 
         if (!village) {
             this._pickRandomStep(ai, this.x, this.y, 4);
-            this.stateTimer = 1.5 + Math.random() * 1.5;
+            this.stateTimer = 1.5 + simRandom() * 1.5;
             return;
         }
 
@@ -889,14 +1006,14 @@ export class Entity {
                     this._navigateTo(ai, sx, sy, 72);
                     this.memory.intent = 'evacuate';
                     this.memory.intentReason = 'Evacuating to safe district';
-                    this.stateTimer = 2.2 + Math.random() * 1.4;
+                    this.stateTimer = 2.2 + simRandom() * 1.4;
                     return;
                 }
             }
         }
 
         // v23.0 Personal Free-Will Autonomy (~35% leisure chance when not in crisis/war so citizens roam freely!)
-        if (village.activeDecree !== 'crisis_defense' && !village.isAtWar() && Math.random() < 0.35) {
+        if (village.activeDecree !== 'crisis_defense' && !village.isAtWar() && simRandom() < 0.35) {
             if (this._chooseFreeWillActivity(ai, village)) return;
         }
 
@@ -919,10 +1036,10 @@ export class Entity {
             if (job) {
                 this.gainSkillXp(4);
                 if (job.kind === 'rebuild_ruin') {
-                    const ruin = village.buildings.find((b) => b.ruined);
+                    // Rebuild the exact ruin named on the job; it re-enters the normal construction flow.
+                    const ruin = village.buildings.find((b) => b.id === job.buildingId && b.ruined);
                     if (ruin) {
-                        ruin.ruined = false;
-                        ruin.progress = 0;
+                        ruin.resetForRebuild();
                         this.state = EntityState.BUILD;
                         this.memory.intent = 'build';
                         this.memory.intentReason = 'Rebuilding ruin';
@@ -933,7 +1050,7 @@ export class Entity {
                 }
                 if (job.kind === 'build') {
                     const bp = village.getPendingBlueprint();
-                    if (bp) {
+                    if (bp && !this._isSkippedTarget(`b:${bp.id}`)) {
                         this.state = EntityState.BUILD;
                         this.memory.intent = 'build';
                         this.memory.intentReason = 'Decree: build';
@@ -1164,7 +1281,7 @@ export class Entity {
         }
 
         // 1.5. Workplace Commute: citizens with an assigned workplace head there during daytime shift!
-        if (this.workBuildingId !== null && this.role === 'worker' && Math.random() < 0.45) {
+        if (this.workBuildingId !== null && this.role === 'worker' && simRandom() < 0.45) {
             const work = village.buildings.find((b) => b.id === this.workBuildingId && b.constructed && !b.ruined);
             if (work) {
                 const wx = work.x + 0.5;
@@ -1190,11 +1307,11 @@ export class Entity {
             const civic = village.buildings.filter((b) =>
                 b.constructed && (b.type === BuildingType.TOWN_HALL || b.type === BuildingType.MARKET || b.type === BuildingType.TEMPLE || b.type === BuildingType.ACADEMY || b.type === BuildingType.MONUMENT || b.type === BuildingType.WONDER)
             );
-            if (civic.length > 0 && Math.random() < 0.75) {
-                const dest = civic[Math.floor(Math.random() * civic.length)];
+            if (civic.length > 0 && simRandom() < 0.75) {
+                const dest = civic[Math.floor(simRandom() * civic.length)];
                 const ang = (this.id * 1.618) % (Math.PI * 2);
                 this.path = [{ x: dest.x + 0.5 + Math.cos(ang) * 0.85, y: dest.y + 0.5 + Math.sin(ang) * 0.85 }];
-                this.stateTimer = 2.8 + Math.random() * 2.2;
+                this.stateTimer = 2.8 + simRandom() * 2.2;
                 return;
             }
         }
@@ -1204,18 +1321,18 @@ export class Entity {
             const posts = village.buildings.filter((b) =>
                 b.constructed && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.BARRACKS || b.type === BuildingType.HARBOR)
             );
-            if (posts.length > 0 && Math.random() < 0.72) {
-                const post = posts[Math.floor(Math.random() * posts.length)];
+            if (posts.length > 0 && simRandom() < 0.72) {
+                const post = posts[Math.floor(simRandom() * posts.length)];
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
                 this.path = [{ x: post.x + 0.5 + Math.cos(ang) * 1.0, y: post.y + 0.5 + Math.sin(ang) * 1.0 }];
-                this.stateTimer = 2.4 + Math.random() * 2.2;
+                this.stateTimer = 2.4 + simRandom() * 2.2;
                 return;
             }
         }
 
         // Orc/Human Animal Herding: when a Corral exists and food is below comfortable buffer
         const corral = village.buildings.find((b) => b.type === BuildingType.CORRAL && b.constructed);
-        if (corral && this.role === 'worker' && village.resources.food < 45 && Math.random() < (this.race === RaceId.ORC ? 0.45 : 0.22)) {
+        if (corral && this.role === 'worker' && village.resources.food < 45 && simRandom() < (this.race === RaceId.ORC ? 0.45 : 0.22)) {
             const wild = ai.entities.find((o) =>
                 o.isAlive() && !o.corralId && (o.race === RaceId.SHEEP || o.race === RaceId.BOAR || o.race === RaceId.CHICKEN) && dist(o.x, o.y, village.centerX, village.centerY) < 16
             );
@@ -1233,7 +1350,7 @@ export class Entity {
 
         // Elf Grove Singing near Nursery or Temple!
         const nursery = village.buildings.find((b) => (b.type === BuildingType.NURSERY || b.type === BuildingType.TEMPLE) && b.constructed);
-        if (this.race === RaceId.ELF && nursery && this.role === 'worker' && Math.random() < 0.32) {
+        if (this.race === RaceId.ELF && nursery && this.role === 'worker' && simRandom() < 0.32) {
             const ang = (this.id * 1.91) % (Math.PI * 2);
             this.path = [{ x: nursery.x + 0.5 + Math.cos(ang) * 0.9, y: nursery.y + 0.5 + Math.sin(ang) * 0.9 }];
             this.memory.intent = 'sing';
@@ -1245,7 +1362,7 @@ export class Entity {
 
         // 4. Workers construct pending blueprints (with radial spacing)
         const blueprint = village.getPendingBlueprint();
-        if (blueprint && this.role === 'worker' && Math.random() < 0.58) {
+        if (blueprint && !this._isSkippedTarget(`b:${blueprint.id}`) && this.role === 'worker' && simRandom() < 0.58) {
             this.state = EntityState.BUILD;
             this.memory.intent = 'build';
             this.memory.intentReason = 'Building';
@@ -1256,7 +1373,7 @@ export class Entity {
 
         // 5. Smart gathering based on real village shortage
         const shortage = village.resources.wood < 28 || village.resources.stone < 20 || village.resources.food < village.population * 3.5;
-        if (this.role === 'worker' && (shortage || Math.random() < 0.65)) {
+        if (this.role === 'worker' && (shortage || simRandom() < 0.65)) {
             this.state = EntityState.GATHER;
             this.target = null;
             this.stateTimer = 4;
@@ -1267,8 +1384,8 @@ export class Entity {
         const studySites = village.buildings.filter((b) =>
             b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY)
         );
-        if (studySites.length > 0 && Math.random() < 0.5) {
-            const site = studySites[Math.floor(Math.random() * studySites.length)];
+        if (studySites.length > 0 && simRandom() < 0.5) {
+            const site = studySites[Math.floor(simRandom() * studySites.length)];
             const ang = (this.id * 1.91) % (Math.PI * 2);
             this.memory.intent = 'study';
             this.memory.intentReason = 'Studying';
@@ -1278,13 +1395,13 @@ export class Entity {
                 village.addTech(0.6, ai.world);
                 this.gainXp(2);
             }
-            this.stateTimer = 2.2 + Math.random() * 1.8;
+            this.stateTimer = 2.2 + simRandom() * 1.8;
             return;
         }
 
         // Dispersed stroll across the village radius (never clumping at center)
         this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, 6.5);
-        this.stateTimer = 1.6 + Math.random() * 2.0;
+        this.stateTimer = 1.6 + simRandom() * 2.0;
     }
 
     /** Honest 4-phase Scout cycle: DEPART -> EXPLORE -> RETURN -> REPORT (unreported intel is lost if Scout dies). */
@@ -1292,14 +1409,14 @@ export class Entity {
         const w = ai.world;
         const hx = village.centerX + 0.5;
         const hy = village.centerY + 0.5;
-        const hasScoutPost = village.countBuildings(BuildingType.SCOUT_POST) > 0;
+        const hasScoutPost = village.countActive(BuildingType.SCOUT_POST) > 0;
         const maxRange = (hasScoutPost || village.hasBoats) ? 42 : 24;
 
         if (this.scoutPhase === 'depart') {
             let best = null;
             for (let attempt = 0; attempt < 12; attempt++) {
-                const ang = Math.random() * Math.PI * 2;
-                const rad = 10 + Math.random() * (maxRange - 10);
+                const ang = simRandom() * Math.PI * 2;
+                const rad = 10 + simRandom() * (maxRange - 10);
                 const tx = Math.max(2, Math.min(w.width - 3, Math.floor(hx + Math.cos(ang) * rad)));
                 const ty = Math.max(2, Math.min(w.height - 3, Math.floor(hy + Math.sin(ang) * rad)));
                 const secKey = `${Math.floor(tx / 8)},${Math.floor(ty / 8)}`;
@@ -1423,7 +1540,8 @@ export class Entity {
             this.inventory.food +
             this.inventory.iron +
             this.inventory.gold +
-            this.inventory.crystal;
+            this.inventory.crystal +
+            this.inventory.herb;
 
         // Return to Town Hall storage at a personal radial slot (never collapsing into one pixel!)
         if (totalCarry >= 4) {
@@ -1435,13 +1553,14 @@ export class Entity {
                     this.inventory.gold * 5 +
                     this.inventory.crystal * 8 +
                     this.inventory.iron * 3 +
-                    Math.max(1, Math.floor((this.inventory.wood + this.inventory.stone + this.inventory.food) * 0.6));
+                    Math.max(1, Math.floor((this.inventory.wood + this.inventory.stone + this.inventory.food + this.inventory.herb) * 0.6));
                 village.resources.wood += this.inventory.wood;
                 village.resources.stone += this.inventory.stone;
                 village.resources.food += this.inventory.food;
                 village.resources.iron += this.inventory.iron;
                 village.resources.gold += this.inventory.gold;
                 village.resources.crystal += this.inventory.crystal;
+                village.resources.herb = (village.resources.herb ?? 0) + this.inventory.herb;
                 village.addTech(techGain, ai.world);
                 this.gainXp(techGain);
 
@@ -1451,9 +1570,10 @@ export class Entity {
                 this.inventory.iron = 0;
                 this.inventory.gold = 0;
                 this.inventory.crystal = 0;
+                this.inventory.herb = 0;
                 this.target = null;
                 this.state = EntityState.IDLE;
-                this.stateTimer = 0.7 + Math.random() * 0.7;
+                this.stateTimer = 0.7 + simRandom() * 0.7;
                 return;
             }
             this._moveToward(dt, ai, hx, hy);
@@ -1461,6 +1581,9 @@ export class Entity {
         }
 
         // Pick a resource node if none targeted (prioritizes discovering rare nodes nearby!)
+        if (this.target?.kind === 'resource' && this._isSkippedTarget(`t:${Math.floor(this.target.x)},${Math.floor(this.target.y)}`)) {
+            this.target = null;
+        }
         if (!this.target || this.target.kind !== 'resource') {
             const node = this._findNearestResource(ai, village);
             if (!node) {
@@ -1482,6 +1605,7 @@ export class Entity {
                 else if (rt === 'iron') this.inventory.iron += 2;
                 else if (rt === 'gold') this.inventory.gold += 2;
                 else if (rt === 'crystal') this.inventory.crystal += 1;
+                else if (rt === 'herb') this.inventory.herb += amt;
                 else this.inventory.food += amt;
                 // Actually deplete harvested tile (Elves preserve living forest roots!)
                 const hTile = ai.world.getTile(Math.floor(this.target.x), Math.floor(this.target.y));
@@ -1492,6 +1616,14 @@ export class Entity {
                 this.stateTimer = 0.9;
             }
         } else {
+            const key = `t:${Math.floor(this.target.x)},${Math.floor(this.target.y)}`;
+            if (this._approachStalled(dt, key, dist(this.x, this.y, this.target.x, this.target.y))) {
+                // Unreachable node: give up and pick something else later
+                this.target = null;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 1.0;
+                return;
+            }
             this._moveToward(dt, ai, this.target.x, this.target.y);
         }
     }
@@ -1502,7 +1634,13 @@ export class Entity {
             return;
         }
 
-        const blueprint = village.getPendingBlueprint();
+        // Honour the specific site this builder was dispatched to (e.g. a ruin being rebuilt).
+        let blueprint = null;
+        if (this.target?.buildingId != null) {
+            blueprint = village.buildings.find((b) => b.id === this.target.buildingId && !b.constructed && !b.ruined) || null;
+        }
+        if (!blueprint) blueprint = village.getPendingBlueprint();
+        if (blueprint && this._isSkippedTarget(`b:${blueprint.id}`)) blueprint = null;
         if (!blueprint) {
             this.target = null;
             this.state = EntityState.IDLE;
@@ -1524,18 +1662,29 @@ export class Entity {
                 this.stateTimer = 0.6;
             }
         } else {
+            if (this._approachStalled(dt, `b:${blueprint.id}`, dist(this.x, this.y, bx, by))) {
+                // Site unreachable: leave it to someone else for a while
+                this.target = null;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 1.0;
+                return;
+            }
             this._moveToward(dt, ai, bx, by);
         }
     }
 
     _stateRest(dt, ai, village) {
-        if (this.inventory.food > 0) {
+        const reason = this.memory?.restReason ?? null;
+        // Snack from carried food only when actually hungry; resting continues afterwards.
+        if (this.inventory.food > 0 && this.hunger > 40) {
             this.inventory.food--;
             this.hunger = Math.max(0, this.hunger - 45);
             this.hp = Math.min(this.maxHp, this.hp + 16);
-            this.state = EntityState.IDLE;
-            this.stateTimer = 0.8;
-            return;
+            if (reason === 'eat' && this.hunger < 25 && this.hp >= this.maxHp * 0.85) {
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.8;
+                return;
+            }
         }
 
         if (!village) {
@@ -1586,7 +1735,9 @@ export class Entity {
                 }
             }
             this.hp = Math.min(this.maxHp, this.hp + dt * 18);
-            if ((this.hunger < 25 || village.resources.food <= 0) && this.hp >= this.maxHp * 0.85) {
+            // A night's sleep only ends once the citizen is actually rested.
+            const rested = reason !== 'sleep' || (this.memory?.fatigue ?? 0) < 20;
+            if (rested && (this.hunger < 25 || village.resources.food <= 0) && this.hp >= this.maxHp * 0.85) {
                 this.restWaitTimer = 0;
                 this.state = EntityState.IDLE;
                 this.stateTimer = 0.8;
@@ -1626,7 +1777,8 @@ export class Entity {
         if (this.target?.kind === 'building') {
             const enemyVillage = ai.getVillage(this.target.villageId);
             const bld = enemyVillage?.buildings.find((b) => b.id === this.target.buildingId);
-            if (!enemyVillage || !bld || bld.ruined || bld.hp <= 0 || (village && enemyVillage.kingdomId === village.kingdomId)) {
+            if (!enemyVillage || !bld || bld.ruined || bld.hp <= 0 ||
+                (village && (enemyVillage.kingdomId === village.kingdomId || !village.isAtWarWith(enemyVillage.id)))) {
                 this.target = null;
                 this.state = EntityState.IDLE;
                 this.stateTimer = 0.4;
@@ -1659,12 +1811,13 @@ export class Entity {
                         ai.vfx?.spawnRing?.(bx * ai.world.tileSize, by * ai.world.tileSize, rad * ai.world.tileSize * 0.65, '#ff9f1c', 0.35);
                     }
                     // Orc Raider Pillage ignites buildings & loots resources!
-                    if (tac?.pillageBurn && Math.random() < 0.35) {
+                    if (tac?.pillageBurn && simRandom() < 0.35) {
                         const bt = ai.world.getTile(bld.x, bld.y);
                         if (bt && !bt.isWater()) ai.world.igniteTile(bt, 30);
                     }
                     ai.audio?.playHit?.();
                     if (destroyed) {
+                        enemyVillage.recalcMaxPop();
                         ai.vfx?.spawnExplosion?.(bx * ai.world.tileSize, by * ai.world.tileSize, bld.type === BuildingType.TOWN_HALL ? 1.15 : 0.65);
                         if (tac?.pillageBurn && village) {
                             village.resources.food += 5;
@@ -1694,6 +1847,24 @@ export class Entity {
 
         const d = dist(this.x, this.y, enemy.x, enemy.y);
 
+        // Give up on a foe we have not managed to hit for ~6 s (unreachable, outrunning us...) and ignore it for a while.
+        const mem = this.memory;
+        if (mem.defendTargetId !== enemy.id) {
+            mem.defendTargetId = enemy.id;
+            mem.defendNoHitTimer = 0;
+        }
+        mem.defendNoHitTimer += dt;
+        if (mem.defendNoHitTimer >= 6) {
+            mem.ignoreThreatId = enemy.id;
+            mem.ignoreThreatTimer = 10;
+            mem.defendNoHitTimer = 0;
+            mem.defendTargetId = null;
+            this.target = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.5;
+            return;
+        }
+
         // Tactical Kiting for Archers / Elf Silver Volley / Guerrilla Harass when enemy melee closes in!
         const wantsKite = (clsDef?.kiteDist && (d < clsDef.kiteDist)) && (this.attackCooldown > 0.15);
         if (wantsKite && (tac?.kiteBonus || village?.activeDefense === 'guerrilla_harass' || this.unitClass === CombatClass.ARCHER)) {
@@ -1712,6 +1883,7 @@ export class Entity {
                 const pierce = tac?.armorPierce ?? 0;
                 const moraleShock = (tac?.snipeLeader && enemy.role === 'leader') ? 22 : undefined;
                 const killed = enemy.takeDamage(dmg, { armorPierce: pierce, moraleShock });
+                mem.defendNoHitTimer = 0;
 
                 // Visual ranged projectile or melee slash
                 if (clsDef?.projectile) {
@@ -1789,7 +1961,7 @@ export class Entity {
                 const cx = pen.x + 0.5;
                 const cy = pen.y + 0.5;
                 if (dist(this.x, this.y, cx, cy) > 0.55) {
-                    this._stepDirect(dt, ai, cx + (Math.random() - 0.5) * 0.4, cy + (Math.random() - 0.5) * 0.4);
+                    this._stepDirect(dt, ai, cx + (simRandom() - 0.5) * 0.4, cy + (simRandom() - 0.5) * 0.4);
                 }
                 return;
             }
@@ -1825,7 +1997,7 @@ export class Entity {
                 } else {
                     this._pickRandomStep(ai, this.x, this.y, 3);
                 }
-                this.stateTimer = 2.0 + Math.random() * 2.5;
+                this.stateTimer = 2.0 + simRandom() * 2.5;
             }
             return;
         }
@@ -1864,7 +2036,7 @@ export class Entity {
                     this._emitBloodHit(ai, target);
                     ai.audio?.playHit();
                     if (killed) this.awardKill();
-                    if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && Math.random() < 0.55) {
+                    if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && simRandom() < 0.55) {
                         target.infected = true;
                     }
                     if (this.race === RaceId.SCORPION || this.race === RaceId.HYDRA) {
@@ -1898,7 +2070,7 @@ export class Entity {
         this._followPath(dt, ai);
         if (this.stateTimer <= 0) {
             this._pickRandomStep(ai, this.x, this.y, 5);
-            this.stateTimer = 1.8 + Math.random() * 2.0;
+            this.stateTimer = 1.8 + simRandom() * 2.0;
         }
     }
 
@@ -1914,7 +2086,7 @@ export class Entity {
         // Check Farm buildings first ONLY when food is genuinely low
         if (needFood) {
             for (const b of village.buildings) {
-                if (b.type === BuildingType.FARM && b.constructed) {
+                if (b.type === BuildingType.FARM && b.constructed && !this._isSkippedTarget(`t:${b.x},${b.y}`)) {
                     return { kind: 'resource', resourceType: 'food', x: b.x + 0.5, y: b.y + 0.5 };
                 }
             }
@@ -1926,10 +2098,11 @@ export class Entity {
         const scanRadius = 28 + village.techLevel * 5;
 
         for (let i = 0; i < 48; i++) {
-            const rx = Math.floor(village.centerX + (Math.random() - 0.5) * scanRadius);
-            const ry = Math.floor(village.centerY + (Math.random() - 0.5) * scanRadius);
+            const rx = Math.floor(village.centerX + (simRandom() - 0.5) * scanRadius);
+            const ry = Math.floor(village.centerY + (simRandom() - 0.5) * scanRadius);
             const t = world.getTile(rx, ry);
             if (!t || t.type === TileType.LAVA) continue;
+            if (this._isSkippedTarget(`t:${rx},${ry}`)) continue;
             // Allow coastal / boating citizens to harvest marine & freshwater nodes!
             if (t.isWater() && !(this.canSail(ai) || t.type === TileType.SHALLOW_WATER)) continue;
             const d = dist(this.x, this.y, rx + 0.5, ry + 0.5);
@@ -2031,9 +2204,14 @@ export class Entity {
             return;
         }
 
+        // A route computed for a different goal is stale: drop it and re-plan.
+        if (this.path.length > 0 && (!this.pathGoal || dist(this.pathGoal.x, this.pathGoal.y, gx, gy) > 1)) {
+            this.path = [];
+        }
         if (this.path.length === 0 && this.pathCooldown <= 0) {
             this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, maxNodes, sail, options);
-            this.pathCooldown = 0.65 + Math.random() * 0.35;
+            this.pathGoal = { x: gx, y: gy };
+            this.pathCooldown = 0.65 + simRandom() * 0.35;
         }
 
         if (this.path.length > 0) {
@@ -2101,8 +2279,8 @@ export class Entity {
 
         // Kraken swims strictly in water tiles; land units prefer dry land
         for (let attempt = 0; attempt < 12; attempt++) {
-            const tx = Math.floor(cx + (Math.random() - 0.5) * radius * 2);
-            const ty = Math.floor(cy + (Math.random() - 0.5) * radius * 2);
+            const tx = Math.floor(cx + (simRandom() - 0.5) * radius * 2);
+            const ty = Math.floor(cy + (simRandom() - 0.5) * radius * 2);
             const tile = ai.world.getTile(tx, ty);
             if (!tile) continue;
             if (aquaticOnly && !tile.isWater()) continue;

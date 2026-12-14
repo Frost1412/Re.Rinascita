@@ -1,3 +1,4 @@
+import { nextSimId } from './simContext.js';
 /**
  * Race-specific multi-passenger maritime Vessels for RE.Rinascita v10.0:
  * - Human (Galleon): carries 8 passengers, balanced trader/fisher
@@ -6,7 +7,6 @@
  * - Orc (Skull Longship): carries 8 soldiers for rapid amphibious coastal raids
  */
 
-let nextVesselId = 1;
 
 export const VESSEL_SPECS = Object.freeze({
     human: { label: 'Galleon', capacity: 14, speed: 2.35, cargoMult: 1.0, hull: '#8d5524', hullDark: '#522f12', sail: '#f8f9fa', trim: '#ffd166' },
@@ -26,7 +26,7 @@ export class Vessel {
     constructor(race, kind, villageId, x, y) {
         const spec = VESSEL_SPECS[race] || VESSEL_SPECS.human;
         const isLarge = kind === 'expedition' || kind === 'warship' || kind === 'trader';
-        this.id = nextVesselId++;
+        this.id = nextSimId('vessel');
         this.race = race;
         this.kind = kind;
         this.isLarge = isLarge;

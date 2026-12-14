@@ -8,6 +8,7 @@
 import { TileType } from './config.js';
 import { RaceId } from './race.js';
 import { dist } from './pathfinding.js';
+import { simRandom } from './simContext.js';
 
 const TRIGGER_COOLDOWN_MS = Object.freeze({
     lightning: 180,
@@ -70,6 +71,7 @@ export class GodPowers {
      * @param {number} brushSize - Diameter: 1, 3, 5, or 7
      */
     apply(toolId, tx, ty, brushSize = 3) {
+        this.ai._activateContext?.();
         const w = this.world;
         const ts = w.tileSize;
         const wx = (tx + 0.5) * ts;
@@ -87,7 +89,7 @@ export class GodPowers {
 
         if (toolId.startsWith('spawn:')) {
             const raceId = toolId.slice(6);
-            this.ai.spawnEntity(raceId, tx + 0.5 + (Math.random() - 0.5) * 0.4, ty + 0.5 + (Math.random() - 0.5) * 0.4);
+            this.ai.spawnEntity(raceId, tx + 0.5 + (simRandom() - 0.5) * 0.4, ty + 0.5 + (simRandom() - 0.5) * 0.4);
             this.audio?.playSpawn(raceId);
             return true;
         }
@@ -156,11 +158,11 @@ export class GodPowers {
                 } else if (tile.type === TileType.ASH) {
                     tile.type = TileType.GRASS;
                     tile.vegetation = 0.25;
-                } else if (tile.type === TileType.SAND && tile.elevation < 0.36 && Math.random() < 0.18) {
+                } else if (tile.type === TileType.SAND && tile.elevation < 0.36 && simRandom() < 0.18) {
                     // Shallow water forms in low sandy hollows
                     tile.type = TileType.SHALLOW_WATER;
                     tile.moisture = 1;
-                } else if (tile.type === TileType.GRASS && Math.random() < 0.14) {
+                } else if (tile.type === TileType.GRASS && simRandom() < 0.14) {
                     tile.vegetation = Math.min(1, tile.vegetation + 0.25);
                     if (tile.vegetation > 0.86) tile.type = TileType.FOREST;
                 }
@@ -188,7 +190,7 @@ export class GodPowers {
                 if (tile.type === TileType.FOREST) {
                     tile.type = TileType.GRASS;
                 } else if (tile.type === TileType.GRASS || tile.type === TileType.SAND || tile.type === TileType.SNOW) {
-                    if (Math.random() < 0.45) tile.type = TileType.ASH;
+                    if (simRandom() < 0.45) tile.type = TileType.ASH;
                 }
                 w.markDirty(tile);
             }
@@ -287,8 +289,8 @@ export class GodPowers {
                         w.lavaTiles.delete(tile);
                         w.markDirty(tile);
                     }
-                } else if (tile.isFlammable() && Math.random() < 0.72) {
-                    w.igniteTile(tile, 55 + Math.floor(Math.random() * 25));
+                } else if (tile.isFlammable() && simRandom() < 0.72) {
+                    w.igniteTile(tile, 55 + Math.floor(simRandom() * 25));
                 }
             }
         }
@@ -325,7 +327,7 @@ export class GodPowers {
                         tile.elevation = Math.max(tile.elevation, 0.55);
                         tile.vegetation = 0;
                         w.lavaTiles.delete(tile);
-                    } else if (tile.isFlammable() && Math.random() < 0.65) {
+                    } else if (tile.isFlammable() && simRandom() < 0.65) {
                         w.igniteTile(tile, 60);
                     }
                     w.markDirty(tile);
@@ -350,15 +352,15 @@ export class GodPowers {
                 const tile = w.getTile(cx + dx, cy + dy);
                 if (!tile) continue;
 
-                const delta = (Math.random() - 0.46) * 0.28;
+                const delta = (simRandom() - 0.46) * 0.28;
                 tile.elevation = Math.max(0.05, Math.min(0.95, tile.elevation + delta));
 
-                if (!tile.isWater() && Math.random() < 0.35) {
+                if (!tile.isWater() && simRandom() < 0.35) {
                     const cls = w.generator.classifyBiome(tile.elevation, tile.moisture, tile.temperature, w.preset);
                     tile.type = cls.type;
                     tile.vegetation = cls.vegetation;
                 }
-                if (Math.random() < 0.22 && tile.isLand()) {
+                if (simRandom() < 0.22 && tile.isLand()) {
                     tile.type = TileType.ASH;
                 }
                 w.markDirty(tile);
@@ -404,7 +406,7 @@ export class GodPowers {
                     tile.type = TileType.ASH;
                     tile.elevation = Math.max(0.28, tile.elevation - 0.14);
                     tile.vegetation = 0;
-                } else if (tile.isFlammable() && Math.random() < 0.55) {
+                } else if (tile.isFlammable() && simRandom() < 0.55) {
                     w.igniteTile(tile, 45);
                 }
                 w.markDirty(tile);
@@ -485,7 +487,7 @@ export class GodPowers {
     _forceWar(wx, wy) {
         for (const a of this.ai.villages) {
             for (const b of this.ai.villages) {
-                if (a.id !== b.id && a.race !== b.race) a.setRelation(b.id, 'war');
+                if (a.id !== b.id && a.race !== b.race && a.kingdomId !== b.kingdomId) a.setRelation(b.id, 'war');
             }
         }
         this.vfx.spawnExplosion(wx, wy, 0.7);

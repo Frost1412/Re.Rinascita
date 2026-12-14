@@ -4,10 +4,11 @@
  * dirty-tile tracking for incremental rendering, and brush sculpting tools.
  */
 
-import { CONFIG, TileType } from './config.js?v=26.0';
+import { CONFIG, TileType } from './config.js';
 import { TerrainGenerator } from './terrainGenerator.js?v=26.0';
 import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
+import { simRandom, activateSimRng, createSimRng, windAngleForSeed } from './simContext.js';
 
 export const SEASON_ORDER = Object.freeze(['spring', 'summer', 'autumn', 'winter']);
 export const TICKS_PER_YEAR = 120;         // 6s at 1x, 1.2s at 5x
@@ -91,9 +92,11 @@ export class World {
         this.burningTiles = new Set();
         this.lavaTiles = new Set();
 
-        /** Normalized wind direction vector influencing fire spread */
-        const windAngle = Math.random() * Math.PI * 2;
-        this.wind = { x: Math.cos(windAngle), y: Math.sin(windAngle) };
+        /** Normalized wind direction vector influencing fire spread (re-derived from the seed in generate()) */
+        this.wind = { x: 1, y: 0 };
+
+        /** Seeded simulation RNG stream (see simContext.js); reseeded from the world seed in generate(). */
+        this.rng = createSimRng(this.seed);
 
         /** WorldBox-style World Laws toggleable at runtime */
         this.laws = {
@@ -209,6 +212,14 @@ export class World {
         this.seasonPhase = 0;
         this.seasonTimer = 0;
         this.generator.generate(this, preset, seed);
+        this.resetSimRng();
+    }
+
+    /** Reseeds the simulation RNG and initial wind from this.seed (new world / old saves without RNG state). */
+    resetSimRng() {
+        this.rng = createSimRng(this.seed);
+        const windAngle = windAngleForSeed(this.seed);
+        this.wind = { x: Math.cos(windAngle), y: Math.sin(windAngle) };
     }
 
     /**
@@ -219,6 +230,7 @@ export class World {
      * @returns {boolean} True if tile state changed
      */
     applyToolToTile(x, y, toolId) {
+        activateSimRng(this.rng);
         const tile = this.getTile(x, y);
         if (!tile) return false;
 
@@ -330,7 +342,7 @@ export class World {
                     tile.moisture = 1;
                     tile.temperature = 0.4;
                 } else {
-                    this.igniteTile(tile, 45 + Math.floor(Math.random() * 35));
+                    this.igniteTile(tile, 45 + Math.floor(simRandom() * 35));
                 }
                 break;
 
@@ -346,7 +358,7 @@ export class World {
                 } else if (tile.type === TileType.ASH && tile.moisture > 0.55) {
                     tile.type = TileType.GRASS;
                     tile.vegetation = 0.2;
-                } else if (tile.type === TileType.GRASS && tile.moisture > 0.78 && Math.random() < 0.14) {
+                } else if (tile.type === TileType.GRASS && tile.moisture > 0.78 && simRandom() < 0.14) {
                     tile.type = TileType.FOREST;
                     tile.vegetation = 0.85;
                 }
@@ -501,6 +513,7 @@ export class World {
      * Year, Season, and World Age all share this single simulation clock.
      */
     step() {
+        activateSimRng(this.rng);
         this.tickCount++;
         this.seasonTimer++;
         if (this.seasonTimer >= TICKS_PER_SEASON) {

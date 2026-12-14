@@ -5,7 +5,7 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=26.0';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
 import { Engine } from './engine.js?v=26.0';
 import { SaveManager } from './saveManager.js?v=26.0';
 import { I18n } from './i18n.js?v=26.0';
@@ -527,7 +527,7 @@ function init() {
         if (village) {
             const status = village.isAtWar() ? t('status.war') : t('status.peace');
             const eraLabel = getTechName(village.race, village.techLevel, i18n.lang);
-            const techProgress = village.nextTechCost > 0 ? ` (${village.techPoints}/${village.nextTechCost})` : ' (MAX)';
+            const techProgress = village.nextTechCost > 0 ? ` (${Math.floor(village.techPoints)}/${village.nextTechCost})` : ' (MAX)';
             const trackHtml = Array.from({ length: MAX_TECH_TIER }, (_, idx) => {
                 const lvl = idx + 1;
                 const done = lvl <= village.techLevel;
@@ -1031,8 +1031,13 @@ function init() {
             presetSelect.value = engine.world.preset;
             engine.audio.playLoadWhoosh?.();
             showToast(t('toast.loaded'));
-        } catch {
-            showToast(t('toast.noSave'));
+        } catch (err) {
+            if (err?.code === 'NO_SAVE') {
+                showToast(t('toast.noSave'));
+            } else {
+                console.error('[RE.Rinascita] Load failed:', err);
+                showToast(`${t('toast.loadFailed')}: ${err.message}`);
+            }
         }
     });
     btnExport.addEventListener('click', () => {
@@ -1113,10 +1118,9 @@ function init() {
         requestAnimationFrame(animateSwoop);
     };
 
-    const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
-    const MANUAL_SAVE_KEY = 'worldbox_mini_save_v1';
+    /** Newest of the manual save and the autosave (by savedAt). */
     const readLatestSave = () => {
-        try { return localStorage.getItem(AUTOSAVE_KEY) || localStorage.getItem(MANUAL_SAVE_KEY); } catch { return null; }
+        try { return SaveManager.readLatestRaw(); } catch { return null; }
     };
 
     titleScreen = mountTitleScreen({
@@ -1144,7 +1148,8 @@ function init() {
                 showToast(t('toast.loaded'));
                 return true;
             } catch (err) {
-                showToast(`${t('toast.importFailed')}: ${err.message}`);
+                console.error('[RE.Rinascita] Continue failed:', err);
+                showToast(`${t('toast.loadFailed')}: ${err.message}`);
                 return false;
             }
         },
@@ -1172,10 +1177,13 @@ function init() {
         }
     });
 
-    // Silent Autosave every 60 seconds once inside the live world
+    // Silent Autosave every 60 seconds once inside the live world (warns once per failure streak)
+    let autosaveFailing = false;
     setInterval(() => {
         if (!titleScreen?.isActive() && engine.ai.entities.length > 0) {
-            SaveManager.saveAutosave(engine);
+            const ok = SaveManager.saveAutosave(engine);
+            if (!ok && !autosaveFailing) showToast(t('toast.autosaveFailed'));
+            autosaveFailing = !ok;
         }
     }, 60000);
 
