@@ -9,93 +9,151 @@
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Playfair+Display:wght@600;700;800&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=25.0" />
+    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;0,900;1,700;1,800;1,900&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="./css/style.css?v=27.0" />
+    <link rel="stylesheet" href="./css/title.css?v=27.0" />
 </head>
 <body>
-    <!-- Grand Cinematic Loading & Title Screen -->
-    <div id="loadingScreen" class="loading-screen" aria-label="Loading RE.Rinascita">
-        <div class="loading-backdrop" aria-hidden="true"></div>
-        <div class="loading-sunbeams" aria-hidden="true"></div>
-        <div class="loading-vignette" aria-hidden="true"></div>
-        <canvas id="loadingFxCanvas" class="loading-fx-canvas" aria-hidden="true"></canvas>
+    <!-- Teatro della Rinascita — multi-act title screen over the live world -->
+    <div id="titleScreen" class="tp" data-act="title" aria-label="RE.Rinascita title screen">
+        <div id="bgCover" class="tp-cover" aria-hidden="true"></div>
+        <div id="todTint" class="tp-tint" data-tod="dawn" aria-hidden="true"></div>
+        <div class="tp-vignette" aria-hidden="true"></div>
+        <div class="tp-grain" aria-hidden="true"></div>
 
-        <!-- Corner Language Switcher -->
-        <div class="loading-topbar">
-            <div class="lang-switch lang-switch-royal" data-lang-group="loading" aria-label="Select Language">
-                <button type="button" class="lang-btn" data-lang="vi" title="Tiếng Việt">VI</button>
-                <button type="button" class="lang-btn" data-lang="en" title="English">EN</button>
-                <button type="button" class="lang-btn" data-lang="it" title="Italiano">IT</button>
+        <!-- Leonardo-style geometry sketch -->
+        <svg class="tp-vitruvian" viewBox="-300 -300 600 600" aria-hidden="true">
+            <g class="vit-spin">
+                <circle r="270" class="vit-line" />
+                <circle r="262" class="vit-line vit-thin" />
+                <circle r="190" class="vit-line vit-dash" />
+                <rect x="-190" y="-190" width="380" height="380" class="vit-line" />
+                <rect x="-134" y="-134" width="268" height="268" class="vit-line vit-thin" transform="rotate(45)" />
+                <g class="vit-rays">
+                    <line x1="0" y1="-300" x2="0" y2="300" /><line x1="-300" y1="0" x2="300" y2="0" />
+                    <line x1="-212" y1="-212" x2="212" y2="212" /><line x1="-212" y1="212" x2="212" y2="-212" />
+                </g>
+                <g class="vit-ticks"></g>
+            </g>
+        </svg>
+
+        <canvas id="fxCanvas" class="tp-fx" aria-hidden="true"></canvas>
+
+        <!-- Cinema letterbox -->
+        <div class="tp-letterbox tp-letterbox-top" aria-hidden="true"></div>
+        <div class="tp-letterbox tp-letterbox-bottom">
+            <div class="tp-caption">
+                <span class="tp-caption-kicker" data-t="nowShowing">Đang trình diễn</span>
+                <span class="tp-caption-sep">✦</span>
+                <span id="shotCaption" class="tp-caption-text">—</span>
             </div>
+            <div id="footHint" class="tp-foot-hint"></div>
         </div>
 
-        <div class="loading-stage">
-            <!-- Unboxed Floating Royal Crest Hero -->
-            <div class="crest-hero">
-                <div class="crest-aura" aria-hidden="true"></div>
-                <div class="crest-rays" aria-hidden="true"></div>
-                <img src="./assets/logo-crest.png?v=9.0" alt="RE.Rinascita Logo" class="loading-logo-crest" />
-                <div class="crest-divider" aria-hidden="true">
-                    <span class="divider-line"></span>
-                    <span class="divider-gem">✦</span>
-                    <span class="divider-line"></span>
-                </div>
-                <div class="loading-subtitle">PIXEL-ART GOD SIMULATOR</div>
+        <!-- Top bar: act indicator + language -->
+        <header class="tp-topbar">
+            <div class="tp-act-indicator">
+                <span class="tp-act-word" data-t="act">Màn</span>
+                <span id="actNumeral" class="tp-act-num">I</span>
+                <span class="tp-act-bar"></span>
+                <span id="actName" class="tp-act-name">Khai Mạc</span>
             </div>
-
-            <!-- Wide Low-Profile Gilded World Altar -->
-            <div class="loading-card">
-                <span class="corner-orn corner-tl" aria-hidden="true"></span>
-                <span class="corner-orn corner-tr" aria-hidden="true"></span>
-                <span class="corner-orn corner-bl" aria-hidden="true"></span>
-                <span class="corner-orn corner-br" aria-hidden="true"></span>
-
-                <div class="world-picker" aria-label="World Type Selector">
-                    <div class="preview-col">
-                        <div class="preview-bezel">
-                            <canvas id="worldPreviewCanvas" width="80" height="80" class="preview-canvas" aria-label="World Preview"></canvas>
-                        </div>
-                        <button type="button" id="btnRerollSeed" class="reroll-btn">🎲 #0</button>
-                    </div>
-                    <div class="altar-right">
-                        <div class="preset-col" id="loadingPresetGrid">
-                            <button type="button" class="preset-card is-active" data-preset="continents">🌍 Lục Địa</button>
-                            <button type="button" class="preset-card" data-preset="archipelago">🏝 Quần Đảo</button>
-                            <button type="button" class="preset-card" data-preset="pangaea">🗺 Siêu Lục Địa</button>
-                            <button type="button" class="preset-card" data-preset="desert">🏜 Sa Mạc</button>
-                            <button type="button" class="preset-card" data-preset="dragon">🐉 Long Đảo</button>
-                            <button type="button" class="preset-card" data-preset="heart">♥ Tâm Đảo</button>
-                            <button type="button" class="preset-card" data-preset="star">✦ Tinh Đảo</button>
-                            <button type="button" class="preset-card" data-preset="flag_vn">★ Kim Tinh</button>
-                            <button type="button" class="preset-card" data-preset="flag_it">❖ Tam Sắc</button>
-                            <button type="button" class="preset-card" data-preset="skull">💀 Cốt Đảo</button>
-                            <button type="button" class="preset-card" data-preset="crown">♛ Hoàng Miện</button>
-                            <button type="button" class="preset-card" data-preset="crescent">☾ Nguyệt Đảo</button>
-                            <button type="button" class="preset-card" data-preset="butterfly">🦋 Điệp Đảo</button>
-                            <button type="button" class="preset-card" data-preset="turtle">🐢 Quy Đảo</button>
-                            <button type="button" class="preset-card" data-preset="sword">⚔ Thánh Kiếm</button>
-                            <button type="button" class="preset-card" data-preset="cat">🐱 Linh Miêu</button>
-                        </div>
-                        <div class="altar-launch">
-                            <div class="altar-progress">
-                                <div class="loading-bar-wrap">
-                                    <div id="loadingBar" class="loading-bar"></div>
-                                </div>
-                                <p id="loadingText" class="loading-text">Generating world...</p>
-                            </div>
-                            <button type="button" id="btnEnterWorld" class="enter-btn is-hidden">
-                                <span class="enter-btn-sheen" aria-hidden="true"></span>
-                                <span class="enter-btn-label">▶ ENTER WORLD</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
+            <div class="tp-lang" role="group" aria-label="Language">
+                <button type="button" class="tp-lang-btn" data-lang="vi">VI</button>
+                <button type="button" class="tp-lang-btn" data-lang="en">EN</button>
+                <button type="button" class="tp-lang-btn" data-lang="it">IT</button>
             </div>
+        </header>
+
+        <main class="tp-stage">
+            <!-- ATTO I — Title -->
+            <section class="tp-act" id="actTitle" data-act="title" aria-label="Title">
+                <div class="title-crest-wrap">
+                    <div class="title-halo" aria-hidden="true"></div>
+                    <img src="./assets/logo-crest.png?v=9.0" alt="RE.Rinascita" class="title-crest" />
+                </div>
+                <h1 class="title-word" aria-label="RE.Rinascita">
+                    <span class="title-re">RE</span><span class="title-dot">·</span><span class="title-main">Rinascita</span>
+                </h1>
+                <div class="title-rule" aria-hidden="true"><i></i><b>✦</b><i></i></div>
+                <p class="title-tagline" data-t="tagline">Giả Lập Thần Thánh · Pixel Phục Hưng</p>
+                <p class="title-motto" data-t="motto">Fiat Lux, Et Ex Cinere Rinascitur Mundus</p>
+                <button type="button" id="btnPressAny" class="title-press">
+                    <span class="title-press-diamond" aria-hidden="true">◆</span>
+                    <span data-t="pressAny">Nhấn phím bất kỳ</span>
+                    <span class="title-press-diamond" aria-hidden="true">◆</span>
+                </button>
+            </section>
+
+            <!-- ATTO II — Main menu -->
+            <section class="tp-act" id="actMenu" data-act="menu" aria-label="Main menu">
+                <div class="menu-brand">
+                    <img src="./assets/logo-crest.png?v=9.0" alt="" class="menu-brand-crest" />
+                    <div class="menu-brand-word">RE<span>·</span>Rinascita</div>
+                </div>
+                <ol class="menu-list" id="menuList" role="menu">
+                    <li role="none"><button type="button" role="menuitem" class="menu-item" data-action="new">
+                        <span class="mi-panel" aria-hidden="true"></span>
+                        <span class="mi-num">I</span>
+                        <span class="mi-text"><span class="mi-label" data-t="menu.new"></span><span class="mi-sub" data-t="menu.new.sub"></span></span>
+                    </button></li>
+                    <li role="none"><button type="button" role="menuitem" class="menu-item" data-action="continue">
+                        <span class="mi-panel" aria-hidden="true"></span>
+                        <span class="mi-num">II</span>
+                        <span class="mi-text"><span class="mi-label" data-t="menu.continue"></span><span class="mi-sub" data-t="menu.continue.sub"></span></span>
+                    </button></li>
+                    <li role="none"><button type="button" role="menuitem" class="menu-item" data-action="load">
+                        <span class="mi-panel" aria-hidden="true"></span>
+                        <span class="mi-num">III</span>
+                        <span class="mi-text"><span class="mi-label" data-t="menu.load"></span><span class="mi-sub" data-t="menu.load.sub"></span></span>
+                    </button></li>
+                    <li role="none"><button type="button" role="menuitem" class="menu-item" data-action="lang">
+                        <span class="mi-panel" aria-hidden="true"></span>
+                        <span class="mi-num">IV</span>
+                        <span class="mi-text"><span class="mi-label" data-t="menu.lang"></span><span class="mi-sub" id="langSub"></span></span>
+                    </button></li>
+                    <li role="none"><button type="button" role="menuitem" class="menu-item" data-action="credits">
+                        <span class="mi-panel" aria-hidden="true"></span>
+                        <span class="mi-num">V</span>
+                        <span class="mi-text"><span class="mi-label" data-t="menu.credits"></span><span class="mi-sub" data-t="menu.credits.sub"></span></span>
+                    </button></li>
+                </ol>
+                <aside class="menu-cartouche" id="menuCartouche" aria-live="polite">
+                    <span class="cart-corner c-tl"></span><span class="cart-corner c-tr"></span>
+                    <span class="cart-corner c-bl"></span><span class="cart-corner c-br"></span>
+                    <div class="cart-numeral" id="cartNumeral">I</div>
+                    <div class="cart-title" id="cartTitle"></div>
+                    <p class="cart-body" id="cartBody"></p>
+                </aside>
+            </section>
+
+            <!-- ATTO III — World picker -->
+            <section class="tp-act" id="actWorlds" data-act="worlds" aria-label="Choose a world">
+                <h2 class="worlds-heading"><span data-t="worldsHeading">Chọn Hình Hài Thế Giới</span></h2>
+                <div class="worlds-deck" id="worldsDeck" role="listbox" aria-label="World presets"></div>
+                <div class="worlds-bar">
+                    <button type="button" class="wb-btn wb-back" id="btnBack"><span>←</span> <span data-t="back">Quay lại</span></button>
+                    <div class="wb-info">
+                        <div class="wb-name" id="wbName">—</div>
+                        <button type="button" class="wb-seed" id="btnReroll"><span aria-hidden="true">🎲</span> <span data-t="seed">Hạt giống</span> <b id="wbSeed">#0</b></button>
+                    </div>
+                    <button type="button" class="wb-genesis" id="btnGenesis">
+                        <span class="wb-genesis-sheen" aria-hidden="true"></span>
+                        <span class="wb-genesis-label" data-t="genesis">Khai Sinh</span>
+                    </button>
+                </div>
+            </section>
+        </main>
+
+        <!-- Diagonal ink-and-gilt wipe used between acts -->
+        <div class="tp-wipe" id="wipe" aria-hidden="true">
+            <span class="wipe-band wipe-ink"></span>
+            <span class="wipe-band wipe-red"></span>
+            <span class="wipe-band wipe-gold"></span>
         </div>
+        <div class="tp-portal" id="titlePortal" aria-hidden="true"></div>
+        <div class="tp-toast" id="titleToast" role="status"></div>
     </div>
-
-    <!-- Cinematic Golden Portal Transition Overlay -->
-    <div id="portalTransition" class="portal-transition" aria-hidden="true"></div>
 
     <canvas id="worldCanvas" aria-label="RE.Rinascita Simulation Canvas"></canvas>
 
@@ -277,6 +335,6 @@
 
     <div class="hud-hint" id="hudHint"></div>
 
-    <script type="module" src="./js/main.js?v=26.0"></script>
+    <script type="module" src="./js/main.js?v=27.0"></script>
 </body>
 </html>
