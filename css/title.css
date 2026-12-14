@@ -36,8 +36,9 @@
 /* Before the backdrop takes the camera, hide the world behind ink */
 .tp.is-booting .tp-cover { opacity: 1; transition: none; }
 
-.tp button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
-.tp button:focus-visible { outline: 2px solid var(--gilt); outline-offset: 4px; }
+/* :where() keeps this reset at element specificity so single-class button styles (.w-card, .wb-genesis…) win. */
+:where(.tp) button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+:where(.tp) button:focus-visible { outline: 2px solid var(--gilt); outline-offset: 4px; }
 
 /* Leaving for the world: acts and overlays dissolve, letterbox slides away */
 .tp.is-entering .tp-stage,
