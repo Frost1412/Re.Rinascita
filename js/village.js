@@ -335,7 +335,9 @@ export class Village {
 
     /** Chooses and places a new building blueprint using race-specific architecture style. */
     tryPlanBuilding(world) {
-        if (this.getPendingBlueprint()) return;
+        const pendingCount = this.buildings.filter((b) => !b.constructed && !b.ruined).length;
+        const maxPending = this.population >= 16 ? 3 : (this.population >= 8 ? 2 : 1);
+        if (pendingCount >= maxPending) return;
 
         const houses = this.countBuildings(BuildingType.HOUSE);
         const farms = this.countBuildings(BuildingType.FARM);
@@ -360,30 +362,49 @@ export class Village {
         const turrets = this.countBuildings(BuildingType.TURRET);
         const style = RACES[this.race]?.buildStyle || 'balanced';
 
+        const canBuildNow = (bt) => {
+            if (!isBuildingAllowedInTier(bt, this.techLevel)) return false;
+            const d = BUILDING_DEFS[bt];
+            return Boolean(d && this.resources.wood >= d.cost.wood && this.resources.stone >= d.cost.stone);
+        };
+
         let desired = null;
-        // Prioritize constructing missing era-requirement building first once population allows
+        // 1. Essential housing & food first so population keeps growing cleanly
+        if (this.population >= this.maxPop - 1 && houses < Math.max(4, Math.ceil(this.population / 2.5)) && canBuildNow(BuildingType.HOUSE)) {
+            desired = BuildingType.HOUSE;
+        } else if (farms < Math.max(1, Math.floor(this.population / 5)) && canBuildNow(BuildingType.FARM)) {
+            desired = BuildingType.FARM;
+        }
+
+        // 2. Era-advancement required buildings (NEVER blocked by higher-tier race buildings!)
         const eraMissing = this.getMissingBuildingsForNextTier();
-        if (this.techLevel === 1 && campfires < 1 && this.resources.wood >= 6 && this.resources.stone >= 2) {
-            desired = BuildingType.CAMPFIRE;
-        } else if (this.race === 'orc' && corrals < 1 && this.resources.wood >= 12 && this.resources.stone >= 2) {
-            desired = BuildingType.CORRAL;
-        } else if (this.race === 'human' && windmills < 1 && this.techLevel >= 2 && this.resources.wood >= 14 && this.resources.stone >= 6) {
-            desired = BuildingType.WINDMILL;
-        } else if (this.race === 'elf' && nurseries < 1 && this.resources.wood >= 8 && this.resources.stone >= 8) {
-            desired = BuildingType.NURSERY;
-        } else if (this.race === 'dwarf' && turrets < 1 && this.techLevel >= 2 && this.resources.wood >= 10 && this.resources.stone >= 16) {
-            desired = BuildingType.TURRET;
-        } else if (this.techLevel >= 3 && turrets < 2 && this.resources.wood >= 10 && this.resources.stone >= 16) {
-            desired = BuildingType.TURRET;
-        } else if (this.techLevel >= 5 && portals < 1 && this.resources.wood >= 18 && this.resources.stone >= 22) {
-            desired = BuildingType.PORTAL;
-        } else if (this.techLevel >= 5 && wonders < 1 && this.resources.wood >= 28 && this.resources.stone >= 32) {
-            desired = BuildingType.WONDER;
-        } else if (eraMissing.length > 0 && this.population >= 3) {
-            const pick = eraMissing[0];
-            const pDef = BUILDING_DEFS[pick];
-            if (pDef && this.resources.wood >= pDef.cost.wood && this.resources.stone >= pDef.cost.stone) {
-                desired = pick;
+        if (!desired && eraMissing.length > 0 && this.population >= 3) {
+            for (const pick of eraMissing) {
+                if (canBuildNow(pick)) {
+                    desired = pick;
+                    break;
+                }
+            }
+        }
+
+        // 3. Iconic race & late-game buildings (strictly gated by canBuildNow -> ZERO deadlocks!)
+        if (!desired) {
+            if (this.techLevel === 1 && campfires < 1 && canBuildNow(BuildingType.CAMPFIRE)) {
+                desired = BuildingType.CAMPFIRE;
+            } else if (this.race === 'orc' && corrals < 1 && canBuildNow(BuildingType.CORRAL)) {
+                desired = BuildingType.CORRAL;
+            } else if (this.race === 'human' && windmills < 1 && canBuildNow(BuildingType.WINDMILL)) {
+                desired = BuildingType.WINDMILL;
+            } else if (this.race === 'elf' && nurseries < 1 && canBuildNow(BuildingType.NURSERY)) {
+                desired = BuildingType.NURSERY;
+            } else if (this.race === 'dwarf' && turrets < 1 && canBuildNow(BuildingType.TURRET)) {
+                desired = BuildingType.TURRET;
+            } else if (turrets < 2 && canBuildNow(BuildingType.TURRET)) {
+                desired = BuildingType.TURRET;
+            } else if (portals < 1 && canBuildNow(BuildingType.PORTAL)) {
+                desired = BuildingType.PORTAL;
+            } else if (wonders < 1 && canBuildNow(BuildingType.WONDER)) {
+                desired = BuildingType.WONDER;
             }
         }
 
@@ -453,6 +474,11 @@ export class Village {
             }
         }
 
+        // v21.0: Guard fallback legacy picks so an ineligible building NEVER blocks the 90-building pool below!
+        if (desired && !canBuildNow(desired)) {
+            desired = null;
+        }
+
         if (!desired) {
             // v18.0: Unlock ALL 90 era-eligible functional buildings so AI naturally constructs T1-T6 diversity!
             const eligible = Object.values(BuildingType).filter((bt) => {
@@ -483,12 +509,19 @@ export class Village {
         const def = BUILDING_DEFS[desired];
         if (!def || this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
 
-        // v19.0 Structured District & Street-Row Urban Planner
+        // v21.0 Focused Urban Core Sampling: scan tiles near Town Hall (r <= 11) so large empires stay dense & ordered!
         const district = this._getBuildingDistrict(desired);
-        const candidates = Array.from(this.tiles);
+        const allTiles = Array.from(this.tiles);
+        const coreTiles = (district === 'defense' || district === 'waterfront')
+            ? allTiles
+            : allTiles.filter((k) => {
+                const [tx, ty] = k.split(',').map(Number);
+                return Math.abs(tx - this.centerX) <= 11 && Math.abs(ty - this.centerY) <= 11;
+            });
+        const candidates = coreTiles.length >= 16 ? coreTiles : allTiles;
         let bestTile = null;
         let bestScore = -Infinity;
-        const maxTry = Math.min(candidates.length, 64);
+        const maxTry = Math.min(candidates.length, 72);
         for (let attempt = 0; attempt < maxTry; attempt++) {
             const [tx, ty] = candidates[Math.floor(Math.random() * candidates.length)].split(',').map(Number);
             const tile = world.getTile(tx, ty);
@@ -773,23 +806,52 @@ export class Village {
         };
         const d = this.activeDecree;
 
-        // 1. Blueprint construction (highest during expand_realm)
+        // 1. Blueprint construction & rebuilding burned ruins (highest during expand_realm)
         for (const b of this.buildings) {
-            if (!b.constructed) {
-                addJob('build', b.x + 0.5, b.y + 0.5, d === 'expand_realm' ? 92 : 70);
+            if (b.ruined) {
+                addJob('rebuild_ruin', b.x + 0.5, b.y + 0.5, 86);
+            } else if (!b.constructed) {
+                addJob('build', b.x + 0.5, b.y + 0.5, d === 'expand_realm' ? 94 : 74);
             }
         }
-        // 2. Known Scout ore nodes (real follow-through on Scout reports!)
-        for (const n of this.knownNodes) {
-            if (n.kind === 'gold' || n.kind === 'iron' || n.kind === 'crystal') {
-                addJob('mine_ore', n.x + 0.5, n.y + 0.5, d === 'prepare_war' && n.kind === 'iron' ? 88 : 68);
+        // 2. Urgent Wood Harvesting when lumber is low (prevents building stalls!)
+        if (this.resources.wood < 40) {
+            let woodJobs = 0;
+            for (let dy = -12; dy <= 12 && woodJobs < 4; dy += 2) {
+                for (let dx = -12; dx <= 12 && woodJobs < 4; dx += 2) {
+                    const t = world.getTile(this.centerX + dx, this.centerY + dy);
+                    if (t && t.type === TileType.FOREST) {
+                        addJob('chop_wood', t.x + 0.5, t.y + 0.5, this.resources.wood < 18 ? 96 : 82);
+                        woodJobs++;
+                    }
+                }
             }
         }
-        // 3. Food / Farms / Fishing Huts
-        if (d === 'survive_famine' || this.resources.food < this.population * 3.5) {
-            const foodBld = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.FARM || b.type === BuildingType.FISHING_HUT || b.type === BuildingType.WINDMILL));
+        // 3. Food / Farms / Fishing Huts + Wild Foraging fallback (prevents famine even before Farms exist!)
+        if (d === 'survive_famine' || this.resources.food < Math.max(24, this.population * 3.5)) {
+            const foodBld = this.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.FARM || b.type === BuildingType.FISHING_HUT || b.type === BuildingType.WINDMILL || b.type === BuildingType.BAKERY));
             for (const f of foodBld.slice(0, 4)) {
-                addJob(f.type === BuildingType.FISHING_HUT ? 'fish' : 'farm', f.x + 0.5, f.y + 0.5, d === 'survive_famine' ? 98 : 74);
+                addJob(f.type === BuildingType.FISHING_HUT ? 'fish' : 'farm', f.x + 0.5, f.y + 0.5, d === 'survive_famine' ? 98 : 80);
+            }
+            if (foodBld.length < 2) {
+                let forageJobs = 0;
+                for (let dy = -12; dy <= 12 && forageJobs < 3; dy += 2) {
+                    for (let dx = -12; dx <= 12 && forageJobs < 3; dx += 2) {
+                        const t = world.getTile(this.centerX + dx, this.centerY + dy);
+                        if (t && (t.resource === 'berry' || t.resource === 'wheat' || t.resource === 'fish')) {
+                            addJob('forage_food', t.x + 0.5, t.y + 0.5, 95);
+                            forageJobs++;
+                        }
+                    }
+                }
+            }
+        }
+        // 4. Known Scout ore nodes (throttled when iron & gold are already abundant so workers don't hoard 3000 iron!)
+        if (this.resources.iron < 110 || this.resources.gold < 70 || this.resources.crystal < 25) {
+            for (const n of this.knownNodes.slice(0, 4)) {
+                if (n.kind === 'gold' || n.kind === 'iron' || n.kind === 'crystal') {
+                    addJob('mine_ore', n.x + 0.5, n.y + 0.5, d === 'prepare_war' && n.kind === 'iron' ? 85 : 64);
+                }
             }
         }
         // 4. Knowledge / Research sites

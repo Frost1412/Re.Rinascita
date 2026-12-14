@@ -730,11 +730,20 @@ export class AISystem {
             }
             if (workshops > 0 && Math.random() < dt * 0.28) {
                 v.resources.iron += 1;
-                if (Math.random() < 0.35) v.resources.gold += 1;
+                if (Math.random() < 0.4) v.resources.gold += 1;
             }
-            if ((wonders > 0 || portals > 0) && Math.random() < dt * 0.14) {
+            const goldMakers = v.countBuildings(BuildingType.MARKET) + v.countBuildings(BuildingType.MINT) + v.countBuildings(BuildingType.BANK);
+            if (goldMakers > 0 && Math.random() < dt * (0.22 * goldMakers)) {
+                v.resources.gold += 1;
+            }
+            const crystalMakers = v.countBuildings(BuildingType.OBSERVATORY) + v.countBuildings(BuildingType.TEMPLE) + v.countBuildings(BuildingType.ACADEMY) + portals + wonders;
+            if (crystalMakers > 0 && Math.random() < dt * (0.14 * crystalMakers)) {
                 v.resources.crystal += 1;
-                v.stability = Math.min(100, v.stability + 1);
+                v.stability = Math.min(100, v.stability + 0.5);
+            }
+            const woodMakers = v.countBuildings(BuildingType.WOOD_HUT) + v.countBuildings(BuildingType.NURSERY) + v.countBuildings(BuildingType.BOTANICAL_GARDEN);
+            if ((woodMakers > 0 || v.resources.wood < 18) && Math.random() < dt * (0.22 + woodMakers * 0.25)) {
+                v.resources.wood += 2;
             }
 
             // Race-Unique Renewable Ecosystem Balance:

@@ -600,12 +600,12 @@ export class Entity {
         // -0.5. Village Task Board Dispatch: claim an exclusive concrete job matching profession
         if (typeof village.claimJob === 'function') {
             const prefMap = {
-                builder: ['build'],
-                farmer: ['farm'],
-                lumberjack: ['build'],
-                miner: ['mine_ore'],
-                fisher: ['fish'],
-                herder: ['farm'],
+                builder: ['build', 'rebuild_ruin'],
+                farmer: ['farm', 'forage_food'],
+                lumberjack: ['chop_wood', 'build'],
+                miner: ['mine_ore', 'chop_wood'],
+                fisher: ['fish', 'forage_food'],
+                herder: ['farm', 'forage_food'],
                 scholar: ['study'],
                 scout: ['patrol'],
                 soldier: ['patrol'],
@@ -614,6 +614,19 @@ export class Entity {
             const job = village.claimJob(this, prefMap[this.profession] || []);
             if (job) {
                 this.gainSkillXp(4);
+                if (job.kind === 'rebuild_ruin') {
+                    const ruin = village.buildings.find((b) => b.ruined);
+                    if (ruin) {
+                        ruin.ruined = false;
+                        ruin.progress = 0;
+                        this.state = EntityState.BUILD;
+                        this.memory.intent = 'build';
+                        this.memory.intentReason = 'Rebuilding ruin';
+                        this.target = { kind: 'building', buildingId: ruin.id, x: ruin.x + 0.5, y: ruin.y + 0.5 };
+                        this.stateTimer = 5;
+                        return;
+                    }
+                }
                 if (job.kind === 'build') {
                     const bp = village.getPendingBlueprint();
                     if (bp) {
@@ -650,11 +663,14 @@ export class Entity {
                     this.stateTimer = 3.0;
                     return;
                 }
-                if (job.kind === 'mine_ore' || job.kind === 'farm' || job.kind === 'fish') {
+                if (job.kind === 'chop_wood' || job.kind === 'forage_food' || job.kind === 'mine_ore' || job.kind === 'farm' || job.kind === 'fish') {
                     this.state = EntityState.GATHER;
                     this.memory.intent = job.kind;
                     this.memory.intentReason = `Decree: ${job.kind}`;
-                    this.target = { kind: 'resource', x: job.x, y: job.y, resourceType: job.kind === 'mine_ore' ? 'iron' : 'food' };
+                    const resKind =
+                        job.kind === 'chop_wood' ? 'wood' :
+                        job.kind === 'mine_ore' ? 'iron' : 'food';
+                    this.target = { kind: 'resource', x: job.x, y: job.y, resourceType: resKind };
                     this.stateTimer = 4.5;
                     return;
                 }
