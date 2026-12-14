@@ -96,6 +96,7 @@ export class Village {
         this.exploredCells = new Set(); // Coarse 8x8 sector keys explored by scouts
         /** v11.0 Living Civilization Brain: King Decree & Concrete Task Board */
         this.activeDecree = 'expand_realm';
+        this.taxRate = 'normal'; // 'low' | 'normal' | 'high'
         this.decreeTimer = 0;
         this.taskBoard = []; // [{ id, kind, x, y, priority, assigneeId }]
         this.taskTimer = 0;
@@ -726,14 +727,17 @@ export class Village {
         const underBossThreat = ai ? Boolean(ai.findNearestPredator?.({ id: -1, race: this.race, x: this.centerX + 0.5, y: this.centerY + 0.5 }, 10)) : false;
         if (underBossThreat) {
             this.activeDecree = 'crisis_defense';
+            this.taxRate = 'high';
             return this.activeDecree;
         }
         if (this.resources.food < Math.max(12, this.population * 2.5)) {
             this.activeDecree = 'survive_famine';
+            this.taxRate = 'low';
             return this.activeDecree;
         }
         if (this.isAtWar()) {
             this.activeDecree = 'total_war';
+            this.taxRate = 'high';
             return this.activeDecree;
         }
         let hasRival = false;
@@ -742,17 +746,21 @@ export class Village {
         }
         if (hasRival) {
             this.activeDecree = 'prepare_war';
+            this.taxRate = 'normal';
             return this.activeDecree;
         }
         if (this.getMissingBuildingsForNextTier().length > 0 || this.population >= this.maxPop - 1) {
             this.activeDecree = 'expand_realm';
+            this.taxRate = 'normal';
             return this.activeDecree;
         }
         if (this._hasCoastTile(world) && this.countBuildings(BuildingType.HARBOR) === 0) {
             this.activeDecree = 'maritime_venture';
+            this.taxRate = 'normal';
             return this.activeDecree;
         }
         this.activeDecree = 'golden_renaissance';
+        this.taxRate = 'low';
         return this.activeDecree;
     }
 

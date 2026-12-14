@@ -2650,88 +2650,113 @@ export class Renderer {
             const f = s.facing >= 0 ? 1 : -1;
 
             if (s.isLarge) {
-                // LARGE sculpted Ocean Galleon / Expedition Ship (~34x26 px, multi-mast, race bow, cannons & crew!)
+                // GRAND Ocean Galleon / Explorer Ship (~46x34 px, 3 masts, 2-deck stern castle, 5 cannon ports & crew!)
                 if (s.state === 'outbound' || s.state === 'returning') {
-                    ctx.fillStyle = 'rgba(224, 247, 250, 0.48)';
-                    ctx.fillRect(sx - f * 17, sy + 4, 8, 2);
-                    ctx.fillRect(sx - f * 22, sy + 6, 5, 1);
+                    ctx.fillStyle = 'rgba(224, 247, 250, 0.52)';
+                    ctx.fillRect(sx - f * 22, sy + 5, 11, 2);
+                    ctx.fillRect(sx - f * 29, sy + 7, 7, 1);
+                    ctx.fillRect(sx - f * 25, sy + 2, 6, 1);
                 }
-                // Heavy hull water shadow
-                ctx.fillStyle = 'rgba(8, 24, 44, 0.42)';
-                ctx.fillRect(sx - 15, sy + 5, 30, 4);
-                // Multi-deck armored wooden/iron hull
+                // Heavy deep-water hull shadow
+                ctx.fillStyle = 'rgba(8, 22, 42, 0.45)';
+                ctx.fillRect(sx - 20, sy + 6, 40, 5);
+                // Multi-deck armored wooden/iron hull (3 tiers)
                 ctx.fillStyle = spec.hullDark;
-                ctx.fillRect(sx - 14, sy + 1, 28, 5);
-                ctx.fillRect(sx - 16, sy - 2, 32, 4);
+                ctx.fillRect(sx - 19, sy + 1, 38, 6);
+                ctx.fillRect(sx - 22, sy - 3, 44, 5);
                 ctx.fillStyle = spec.hull;
-                ctx.fillRect(sx - 13, sy, 26, 4);
-                ctx.fillRect(sx - 15, sy - 2, 30, 2);
-                // Raised quarterdeck stern & ornate bowsprit
+                ctx.fillRect(sx - 18, sy, 36, 5);
+                ctx.fillRect(sx - 21, sy - 3, 42, 3);
+                // Raised 2-story stern quarterdeck castle + ornate bowsprit figurehead
+                const sternX = f > 0 ? sx - 21 : sx + 11;
                 ctx.fillStyle = spec.hullDark;
-                ctx.fillRect(sx - f * 14 - (f > 0 ? 0 : 6), sy - 6, 7, 4);
+                ctx.fillRect(sternX, sy - 9, 10, 6);
+                ctx.fillStyle = spec.hull;
+                ctx.fillRect(sternX + 1, sy - 8, 8, 5);
+                ctx.fillStyle = '#ffe066'; // glowing stern cabin windows
+                ctx.fillRect(sternX + 2, sy - 6, 2, 2);
+                ctx.fillRect(sternX + 6, sy - 6, 2, 2);
+                // Gilded deck trim & long bowsprit spar
                 ctx.fillStyle = spec.trim;
-                ctx.fillRect(sx - 14, sy - 2, 28, 1);
-                ctx.fillRect(sx + f * 15, sy - 4, 4 * f, 2);
-                // Cannon ports along lower deck
-                ctx.fillStyle = '#1b1d24';
-                ctx.fillRect(sx - 9, sy + 2, 2, 2);
-                ctx.fillRect(sx - 3, sy + 2, 2, 2);
-                ctx.fillRect(sx + 3, sy + 2, 2, 2);
-                ctx.fillRect(sx + 8, sy + 2, 2, 2);
-                // Two tall masts & billowing multi-tier sails!
-                const mastXs = [sx - f * 5, sx + f * 5];
-                const sailColor = s.kind === 'expedition' ? '#ffd166' : spec.sail;
-                for (let mi = 0; mi < mastXs.length; mi++) {
-                    const mx = mastXs[mi];
-                    const sh = mi === 0 ? 11 : 9;
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(mx, sy - sh - 4, 2, sh + 4);
-                    ctx.fillStyle = 'rgba(0,0,0,0.2)';
-                    ctx.fillRect(mx + (f > 0 ? 2 : -7), sy - sh - 2, 6, sh - 1);
-                    ctx.fillStyle = sailColor;
-                    ctx.fillRect(mx + (f > 0 ? 1 : -7), sy - sh - 3, 6, sh - 1);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(mx + (f > 0 ? 2 : -5), sy - sh - 2, 2, sh - 3);
+                ctx.fillRect(sx - 20, sy - 3, 40, 1);
+                ctx.fillRect(sx + f * 21, sy - 5, 6 * f, 2);
+                ctx.fillRect(sx + f * 25, sy - 7, 2 * f, 2);
+                // 5 cannon ports along lower gun deck
+                ctx.fillStyle = '#181a20';
+                for (let cp = -14; cp <= 14; cp += 7) {
+                    ctx.fillRect(sx + cp, sy + 2, 2, 2);
                 }
-                // Crimson pioneer pennant on expedition ships
+                // 3 tall masts & billowing multi-tier Renaissance sails!
+                const masts = [
+                    { x: sx - f * 10, h: 12, w: 6 },
+                    { x: sx,          h: 16, w: 8 },
+                    { x: sx + f * 10, h: 11, w: 6 },
+                ];
+                const sailColor = s.kind === 'expedition' ? '#ffd166' : spec.sail;
+                for (let mi = 0; mi < masts.length; mi++) {
+                    const m = masts[mi];
+                    ctx.fillStyle = '#3b2416';
+                    ctx.fillRect(m.x, sy - m.h - 5, 2, m.h + 5);
+                    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+                    ctx.fillRect(m.x + (f > 0 ? 2 : -m.w - 1), sy - m.h - 3, m.w, m.h - 2);
+                    ctx.fillStyle = sailColor;
+                    ctx.fillRect(m.x + (f > 0 ? 1 : -m.w), sy - m.h - 4, m.w, m.h - 2);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(m.x + (f > 0 ? 2 : -m.w + 2), sy - m.h - 3, 2, m.h - 4);
+                    if (mi === 1) {
+                        // Faction emblem stripe on main center sail!
+                        ctx.fillStyle = spec.trim;
+                        ctx.fillRect(m.x + (f > 0 ? 3 : -m.w + 3), sy - Math.floor(m.h * 0.6) - 3, 3, 3);
+                    }
+                }
+                // Crimson pioneer pennant on main masthead
                 if (s.kind === 'expedition') {
                     ctx.fillStyle = '#e63946';
-                    ctx.fillRect(mastXs[0] - f * 5, sy - 16, 5, 3);
+                    ctx.fillRect(sx - f * 6, sy - 22, 6, 3);
                 }
-                // Tiny visible crew head silhouettes on deck
-                const crewDots = Math.min(6, s.passengers.length);
+                // Visible crew head silhouettes on deck
+                const crewDots = Math.min(8, s.passengers.length);
                 for (let ci = 0; ci < crewDots; ci++) {
                     ctx.fillStyle = ci === 0 ? '#ffd166' : '#f4e0c8';
-                    ctx.fillRect(sx - 10 + ci * 4, sy - 4, 2, 2);
+                    ctx.fillRect(sx - 14 + ci * 4, sy - 5, 2, 2);
                 }
-                // Boarding progress badge (e.g. 7/10) while moored awaiting full 10-crew expedition!
+                // Crisp boarding progress badge (e.g. 7/10) while moored awaiting full 10-crew expedition!
                 if (s.state === 'boarding') {
-                    ctx.fillStyle = 'rgba(15, 20, 28, 0.85)';
-                    ctx.fillRect(sx - 12, sy - 25, 24, 9);
+                    ctx.fillStyle = 'rgba(15, 20, 28, 0.88)';
+                    ctx.fillRect(sx - 14, sy - 32, 28, 10);
                     ctx.fillStyle = s.readyToSail() ? '#80ed99' : '#ffd166';
-                    ctx.font = 'bold 7px monospace';
+                    ctx.font = 'bold 8px monospace';
                     ctx.textAlign = 'center';
-                    ctx.fillText(`${s.passengers.length}/${s.minCrew}`, sx, sy - 18);
+                    ctx.fillText(`${s.passengers.length}/${s.minCrew}`, sx, sy - 24);
                     ctx.textAlign = 'left';
                 }
             } else {
-                // Small agile fishing skiff (~12px, 1 small sail, oars/catch gleam)
+                // Crisp balanced Fishing / Scout Skiff (~18x13 px, curved 2-layer hull, triangular sail, oars & fish gleam)
                 if (s.state !== 'docked') {
-                    ctx.fillStyle = 'rgba(224, 247, 250, 0.45)';
-                    ctx.fillRect(sx - f * 7, sy + 2, 4, 1);
+                    ctx.fillStyle = 'rgba(224, 247, 250, 0.5)';
+                    ctx.fillRect(sx - f * 10, sy + 2, 5, 1);
                 }
-                ctx.fillStyle = 'rgba(0,0,0,0.28)';
-                ctx.fillRect(sx - 5, sy + 3, 10, 2);
+                ctx.fillStyle = 'rgba(8, 22, 42, 0.34)';
+                ctx.fillRect(sx - 8, sy + 3, 16, 3);
+                ctx.fillStyle = spec.hullDark;
+                ctx.fillRect(sx - 8, sy, 16, 4);
+                ctx.fillRect(sx - 9, sy - 1, 18, 2);
                 ctx.fillStyle = spec.hull;
-                ctx.fillRect(sx - 5, sy, 10, 3);
-                ctx.fillRect(sx - 6, sy - 1, 12, 1);
+                ctx.fillRect(sx - 7, sy, 14, 3);
+                ctx.fillStyle = spec.trim;
+                ctx.fillRect(sx + f * 7, sy - 2, 2, 2);
+                // Mast & triangular billowing sail
                 ctx.fillStyle = '#3b2416';
-                ctx.fillRect(sx, sy - 6, 1, 6);
+                ctx.fillRect(sx, sy - 9, 1, 9);
                 ctx.fillStyle = spec.sail;
-                ctx.fillRect(sx + (f > 0 ? 1 : -4), sy - 5, 3, 4);
+                ctx.fillRect(sx + (f > 0 ? 1 : -5), sy - 8, 4, 6);
+                ctx.fillRect(sx + (f > 0 ? 5 : -6), sy - 5, 1, 3);
+                // Tiny fisher silhouette & silver catch gleam on return
+                ctx.fillStyle = '#f4e0c8';
+                ctx.fillRect(sx - f * 3, sy - 3, 2, 2);
                 if (s.state === 'returning') {
                     ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(sx - f * 3, sy - 1, 2, 1);
+                    ctx.fillRect(sx - f * 6, sy - 1, 3, 2);
                 }
             }
         }
@@ -2787,8 +2812,9 @@ export class Renderer {
             const swingPhase = Math.sin(elapsedTime * 11 + e.id);
             const swingUp = swingPhase > 0;
             const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
-            const isSwimming = Boolean(onTile && onTile.isWater() && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
-            const isSailing = Boolean(onTile && onTile.isWater() && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+            const onBridge = Boolean(onTile && onTile.hasStilts);
+            const isSwimming = Boolean(onTile && onTile.isWater() && !onBridge && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+            const isSailing = Boolean(onTile && onTile.isWater() && !onBridge && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
 
             // Subtle footstep dust puff when briskly moving on dry land
             if (isMoving && !isSailing && !isSwimming && frame8 === 0 && onTile && (onTile.type === TileType.SAND || onTile.type === TileType.GRASS)) {

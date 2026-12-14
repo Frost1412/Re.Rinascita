@@ -84,7 +84,7 @@ export class Vessel {
         const nx = this.x + (dx / d) * move;
         const ny = this.y + (dy / d) * move;
         const tile = world.getTile(Math.floor(nx), Math.floor(ny));
-        if (tile && tile.isWater()) {
+        if (tile && tile.isWater() && !(this.isLarge && tile.hasStilts)) {
             this.x = nx;
             this.y = ny;
         }

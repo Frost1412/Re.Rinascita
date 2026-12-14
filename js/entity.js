@@ -65,6 +65,8 @@ export class Entity {
         this.onVesselId = null; // entity ID is physically aboard a Vessel when non-null
         this.homeBuildingId = null; // Fixed residence shared with spouse & children
         this.workBuildingId = null; // Fixed workplace matching citizen profession
+        this.clanName = def.isCivilized ? ['Thorne', 'Valen', 'Ironcrest', 'Sunweaver', 'Ashborn', 'Goldleaf', 'Stormward', 'Duskmore'][Math.floor(Math.random() * 8)] : null;
+        this.guild = null; // 'artisan' | 'scholar' | 'navigator' | 'council' | null
         this.personality = def.isCivilized ? pickPersonalityForRace(raceId) : null;
         this.variant = Math.floor(Math.random() * 4); // 0..3 unique visual appearance per citizen
         this.facing = Math.random() < 0.5 ? 1 : -1; // 1 = right, -1 = left

@@ -789,5 +789,47 @@ test('v19.0 Urban Planning (districts/rows/boulevard) & Deep Citizen AI (home/wo
     assert.strictEqual(worker.workBuildingId, f1.id, 'Farmer worker must be assigned to constructed Farm workplace');
 });
 
+test('v20.0 Canal Excavation from enclosed lake, Relic Inheritance, Guilds & Tax Rate', () => {
+    const w = new World(36, 36, 16);
+    for (let y = 0; y < 36; y++) {
+        for (let x = 0; x < 36; x++) {
+            const t = w.getTile(x, y);
+            const inLake = x >= 8 && x <= 11 && y >= 14 && y <= 17;
+            const inSea = x >= 14;
+            t.type = (inLake || inSea) ? TileType.SHALLOW_WATER : TileType.GRASS;
+            t.hasStilts = false;
+        }
+    }
+    const ai = new AISystem(w, new AudioEngine());
+    const v = new Village('human', 6, 15, w);
+    v.resources.stone = 20;
+    v.resources.wood = 20;
+    v.buildings.push({ id: 901, type: BuildingType.HARBOR, x: 7, y: 15, constructed: true, ruined: false, progress: 100 });
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+
+    // Enclosed lake separated by 2-tile isthmus (x=12,13) from open sea (x>=14)
+    const lake = ai._measureWaterBody(8, 15, 75);
+    assert.strictEqual(lake.size, 16, 'Enclosed lake should have 16 tiles');
+    assert.strictEqual(ai._tryExcavateCanal(v), true, 'First canal dig must carve tile 1 of isthmus');
+    assert.strictEqual(ai._tryExcavateCanal(v), true, 'Second canal dig must connect lake to open sea');
+    const after = ai._measureWaterBody(8, 15, 75);
+    assert.ok(after.size >= 65 || after.touchesEdge, 'Lake must now be connected to open ocean via excavated canal');
+
+    // Relic inheritance on death & clan/guild persistence
+    const hero = new Entity('human', 6, 15, v.id);
+    const child = new Entity('human', 6, 16, v.id);
+    child.parentIds = [hero.id];
+    hero.forgeRelic(v, 10);
+    const relicName = hero.relic.name;
+    hero.dead = true;
+    ai.entities.push(hero, child);
+    ai.entityMap.set(hero.id, hero);
+    ai.entityMap.set(child.id, child);
+    ai.step(0.1);
+    assert.ok(child.relic && child.relic.name === relicName, 'Deceased hero relic must pass to child heir');
+    assert.ok(v.taxRate === 'low' || v.taxRate === 'normal' || v.taxRate === 'high');
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

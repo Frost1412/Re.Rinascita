@@ -59,6 +59,7 @@ export class SaveManager {
             leaderRating: v.leaderRating,
             lastLeaderId: v.lastLeaderId ?? null,
             activeDecree: v.activeDecree || 'expand_realm',
+            taxRate: v.taxRate || 'normal',
             trust: v.trust ? Array.from(v.trust.entries()) : [],
             knownNodes: Array.isArray(v.knownNodes) ? v.knownNodes.slice(0, 48) : [],
             resources: { ...v.resources },
@@ -102,6 +103,8 @@ export class SaveManager {
             relic: e.relic ? { ...e.relic } : null,
             homeBuildingId: e.homeBuildingId ?? null,
             workBuildingId: e.workBuildingId ?? null,
+            clanName: e.clanName ?? null,
+            guild: e.guild ?? null,
             personality: e.personality,
             leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
             hasReborn: Boolean(e.hasReborn),
@@ -249,6 +252,7 @@ export class SaveManager {
                 if (sv.leaderName) v.leaderName = sv.leaderName;
                 if (typeof sv.leaderRating === 'number') v.leaderRating = sv.leaderRating;
                 if (sv.activeDecree) v.activeDecree = sv.activeDecree;
+                if (sv.taxRate) v.taxRate = sv.taxRate;
                 if (Array.isArray(sv.knownNodes)) v.knownNodes = sv.knownNodes;
                 v.resources = { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, ...sv.resources };
                 idMap.set(sv.id, v.id);
@@ -328,6 +332,8 @@ export class SaveManager {
                 if (se.relic) e.relic = { ...se.relic };
                 e.homeBuildingId = se.homeBuildingId ?? null;
                 e.workBuildingId = se.workBuildingId ?? null;
+                if (se.clanName) e.clanName = se.clanName;
+                if (se.guild) e.guild = se.guild;
                 if (se.personality !== undefined) e.personality = se.personality;
                 if (se.leaderStats) e.leaderStats = { ...e.leaderStats, ...se.leaderStats };
                 e.hasReborn = Boolean(se.hasReborn);

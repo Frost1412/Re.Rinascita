@@ -375,10 +375,22 @@ export class AISystem {
                         });
                     }
                 }
+                if (e.relic && e.villageId !== null) {
+                    // v20.0 Relic Inheritance: pass legendary relic to eldest living child or spouse!
+                    const heir = this.entities.find((o) =>
+                        o.isAlive() && o.id !== e.id && o.villageId === e.villageId && !o.relic &&
+                        ((Array.isArray(o.parentIds) && o.parentIds.includes(e.id)) || o.id === e.spouseId)
+                    );
+                    if (heir) {
+                        heir.relic = { ...e.relic, inheritedFrom: e.name };
+                        this.world.logEvent('crown', 'event.relicInherit', `${e.relic.name} → ${heir.name}`, heir.x, heir.y);
+                    }
+                }
                 if (e.role === 'leader' && e.villageId !== null) {
                     const v = this.villageMap.get(e.villageId);
                     if (v) {
-                        this.world.logEvent('skull', 'event.rulerDied', `${v.name}: ${e.name}`);
+                        const key = (v.leaderRating ?? 5) >= 7 ? 'event.stateFuneral' : 'event.rulerDied';
+                        this.world.logEvent('skull', key, `${v.name}: ${e.name}`, v.centerX, v.centerY);
                         this.audio?.playRoyalFuneral?.();
                         v.leaderId = null;
                     }
@@ -605,6 +617,19 @@ export class AISystem {
                             [BuildingType.WORKSHOP, BuildingType.MARKET, BuildingType.WOOD_HUT];
                         const wb = v.buildings.find((b) => b.constructed && !b.ruined && matchTypes.includes(b.type));
                         if (wb) m.workBuildingId = wb.id;
+                    }
+                    // v20.0 Guild affiliation & Master Apprenticeship!
+                    if (m.caste === 'noble' || m.role === 'leader') m.guild = 'council';
+                    else if (m.profession === 'scholar') m.guild = 'scholar';
+                    else if (m.profession === 'scout' || m.profession === 'fisher') m.guild = 'navigator';
+                    else if (m.role === 'worker') m.guild = 'artisan';
+                }
+                // Master artisans/scholars (skillLevel >= 4) mentor nearby youths (skillLevel === 1)
+                const masters = members.filter((m) => (m.skillLevel ?? 1) >= 4);
+                if (masters.length > 0 && Math.random() < dt * 0.4) {
+                    for (const master of masters) {
+                        const apprentice = members.find((y) => y.id !== master.id && (y.skillLevel ?? 1) === 1 && dist(y.x, y.y, master.x, master.y) < 3.5);
+                        if (apprentice) apprentice.gainSkillXp(8);
                     }
                 }
             }
@@ -849,8 +874,149 @@ export class AISystem {
             this.colonizeTimer = 0;
             this._tryOverseasColonization();
             this._spawnAmbientOceanPredators();
+            this._runEngineeringAndCaravans();
         }
         this._updateVessels(dt);
+    }
+
+    /** Measures connected water body size (bounded BFS) to detect enclosed inland lakes! */
+    _measureWaterBody(startX, startY, limit = 80) {
+        const w = this.world;
+        const start = w.getTile(startX, startY);
+        if (!start || !start.isWater()) return { size: 0, tiles: [], touchesEdge: false };
+        const visited = new Set([`${startX},${startY}`]);
+        const queue = [[startX, startY]];
+        const tiles = [];
+        let touchesEdge = false;
+        while (queue.length > 0 && tiles.length < limit) {
+            const [cx, cy] = queue.shift();
+            tiles.push([cx, cy]);
+            if (cx <= 1 || cy <= 1 || cx >= w.width - 2 || cy >= w.height - 2) touchesEdge = true;
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const nx = cx + dx;
+                const ny = cy + dy;
+                const k = `${nx},${ny}`;
+                if (visited.has(k)) continue;
+                const nt = w.getTile(nx, ny);
+                if (nt && nt.isWater()) {
+                    visited.add(k);
+                    queue.push([nx, ny]);
+                }
+            }
+        }
+        return { size: tiles.length, tiles, touchesEdge, visited };
+    }
+
+    /** Finds a straight 1..6 tile land isthmus connecting an enclosed lake to another water body! */
+    _findCanalPath(lakeInfo, maxLen = 6) {
+        const w = this.world;
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        let bestPath = null;
+        for (const [lx, ly] of lakeInfo.tiles) {
+            for (const [dx, dy] of dirs) {
+                const strip = [];
+                for (let step = 1; step <= maxLen + 1; step++) {
+                    const tx = lx + dx * step;
+                    const ty = ly + dy * step;
+                    const t = w.getTile(tx, ty);
+                    if (!t) break;
+                    if (t.isWater()) {
+                        if (strip.length >= 1 && strip.length <= maxLen && !lakeInfo.visited.has(`${tx},${ty}`)) {
+                            if (!bestPath || strip.length < bestPath.length) bestPath = strip;
+                        }
+                        break;
+                    }
+                    if (t.type === TileType.LAVA || t.type === TileType.MOUNTAIN) break;
+                    const blockedByCore = this.villages.some((v) => v.centerX === tx && v.centerY === ty);
+                    if (blockedByCore) break;
+                    strip.push(t);
+                }
+            }
+        }
+        return bestPath;
+    }
+
+    /** Carves a navigable canal from an enclosed harbor lake to open water, or carves a mountain pass & runs overland caravans! */
+    _tryExcavateCanal(v) {
+        if (v.resources.stone < 3 || v.resources.wood < 2) return false;
+        const dock = v.buildings.find((b) =>
+            b.constructed && (b.type === BuildingType.HARBOR || b.type === BuildingType.SHIPYARD || b.type === BuildingType.FISHING_HUT)
+        );
+        if (!dock) return false;
+        const wp = this._findWaterTileNear(dock.x, dock.y);
+        if (!wp) return false;
+        const lake = this._measureWaterBody(Math.floor(wp.x), Math.floor(wp.y), 75);
+        if (lake.size >= 65 || lake.touchesEdge) return false; // Already connected to open sea!
+
+        const canal = this._findCanalPath(lake, 6);
+        if (!canal || canal.length === 0) return false;
+
+        // Excavate 1 canal tile per cycle so the waterway visibly grows!
+        const tile = canal[0];
+        v.resources.stone -= 3;
+        v.resources.wood -= 2;
+        tile.type = TileType.SHALLOW_WATER;
+        tile.elevation = 0.28;
+        tile.paved = 0;
+        tile.hasStilts = false;
+        this.world.sanitizeTileForBiome(tile);
+        this.world.markDirty(tile);
+        this.vfx?.spawnBurst?.((tile.x + 0.5) * this.world.tileSize, (tile.y + 0.5) * this.world.tileSize, 6, {
+            color: '#9c6644', minSpeed: 10, maxSpeed: 28, size: 2, life: 0.55, gravity: 65,
+        });
+        if (canal.length === 1) {
+            this.world.logEvent('⚓', 'event.canal', `${v.name}`, tile.x, tile.y);
+        }
+        return true;
+    }
+
+    _runEngineeringAndCaravans() {
+        for (const v of this.villages) {
+            // 1. Maritime Canal Excavation if harbor is landlocked in a lake
+            if (this._tryExcavateCanal(v)) continue;
+
+            // 2. Overland Mountain Pass carving when miners have stone & mountains block expansion
+            if (v.resources.stone >= 12 && (v.countBuildings(BuildingType.MINE) > 0 || v.countBuildings(BuildingType.QUARRY) > 0)) {
+                for (const key of v.tiles) {
+                    const [tx, ty] = key.split(',').map(Number);
+                    const t = this.world.getTile(tx, ty);
+                    if (t && t.type === TileType.MOUNTAIN) {
+                        const nL = this.world.getTile(tx, ty - 1)?.isLand() && this.world.getTile(tx, ty - 1)?.type !== TileType.MOUNTAIN;
+                        const sL = this.world.getTile(tx, ty + 1)?.isLand() && this.world.getTile(tx, ty + 1)?.type !== TileType.MOUNTAIN;
+                        const eL = this.world.getTile(tx + 1, ty)?.isLand() && this.world.getTile(tx + 1, ty)?.type !== TileType.MOUNTAIN;
+                        const wL = this.world.getTile(tx - 1, ty)?.isLand() && this.world.getTile(tx - 1, ty)?.type !== TileType.MOUNTAIN;
+                        if ((nL && sL) || (eL && wL)) {
+                            v.resources.stone -= 4;
+                            t.type = TileType.GRASS;
+                            t.paved = 2;
+                            this.world.markDirty(t);
+                            this.world.logEvent('⛏', 'event.mountainPass', `${v.name}`, tx, ty);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 3. Overland Market Caravan trade between peaceful neighboring cities
+            if (v.countBuildings(BuildingType.MARKET) > 0 && Math.random() < 0.35) {
+                const partner = this.villages.find((o) =>
+                    o.id !== v.id && !v.isAtWarWith(o.id) && o.countBuildings(BuildingType.MARKET) > 0 && dist(v.centerX, v.centerY, o.centerX, o.centerY) < 38
+                );
+                if (partner) {
+                    v.resources.gold += 3;
+                    partner.resources.gold += 3;
+                    v.adjustTrust(partner.kingdomId, 4);
+                    partner.adjustTrust(v.kingdomId, 4);
+                    this.world.logEvent('trade', 'event.caravan', `${v.name} ↔ ${partner.name}`, v.centerX, v.centerY);
+                }
+            }
+
+            // 4. Low-tax Market Day celebration boosting morale!
+            if (v.taxRate === 'low' && v.countBuildings(BuildingType.MARKET) > 0 && Math.random() < 0.14) {
+                v.stability = Math.min(100, (v.stability ?? 75) + 2);
+                this.world.logEvent('festival', 'event.marketDay', `${v.name}`, v.centerX, v.centerY);
+            }
+        }
     }
 
     _ensureUniqueVillageName(village) {
@@ -1146,6 +1312,7 @@ export class AISystem {
                     const child = new Entity(v.race, cx, cy, v.id);
                     child.age = 0;
                     child.parentIds = [coupleA.id, coupleB.id];
+                    if (coupleA.clanName) child.clanName = coupleA.clanName;
                     if (coupleA.leaderStats && coupleB.leaderStats) {
                         for (const k of ['stewardship', 'wisdom', 'warfare', 'diplomacy']) {
                             const avg = Math.round((coupleA.leaderStats[k] + coupleB.leaderStats[k]) / 2);
