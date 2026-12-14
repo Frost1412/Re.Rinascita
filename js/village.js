@@ -101,6 +101,13 @@ export class Village {
         this.bloodFeuds = new Set(); // kingdomIds locked in mortal war (refuse peace treaties!)
         this.warTargetVillageId = null;
         this.warTimer = 0;
+        this.activeTactic = null;        // Current offensive tactic ID (1 of 5 racial tactics)
+        this.lastTacticId = null;        // Previous tactic ID so next wave adapts
+        this.activeDefense = null;       // Current defensive doctrine ID (1 of 6)
+        this.captureProgress = 0;        // [0..100] Siege occupation progress
+        this.capturingKingdomId = null;
+        this.reliefTargetVillageId = null;
+        this.warIntel = new Map();       // enemyVillageId -> { towers, walls, pop, updatedAt }
         this.decreeTimer = 0;
         this.taskBoard = []; // [{ id, kind, x, y, priority, assigneeId }]
         this.taskTimer = 0;

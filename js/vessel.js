@@ -38,12 +38,16 @@ export class Vessel {
         this.homeX = x;
         this.homeY = y;
         this.capacity = isLarge ? spec.capacity : 2;
-        this.minCrew = kind === 'expedition' ? 10 : (kind === 'fishing' ? 1 : 2);
+        this.minCrew = kind === 'expedition' ? 10 : (kind === 'warship' ? 6 : (kind === 'fishing' ? 1 : 2));
         this.speed = isLarge ? spec.speed : spec.speed * 0.92;
         this.cargoMult = spec.cargoMult;
-        this.maxHp = isLarge ? 260 : 55;
+        this.maxHp = kind === 'warship' ? 320 : (isLarge ? 260 : 55);
         this.hp = this.maxHp;
         this.attackCooldown = 0;
+        this.campaignId = null;
+        this.targetVillageId = null;
+        this.beachhead = null;
+        this.bombardTimer = 0;
         this.passengers = []; // entity IDs currently aboard
         this.cargo = { fish: 0, pearl: 0, kelp: 0, gold: 0 };
         this.state = 'docked'; // 'docked' | 'boarding' | 'outbound' | 'returning'

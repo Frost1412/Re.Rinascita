@@ -1378,6 +1378,19 @@ export class Renderer {
                         ctx.fillRect(px + 7, py - 2, 2, 2);
                     }
                 }
+                // Live Siege Capture Progress Ring around Town Hall while being captured!
+                if (b.type === BuildingType.TOWN_HALL && (v.captureProgress || 0) > 1) {
+                    const pct = Math.min(1, v.captureProgress / 100);
+                    ctx.beginPath();
+                    ctx.arc(px + 8, py + 8, 13, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+                    ctx.strokeStyle = '#ff595e';
+                    ctx.lineWidth = 2.4;
+                    ctx.stroke();
+                    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+                    ctx.fillRect(px - 2, py - 11, 20, 4);
+                    ctx.fillStyle = '#ff595e';
+                    ctx.fillRect(px - 1, py - 10, Math.round(18 * pct), 2);
+                }
                 ctx.restore();
             }
         }
@@ -4035,6 +4048,14 @@ export class Renderer {
                 ctx.fillRect(wx + 1, wy - 10 + bob, 1, 1);
                 break;
             }
+        }
+
+        // Routed white surrender/retreat pennant when soldier's morale breaks!
+        if (e.routedTimer > 0) {
+            ctx.fillStyle = '#495057';
+            ctx.fillRect(wx + 3, wy - 13 + bob, 1, 7);
+            ctx.fillStyle = '#f8f9fa';
+            ctx.fillRect(wx + 4, wy - 13 + bob, 4, 3);
         }
 
         // Tall jeweled royal crown on top of Leaders

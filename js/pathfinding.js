@@ -44,12 +44,13 @@ export function isTileWalkable(world, tx, ty, fireImmune = false, canSail = fals
 /**
  * Movement cost multiplier for natural pathing preferences.
  */
-function tileCost(world, tx, ty, fireImmune, canSail) {
+function tileCost(world, tx, ty, fireImmune, canSail, options = null) {
     const tile = world.getTile(tx, ty);
     if (!tile) return 999;
     if (tile.hasStilts) return 0.85; // Bridges & coastal piers allow smooth dry crossing!
     if (tile.paved >= 2) return 0.72; // Paved stone/brick boulevards speed up citizens!
     if (tile.paved === 1) return 0.85;
+    if (options?.preferForest && tile.type === TileType.FOREST) return 0.55; // Elf Shadow Ambush forest routing!
     if (tile.type === TileType.DEEP_WATER) return canSail ? 2.2 : 999;
     if (tile.type === TileType.SHALLOW_WATER) return canSail ? 1.5 : 2.8;
     if (tile.type === TileType.MOUNTAIN) return 2.1;
@@ -64,7 +65,7 @@ function tileCost(world, tx, ty, fireImmune, canSail) {
  * Returns an array of `{ x, y }` tile waypoints (excluding the starting tile),
  * or an empty array if unreachable within `maxNodes`.
  */
-export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 72, canSail = false) {
+export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 72, canSail = false, options = null) {
     const startX = Math.floor(sx);
     const startY = Math.floor(sy);
     const goalX = Math.floor(gx);
@@ -136,7 +137,7 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
             const nk = key(nx, ny);
             if (closed.has(nk)) continue;
 
-            const stepCost = DIRS[i].cost * tileCost(world, nx, ny, fireImmune, canSail);
+            const stepCost = DIRS[i].cost * tileCost(world, nx, ny, fireImmune, canSail, options);
             const tentativeG = current.g + stepCost;
             const prevG = gScore.get(nk);
 

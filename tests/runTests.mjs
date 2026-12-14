@@ -21,6 +21,7 @@ import { SaveManager } from '../js/saveManager.js';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
 import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier } from '../js/building.js';
+import { OFFENSIVE_TACTICS, RACE_TACTIC_IDS, DEFENSIVE_DOCTRINES, CombatClass } from '../js/warfare.js';
 import { Vessel, VESSEL_SPECS } from '../js/vessel.js';
 
 let passed = 0;
@@ -974,6 +975,106 @@ test('v25.0 Sustainable Forestry Conservation Lock, Consolidated Empires & Blood
         Math.random = origRand;
     }
     assert.strictEqual(empA.isAtWarWith(empB.id), true, 'Blood-Feud empire must reject peace treaty while strong (pop >= 8)');
+});
+
+test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conquest & Anti-Clumping Fixes', () => {
+    // 1. Verify 4 races x 5 unique offensive tactics = 20 tactics, and 6 active defensive doctrines
+    assert.strictEqual(Object.keys(OFFENSIVE_TACTICS).length, 20, 'Must define exactly 20 offensive tactics');
+    for (const r of ['human', 'elf', 'dwarf', 'orc']) {
+        assert.strictEqual(RACE_TACTIC_IDS[r].length, 5, `${r} must have 5 unique offensive tactics`);
+    }
+    assert.strictEqual(Object.keys(DEFENSIVE_DOCTRINES).length, 6, 'Must define 6 active defensive doctrines');
+
+    // 2. Verify soldiers CAN destroy enemy Watchtowers & CONQUER a fortified city via captureProgress!
+    const w = new World(44, 30, 16);
+    for (let y = 0; y < 30; y++) {
+        for (let x = 0; x < 44; x++) {
+            const t = w.getTile(x, y);
+            t.type = TileType.GRASS;
+            t.zoneOwner = null;
+        }
+    }
+    const ai = new AISystem(w, new AudioEngine());
+    const orcCity = new Village('orc', 10, 15, w);
+    const humanCity = new Village('human', 26, 15, w);
+    orcCity.techLevel = 3;
+    orcCity.buildings.push(new Building(BuildingType.BARRACKS, 11, 15, orcCity.id, true));
+    orcCity.buildings.push(new Building(BuildingType.SMITHY, 12, 15, orcCity.id, true));
+    // Give defender 1 Watchtower + 12 civilians + 3 defenders (previously IMPOSSIBLE to conquer because members.length > 2!)
+    const tower = new Building(BuildingType.WATCHTOWER, 23, 15, humanCity.id, true);
+    humanCity.buildings.push(tower);
+    orcCity.setRelation(humanCity.id, 'war');
+    humanCity.setRelation(orcCity.id, 'war');
+    orcCity.warTargetVillageId = humanCity.id;
+    ai.villages.push(orcCity, humanCity);
+    ai.villageMap.set(orcCity.id, orcCity);
+    ai.villageMap.set(humanCity.id, humanCity);
+
+    // Spawn 16 Orc soldiers (including Siege & Vanguard) + 12 Human citizens (3 soldiers + 9 workers)
+    for (let i = 0; i < 16; i++) {
+        const s = new Entity('orc', 12 + (i % 4), 13 + Math.floor(i / 4), orcCity.id);
+        s.age = s.maxAge * 0.25;
+        s.role = 'soldier';
+        s.unitClass = i < 4 ? CombatClass.SIEGE : (i < 10 ? CombatClass.VANGUARD : CombatClass.CAVALRY);
+        s.syncMilitaryStats(orcCity);
+        ai.entities.push(s);
+        ai.entityMap.set(s.id, s);
+    }
+    for (let i = 0; i < 12; i++) {
+        const h = new Entity('human', 25 + (i % 3), 13 + Math.floor(i / 3), humanCity.id);
+        h.age = h.maxAge * 0.25;
+        h.role = i < 3 ? 'soldier' : 'worker';
+        ai.entities.push(h);
+        ai.entityMap.set(h.id, h);
+    }
+
+    let conquered = false;
+    let sawDefenseDoctrine = false;
+    let sawCampaign = false;
+    for (let step = 0; step < 520; step++) {
+        ai.step(0.2);
+        if (ai.campaigns.size > 0) sawCampaign = true;
+        if (humanCity.activeDefense) sawDefenseDoctrine = true;
+        if (humanCity.kingdomId === orcCity.kingdomId) {
+            conquered = true;
+            break;
+        }
+    }
+    assert.strictEqual(sawCampaign, true, 'Warring empire must launch an organized ArmyGroup campaign');
+    assert.strictEqual(sawDefenseDoctrine, true, 'Attacked city must activate one of the 6 defensive doctrines');
+    assert.strictEqual(conquered, true, 'Organized army must breach Watchtower & conquer fortified city without killing 100% of civilians!');
+
+    // 3. Anti-Clumping Fix #1: Hungry citizen in REST when village food === 0 MUST escape to GATHER instead of freezing!
+    const w2 = new World(24, 24, 16);
+    for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) w2.getTile(x, y).type = TileType.GRASS;
+    const ai2 = new AISystem(w2, new AudioEngine());
+    const v2 = new Village('human', 12, 12, w2);
+    v2.resources.food = 0;
+    const farm1 = new Building(BuildingType.FARM, 10, 12, v2.id, true);
+    const farm2 = new Building(BuildingType.FARM, 14, 12, v2.id, true);
+    v2.buildings.push(farm1, farm2);
+    ai2.villages.push(v2);
+    ai2.villageMap.set(v2.id, v2);
+    const leader2 = new Entity('human', 12, 12, v2.id);
+    leader2.role = 'leader';
+    const guard2 = new Entity('human', 11, 12, v2.id);
+    guard2.role = 'soldier';
+    const hungry = new Entity('human', 12.2, 12.2, v2.id);
+    hungry.age = hungry.maxAge * 0.3;
+    hungry.profession = 'farmer';
+    hungry.hunger = 80;
+    hungry.state = 'rest';
+    const worker2 = new Entity('human', 12.5, 12.5, v2.id);
+    worker2.age = worker2.maxAge * 0.3;
+    worker2.profession = 'farmer';
+    for (const e of [leader2, guard2, hungry, worker2]) {
+        ai2.entities.push(e);
+        ai2.entityMap.set(e.id, e);
+    }
+    for (let i = 0; i < 20; i++) ai2.step(0.2);
+    assert.notStrictEqual(hungry.state, 'rest', 'Hungry citizen must break out of REST loop when village food === 0');
+    assert.ok(hungry.workBuildingId !== null && worker2.workBuildingId !== null, 'Both farmer workers must receive workplace assignments');
+    assert.notStrictEqual(hungry.workBuildingId, worker2.workBuildingId, 'Load-balanced workplace assignment must spread farmers across both Farms instead of piling into Farm 1');
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

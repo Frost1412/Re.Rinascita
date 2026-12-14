@@ -611,6 +611,21 @@ export class ParticleSystem {
                 ctx.strokeStyle = '#ffffff';
                 ctx.lineWidth = 1;
                 ctx.stroke();
+            } else if (p.kind === 'arrow') {
+                const px = p.x1 + (p.x2 - p.x1) * prog;
+                const arc = Math.sin(prog * Math.PI) * 10;
+                const py = p.y1 + (p.y2 - p.y1) * prog - arc;
+                const ang = Math.atan2(p.y2 - p.y1, p.x2 - p.x1);
+                ctx.save();
+                ctx.translate(px, py);
+                ctx.rotate(ang);
+                ctx.fillStyle = '#e6ccb2';
+                ctx.fillRect(-5, -0.7, 8, 1.4);
+                ctx.fillStyle = '#f8f9fa';
+                ctx.fillRect(3, -1.2, 2.5, 2.4);
+                ctx.fillStyle = '#72efdd';
+                ctx.fillRect(-6, -1.2, 2, 2.4);
+                ctx.restore();
             } else {
                 const px = p.x1 + (p.x2 - p.x1) * prog;
                 const arc = p.kind === 'stone' ? Math.sin(prog * Math.PI) * 18 : Math.sin(prog * Math.PI) * 6;

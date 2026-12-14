@@ -240,12 +240,12 @@ export const BUILDING_DEFS = Object.freeze({
     [BuildingType.WATCHTOWER]: {
         type: BuildingType.WATCHTOWER,
         label: 'Watchtower',
-        maxHp: 190,
+        maxHp: 180,
         popBonus: 0,
         cost: { wood: 10, stone: 10 },
         buildWork: 38,
-        attackRange: 6,
-        attackDamage: 12,
+        attackRange: 5.8,
+        attackDamage: 10,
         primaryColor: '#adb5bd',
         roofColor: '#495057',
     },
@@ -412,12 +412,12 @@ export const BUILDING_DEFS = Object.freeze({
     [BuildingType.TURRET]: {
         type: BuildingType.TURRET,
         label: 'Defense Turret',
-        maxHp: 260,
+        maxHp: 250,
         popBonus: 0,
         cost: { wood: 10, stone: 16 },
         buildWork: 40,
-        attackRange: 7.5,
-        attackDamage: 20,
+        attackRange: 6.8,
+        attackDamage: 16,
         primaryColor: '#6c757d',
         roofColor: '#ffd166',
     },
@@ -583,9 +583,20 @@ export class Building {
         return false;
     }
 
-    /** Applies damage and returns true if destroyed. */
+    /** Applies damage and marks ruined when HP reaches 0; returns true if destroyed. */
     takeDamage(amount) {
         this.hp = Math.max(0, this.hp - amount);
-        return this.hp <= 0;
+        if (this.hp <= 0) {
+            this.ruined = true;
+            return true;
+        }
+        return false;
+    }
+
+    /** Repairs a damaged (non-ruined) defensive structure during or after siege. */
+    repair(amount) {
+        if (this.ruined || !this.constructed) return false;
+        this.hp = Math.min(this.maxHp, this.hp + amount);
+        return this.hp >= this.maxHp;
     }
 }

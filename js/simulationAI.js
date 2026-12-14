@@ -10,6 +10,14 @@ import { Village } from './village.js';
 import { Entity } from './entity.js';
 import { Vessel } from './vessel.js';
 import { dist, isTileWalkable } from './pathfinding.js';
+import {
+    ArmyGroup,
+    CombatClass,
+    assignCombatClass,
+    chooseDefensiveDoctrine,
+    chooseOffensiveTactic,
+    routeCrossesDeepWater,
+} from './warfare.js';
 
 export class AISystem {
     /**
@@ -42,6 +50,14 @@ export class AISystem {
         this.colonizeTimer = 0;
         /** @type {Vessel[]} Race-specific multi-passenger & fishing vessels */
         this.vessels = [];
+        /** @type {Map<number, ArmyGroup>} Active coordinated war campaigns */
+        this.campaigns = new Map();
+        this.warfareTimer = 0;
+    }
+
+    getCampaign(campaignId) {
+        if (campaignId == null) return null;
+        return this.campaigns.get(campaignId) || null;
     }
 
     /** Rebuilds the spatial hash grid once per tick for O(1) bucket lookups. */
@@ -90,6 +106,9 @@ export class AISystem {
         this.villageMap.clear();
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
+        this.vessels = [];
+        this.campaigns.clear();
+        this.warfareTimer = 0;
     }
 
     /** Populates a freshly generated world with small starter groups & wildlife. */
@@ -432,6 +451,29 @@ export class AISystem {
         for (let i = this.villages.length - 1; i >= 0; i--) {
             const v = this.villages[i];
             if (v.population <= 0) {
+                // v26.0 If wiped out by an invading army, TRANSFER THE CITY to the conqueror with an Occupation Garrison instead of deleting it!
+                if (v.isAtWar()) {
+                    const conquerors = [];
+                    let captor = null;
+                    this._forEntitiesInRadius(v.centerX + 0.5, v.centerY + 0.5, 14, (e) => {
+                        if (e.isAlive() && e.villageId !== null && v.isAtWarWith(e.villageId)) {
+                            conquerors.push(e);
+                            if (!captor) captor = this.villageMap.get(e.villageId);
+                        }
+                    });
+                    if (captor && conquerors.length > 0) {
+                        const garrison = conquerors.slice(0, Math.min(4, Math.max(2, Math.floor(conquerors.length * 0.35))));
+                        for (const g of garrison) {
+                            g.villageId = v.id;
+                            g.campaignId = null;
+                            g.homeBuildingId = null;
+                            g.workBuildingId = null;
+                        }
+                        v.population = garrison.length;
+                        this._conquerVillage(v, captor, garrison);
+                        continue;
+                    }
+                }
                 v.clearTerritory(this.world);
                 this.villageMap.delete(v.id);
                 this.villages.splice(i, 1);
@@ -582,15 +624,20 @@ export class AISystem {
                     soldierCount++;
                 }
             }
-            // Assign 1 Banner Bearer (War Standard) among soldiers
+            // Assign 1 Banner Bearer (War Standard) + balanced Combat Classes & military stats!
             const soldiers = members.filter((m) => m.role === 'soldier');
             let hasBanner = false;
             for (const s of soldiers) {
                 if (s.isBannerBearer && !hasBanner) hasBanner = true;
                 else s.isBannerBearer = false;
+                if (!s.unitClass) s.unitClass = assignCombatClass(s, v, soldiers);
+                s.syncMilitaryStats(v);
             }
             if (!hasBanner && soldiers.length > 0) {
                 soldiers[0].isBannerBearer = true;
+            }
+            for (const m of members) {
+                if (m.role !== 'soldier') m.syncMilitaryStats(v);
             }
 
             // v23.0 Assign Fixed Homes: move citizens OUT of Town Hall into newly built Houses (max 4 per House, keeping families together!)
@@ -620,16 +667,28 @@ export class AISystem {
                         }
                         occupancy.set(m.homeBuildingId, (occupancy.get(m.homeBuildingId) || 0) + 1);
                     }
-                    // Assign profession-matched workplace building
-                    if (m.workBuildingId === null && m.role === 'worker' && !m.isChild?.()) {
-                        const matchTypes =
-                            m.profession === 'farmer' ? [BuildingType.FARM, BuildingType.WINDMILL, BuildingType.GREENHOUSE] :
-                            m.profession === 'miner' ? [BuildingType.MINE, BuildingType.QUARRY, BuildingType.SMITHY, BuildingType.FOUNDRY] :
-                            m.profession === 'scholar' ? [BuildingType.LIBRARY, BuildingType.ACADEMY, BuildingType.UNIVERSITY, BuildingType.OBSERVATORY] :
-                            m.profession === 'fisher' ? [BuildingType.FISHING_HUT, BuildingType.HARBOR, BuildingType.DOCKYARD] :
-                            [BuildingType.WORKSHOP, BuildingType.MARKET, BuildingType.WOOD_HUT];
-                        const wb = v.buildings.find((b) => b.constructed && !b.ruined && matchTypes.includes(b.type));
-                        if (wb) m.workBuildingId = wb.id;
+                    // v26.0 Load-Balanced Workplace Assignment (fixes .find() pileup into first Farm/Mine!)
+                    if (m.role === 'worker' && !m.isChild?.()) {
+                        const hasValidWork = m.workBuildingId !== null && v.buildings.some((b) => b.id === m.workBuildingId && b.constructed && !b.ruined);
+                        if (!hasValidWork) {
+                            const matchTypes =
+                                m.profession === 'farmer' ? [BuildingType.FARM, BuildingType.WINDMILL, BuildingType.GREENHOUSE] :
+                                m.profession === 'miner' ? [BuildingType.MINE, BuildingType.QUARRY, BuildingType.SMITHY, BuildingType.FOUNDRY] :
+                                m.profession === 'scholar' ? [BuildingType.LIBRARY, BuildingType.ACADEMY, BuildingType.UNIVERSITY, BuildingType.OBSERVATORY] :
+                                m.profession === 'fisher' ? [BuildingType.FISHING_HUT, BuildingType.HARBOR, BuildingType.DOCKYARD] :
+                                [BuildingType.WORKSHOP, BuildingType.MARKET, BuildingType.WOOD_HUT];
+                            const candidates = v.buildings.filter((b) => b.constructed && !b.ruined && matchTypes.includes(b.type));
+                            if (candidates.length > 0) {
+                                const workLoad = new Map();
+                                for (const om of members) {
+                                    if (om.workBuildingId !== null) workLoad.set(om.workBuildingId, (workLoad.get(om.workBuildingId) || 0) + 1);
+                                }
+                                candidates.sort((a, b) => (workLoad.get(a.id) || 0) - (workLoad.get(b.id) || 0));
+                                m.workBuildingId = candidates[0].id;
+                            } else {
+                                m.workBuildingId = null;
+                            }
+                        }
                     }
                     // v20.0 Guild affiliation & Master Apprenticeship!
                     if (m.caste === 'noble' || m.role === 'leader') m.guild = 'council';
@@ -663,36 +722,50 @@ export class AISystem {
                 }
             }
 
-            // City Conquest: if a rival village at war has <= 1 defender and attacker is near center, capture it!
-            if (v.isAtWar() && members.length <= 2) {
-                const invader = this.entities.find((e) =>
-                    e.isAlive() && e.villageId !== null && v.isAtWarWith(e.villageId) && dist(e.x, e.y, v.centerX + 0.5, v.centerY + 0.5) < 4.5
-                );
-                const captor = invader ? this.villageMap.get(invader.villageId) : null;
-                if (captor && captor.id !== v.id) {
-                    v.kingdomId = captor.kingdomId;
-                    v.kingdomName = captor.kingdomName;
-                    v.color = captor.color;
-                    v.isCapital = false;
-                    // Spoils of conquest for victorious empire!
-                    captor.resources.gold += 25;
-                    captor.resources.stone += 20;
-                    captor.stability = Math.min(100, (captor.stability ?? 75) + 10);
-                    if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
-                    // Sync diplomacy with captor's entire kingdom (never self-war!)
-                    for (const other of this.villages) {
-                        if (other.id === v.id) continue;
-                        const rel = other.kingdomId === captor.kingdomId
-                            ? 'peace'
-                            : (captor.isAtWarWith(other.id) ? 'war' : 'peace');
-                        v.setRelation(other.id, rel);
-                        other.setRelation(v.id, rel);
+            // v26.0 Realistic City Siege & Capture Progress (0..100%) — replaces impossible members.length <= 2!
+            if (v.isAtWar()) {
+                const hall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+                const hallDown = !hall || hall.ruined || hall.hp <= 0;
+                const liveCoreTowers = v.buildings.filter((b) =>
+                    b.constructed && !b.ruined && b.hp > 0 &&
+                    (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET) &&
+                    dist(b.x + 0.5, b.y + 0.5, v.centerX + 0.5, v.centerY + 0.5) <= 5.5
+                ).length;
+
+                let attackersInCore = 0;
+                let defendersInCore = 0;
+                let leadCaptor = null;
+                this._forEntitiesInRadius(v.centerX + 0.5, v.centerY + 0.5, 7.2, (e) => {
+                    if (!e.isAlive() || e.villageId === null) return;
+                    if (v.isAtWarWith(e.villageId)) {
+                        attackersInCore++;
+                        if (!leadCaptor) leadCaptor = this.villageMap.get(e.villageId);
+                    } else if (e.villageId === v.id && (e.role === 'soldier' || e.role === 'leader' || e.isMilitia)) {
+                        defendersInCore++;
                     }
-                    this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 0.9);
-                    this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 20, 1.0);
-                    this.audio?.playWarHorn?.();
-                    this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name}`);
+                });
+
+                const canCapture = attackersInCore > 0 && (
+                    hallDown ||
+                    (attackersInCore >= 3 && attackersInCore >= defendersInCore * 1.6 && liveCoreTowers === 0) ||
+                    (defendersInCore === 0 && attackersInCore >= 2 && liveCoreTowers === 0)
+                );
+
+                if (canCapture && leadCaptor && leadCaptor.id !== v.id) {
+                    v.capturingKingdomId = leadCaptor.kingdomId;
+                    const rate = (hallDown ? 18 : 10) + attackersInCore * 2.2;
+                    v.captureProgress = Math.min(100, (v.captureProgress || 0) + rate * dt);
+                } else {
+                    v.captureProgress = Math.max(0, (v.captureProgress || 0) - 6.5 * dt);
+                    if (v.captureProgress <= 0) v.capturingKingdomId = null;
                 }
+
+                if (v.captureProgress >= 100 && leadCaptor && leadCaptor.id !== v.id) {
+                    this._conquerVillage(v, leadCaptor, members);
+                }
+            } else {
+                v.captureProgress = Math.max(0, (v.captureProgress || 0) - 10 * dt);
+                if (v.captureProgress <= 0) v.capturingKingdomId = null;
             }
 
             // Passive output from specialized era & knowledge buildings (Campfire -> Library -> Academy -> Portal -> Wonder)
@@ -856,13 +929,13 @@ export class AISystem {
                 v.addTech(0.8, this.world);
             }
 
-            // Watchtower & Turret auto-defense with live projectiles!
+            // Watchtower & Turret auto-defense (ruined towers STOP firing; fortress_stand focuses siege units!)
             for (const b of v.buildings) {
-                if ((b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET) && b.constructed) {
+                if ((b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET) && b.constructed && !b.ruined && b.hp > 0) {
                     b.attackCooldown = Math.max(0, b.attackCooldown - dt);
                     if (b.attackCooldown <= 0) {
                         const def = BUILDING_DEFS[b.type];
-                        const enemy = this._findEnemyNearPoint(b.x + 0.5, b.y + 0.5, v, def.attackRange);
+                        const enemy = this._findTowerTarget(b.x + 0.5, b.y + 0.5, v, def.attackRange);
                         if (enemy) {
                             const kind = v.techLevel >= 6 ? 'plasma' : (b.type === BuildingType.TURRET && v.techLevel >= 4 ? 'cannon' : 'stone');
                             this.vfx?.spawnProjectile(
@@ -872,12 +945,22 @@ export class AISystem {
                                 enemy.y * this.world.tileSize,
                                 kind
                             );
-                            enemy.takeDamage(def.attackDamage * (v.techLevel >= 6 ? 1.5 : 1));
-                            b.attackCooldown = b.type === BuildingType.TURRET ? 0.95 : 1.25;
+                            const camp = this.getCampaign(enemy.campaignId);
+                            const docBonus = v.activeDefense === 'fortress_stand' ? 1.18 : 1.0;
+                            const dmg = def.attackDamage * (v.techLevel >= 6 ? 1.35 : 1) * docBonus;
+                            enemy.takeDamage(dmg, { fromTower: true, tacticTowerResist: camp?.tactic?.towerResist || 0 });
+                            b.attackCooldown = b.type === BuildingType.TURRET ? 1.15 : 1.4;
                         }
                     }
                 }
             }
+        }
+
+        // 3.5. Coordinated Tactical Warfare Campaigns & Active Defense Doctrines (v26.0)
+        this.warfareTimer += dt;
+        if (this.warfareTimer >= 1.5) {
+            this._updateWarfareCampaigns(this.warfareTimer);
+            this.warfareTimer = 0;
         }
 
         // 4. Periodic village founding check (3+ unhomed citizens gathered far from other villages)
@@ -1173,14 +1256,15 @@ export class AISystem {
             }
 
             if (s.state === 'boarding') {
-                // Recruit eligible citizens near the dock to physically board!
-                const candidates = this.entities.filter((e) =>
-                    e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null && !s.passengers.includes(e.id)
-                );
+                s.timer += dt;
+                // Recruit eligible citizens (or campaign soldiers for warships!) near the dock to physically board!
+                const candidates = s.kind === 'warship'
+                    ? this.entities.filter((e) => e.isAlive() && e.villageId === v.id && (e.role === 'soldier' || e.role === 'leader') && e.campaignId === s.campaignId && e.onVesselId == null && !s.passengers.includes(e.id))
+                    : this.entities.filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null && !s.passengers.includes(e.id));
                 for (const c of candidates) {
-                    if (s.passengers.length >= s.minCrew) break;
+                    if (s.passengers.length >= (s.kind === 'warship' ? s.capacity : s.minCrew)) break;
                     const d = dist(c.x, c.y, s.homeX, s.homeY);
-                    if (d <= 4.5) {
+                    if (d <= 5.5) {
                         if (s.board(c.id)) {
                             c.onVesselId = s.id;
                             c.x = s.x;
@@ -1188,12 +1272,16 @@ export class AISystem {
                             c.path = [];
                         }
                     } else {
-                        c.path = [{ x: s.homeX, y: s.homeY }];
+                        c._navigateTo?.(this, s.homeX, s.homeY, 84);
                     }
                 }
-                if (s.readyToSail()) {
+                const warshipReady = s.kind === 'warship' && (s.readyToSail() || (s.timer >= 6.5 && s.passengers.length >= 3));
+                if (warshipReady || (s.kind !== 'warship' && s.readyToSail())) {
                     s.state = 'outbound';
                     s.timer = 0;
+                } else if (s.kind === 'warship' && s.timer >= 14 && s.passengers.length === 0) {
+                    this.vessels.splice(i, 1);
+                    continue;
                 }
             } else if (s.state === 'docked') {
                 s.timer += dt;
@@ -1237,6 +1325,41 @@ export class AISystem {
                 s.timer += dt;
                 if (arrived || s.timer >= 20) {
                     s.timer = 0;
+                    if (s.kind === 'warship') {
+                        // Amphibious Beachhead Disembarkation + Naval Cannon Support!
+                        const shore = s.beachhead || this.findNearestLandTile(Math.floor(s.x), Math.floor(s.y), 6);
+                        const camp = this.getCampaign(s.campaignId);
+                        if (shore) {
+                            const landed = s.disembarkAll();
+                            for (let k = 0; k < landed.length; k++) {
+                                const pe = this.entityMap.get(landed[k]);
+                                if (!pe || !pe.isAlive()) continue;
+                                const ang = (k * 2.39996) % (Math.PI * 2);
+                                pe.onVesselId = null;
+                                pe.x = Math.max(1, Math.min(this.world.width - 2, shore.x + 0.5 + Math.cos(ang) * 1.1));
+                                pe.y = Math.max(1, Math.min(this.world.height - 2, shore.y + 0.5 + Math.sin(ang) * 1.1));
+                                pe.path = [];
+                            }
+                            if (camp) {
+                                camp.phase = 'assaulting';
+                                camp.anchorX = shore.x + 0.5;
+                                camp.anchorY = shore.y + 0.5;
+                            }
+                            // 3 Naval Bombardment shots covering the landing!
+                            const enemyCity = this.getVillage(s.targetVillageId);
+                            if (enemyCity) {
+                                const bld = enemyCity.buildings.find((b) => b.constructed && !b.ruined);
+                                if (bld) {
+                                    bld.takeDamage(55);
+                                    this.vfx?.spawnProjectile?.(s.x * this.world.tileSize, s.y * this.world.tileSize - 6, (bld.x + 0.5) * this.world.tileSize, (bld.y + 0.5) * this.world.tileSize, 'cannon');
+                                    this.vfx?.spawnExplosion?.((bld.x + 0.5) * this.world.tileSize, (bld.y + 0.5) * this.world.tileSize, 0.7);
+                                }
+                            }
+                            this.world.logEvent('war', 'event.navalAssault', `${v.kingdomName} → ${enemyCity?.name || ''}`, shore.x, shore.y);
+                        }
+                        s.state = 'returning';
+                        continue;
+                    }
                     if (s.kind === 'expedition') {
                         this._settleExpedition(s, v);
                         this.vessels.splice(i, 1);
@@ -1731,6 +1854,15 @@ export class AISystem {
 
                 if (Math.random() < successChance) {
                     const isBloodFeud = a.bloodFeuds?.has(b.kingdomId) || b.bloodFeuds?.has(a.kingdomId);
+                    const activeSiege = prevTier === 'war' && (
+                        (a.captureProgress || 0) > 2 || (b.captureProgress || 0) > 2 ||
+                        Array.from(this.campaigns.values()).some((c) =>
+                            (c.phase === 'staging' || c.phase === 'assaulting' || c.phase === 'marching' || c.phase === 'naval') &&
+                            ((c.kingdomId === a.kingdomId && this.villageMap.get(c.targetVillageId)?.kingdomId === b.kingdomId) ||
+                             (c.kingdomId === b.kingdomId && this.villageMap.get(c.targetVillageId)?.kingdomId === a.kingdomId))
+                        )
+                    );
+                    if (activeSiege) continue;
                     const refusesPeace = prevTier === 'war' && (isBloodFeud || a.doctrine === 'blood_hegemon' || b.doctrine === 'blood_hegemon') && a.population >= 8 && b.population >= 8;
                     if (refusesPeace && Math.random() < 0.82) {
                         this.world.logEvent('war', 'event.peaceRejected', `${a.kingdomName} ✕ ${b.kingdomName}`, a.centerX, a.centerY);
@@ -1785,16 +1917,21 @@ export class AISystem {
     // =========================================================================
     // Threat & Target Queries
     // =========================================================================
-    findNearestEnemyFor(entity, maxRange) {
+    findNearestEnemyFor(entity, maxRange, preferCombatants = false) {
         let best = null;
-        let bestDist = maxRange;
+        let bestScore = Infinity;
 
         this._forEntitiesInRadius(entity.x, entity.y, maxRange, (other) => {
             if (other.id === entity.id || !other.isAlive()) return;
             if (!this._isHostilePair(entity, other)) return;
             const d = dist(entity.x, entity.y, other.x, other.y);
-            if (d < bestDist) {
-                bestDist = d;
+            // During active sieges, ignore fleeing non-combatant workers > 2.2 tiles away so armies focus on defenders & towers!
+            if (preferCombatants && other.raceDef?.isCivilized && other.role === 'worker' && !other.isMilitia && d > 2.2) {
+                return;
+            }
+            const score = d + (preferCombatants && other.role === 'worker' && !other.isMilitia ? 5 : 0);
+            if (score < bestScore) {
+                bestScore = score;
                 best = other;
             }
         });
@@ -1851,6 +1988,376 @@ export class AISystem {
             }
         });
         return best;
+    }
+
+    /** Tower target acquisition: respects Elf Shadow Ambush forest stealth & prioritizes Siege units during fortress_stand! */
+    _findTowerTarget(px, py, village, maxRange) {
+        let best = null;
+        let bestScore = -Infinity;
+        this._forEntitiesInRadius(px, py, maxRange, (e) => {
+            if (!e.isAlive()) return;
+            const def = RACES[e.race];
+            const hostile =
+                Boolean(def && def.isHostile && !def.isCivilized) ||
+                (e.villageId !== null && village.isAtWarWith(e.villageId));
+            if (!hostile) return;
+            const d = dist(px, py, e.x, e.y);
+            if (d > maxRange) return;
+
+            // Elf Shadow Ambush: units inside FOREST tiles reduce tower detection range by 45%!
+            const camp = this.getCampaign(e.campaignId);
+            if (camp?.tactic?.forestStealth) {
+                const t = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
+                if (t && t.type === TileType.FOREST && d > maxRange * 0.55) return;
+            }
+
+            let score = (maxRange - d) * 4;
+            if (village.activeDefense === 'fortress_stand' && e.unitClass === CombatClass.SIEGE) score += 28;
+            if (e.unitClass === CombatClass.BATTLEMAGE) score += 12;
+            if (score > bestScore) {
+                bestScore = score;
+                best = e;
+            }
+        });
+        return best;
+    }
+
+    /** Finds a coastal water/land pair near an enemy city for Warship amphibious beachhead landing. */
+    _findCoastalLandingNear(targetCity) {
+        const w = this.world;
+        let best = null;
+        let bestDist = Infinity;
+        const r = 14;
+        for (let dy = -r; dy <= r; dy += 2) {
+            for (let dx = -r; dx <= r; dx += 2) {
+                const lx = targetCity.centerX + dx;
+                const ly = targetCity.centerY + dy;
+                const lt = w.getTile(lx, ly);
+                if (!lt || !lt.isLand() || lt.type === TileType.LAVA) continue;
+                const water = this._findWaterTileNear(lx, ly);
+                if (!water) continue;
+                const d = Math.hypot(dx, dy);
+                if (d >= 3 && d < bestDist) {
+                    bestDist = d;
+                    best = { waterX: water.x, waterY: water.y, landX: lx, landY: ly };
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Completes a city conquest: transfers sovereignty, assimilates civilians, repairs Town Hall & awards spoils! */
+    _conquerVillage(v, captor, members = []) {
+        const prevKingdomName = v.kingdomName;
+        v.kingdomId = captor.kingdomId;
+        v.kingdomName = captor.kingdomName;
+        v.color = captor.color;
+        v.isCapital = false;
+        v.captureProgress = 0;
+        v.capturingKingdomId = null;
+        v.activeDefense = null;
+        v.activeTactic = null;
+        v.warTargetVillageId = null;
+
+        // Restore Town Hall under the victorious empire's banner (55% HP)
+        const hall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+        if (hall) {
+            hall.ruined = false;
+            hall.constructed = true;
+            hall.hp = Math.max(Math.round(hall.maxHp * 0.55), hall.hp);
+        }
+
+        // Demobilize militia & clear broken morale among assimilated citizens
+        for (const m of members) {
+            m.isMilitia = false;
+            m.campaignId = null;
+            m.target = null;
+            m.routedTimer = 0;
+            if (m.memory) m.memory.morale = 65;
+        }
+
+        // Spoils of conquest (Orc/Blood Hegemon pillagers take extra gold & food!)
+        const pillageBonus = captor.activeTactic === 'orc_pillage' ? 1.8 : 1.0;
+        captor.resources.gold += Math.round(35 * pillageBonus);
+        captor.resources.stone += 30;
+        captor.resources.wood += 25;
+        captor.addTech(15, this.world);
+        captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
+        if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
+
+        // Disband campaigns aimed at this now-conquered city
+        for (const [cid, camp] of this.campaigns.entries()) {
+            if (camp.targetVillageId === v.id || camp.villageId === v.id) {
+                for (const mid of camp.memberIds) {
+                    const e = this.entityMap.get(mid);
+                    if (e && e.campaignId === cid) e.campaignId = null;
+                }
+                this.campaigns.delete(cid);
+            }
+        }
+
+        // Sync diplomacy with captor's entire kingdom (never self-war!)
+        for (const other of this.villages) {
+            if (other.id === v.id) continue;
+            const rel = other.kingdomId === captor.kingdomId
+                ? 'peace'
+                : (captor.isAtWarWith(other.id) ? 'war' : 'peace');
+            v.setRelation(other.id, rel);
+            other.setRelation(v.id, rel);
+        }
+
+        this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 1.0);
+        this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
+        this.audio?.playWarHorn?.();
+        this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name} (${prevKingdomName})`, v.centerX, v.centerY);
+    }
+
+    /**
+     * v26.0 Tactical Campaign Orchestrator & Active Defense Director:
+     * - Creates/advances coordinated ArmyGroup waves using 20 race-unique offensive tactics
+     * - Launches amphibious Warships for overseas invasions
+     * - Evaluates 6 active defensive doctrines (fortress_stand, counter_sally, guerrilla_harass,
+     *   militia_levy, dispersed_evacuation, allied_reinforcement)
+     */
+    _updateWarfareCampaigns(dt) {
+        // Group alive citizens by village
+        const byVillage = new Map();
+        for (const e of this.entities) {
+            if (!e.isAlive() || e.villageId === null || !e.raceDef.isCivilized) continue;
+            if (!byVillage.has(e.villageId)) byVillage.set(e.villageId, []);
+            byVillage.get(e.villageId).push(e);
+        }
+
+        // Clear stale relief requests before re-evaluating
+        for (const v of this.villages) v.reliefTargetVillageId = null;
+
+        // 1. Evaluate Active Defense Doctrines for every village
+        for (const v of this.villages) {
+            const members = byVillage.get(v.id) || [];
+            const invaders = [];
+            this._forEntitiesInRadius(v.centerX + 0.5, v.centerY + 0.5, 14, (e) => {
+                if (!e.isAlive() || e.villageId === null) return;
+                if (v.isAtWarWith(e.villageId)) invaders.push(e);
+            });
+            const defenders = members.filter((m) => m.role === 'soldier' || m.role === 'leader' || m.isMilitia);
+
+            if (invaders.length > 0) {
+                const doc = chooseDefensiveDoctrine(v, invaders, defenders, this);
+                const prevDoc = v.activeDefense;
+                v.activeDefense = doc.id;
+                v.activeDecree = 'crisis_defense';
+                if (prevDoc !== doc.id) {
+                    this.world.logEvent('war', 'event.defenseDoctrine', `${v.name}: ${doc.id}`, v.centerX, v.centerY);
+                }
+
+                // Militia Levy: draft 42% of adult workers into temporary militia when city is in peril!
+                if (doc.id === 'militia_levy') {
+                    const adultWorkers = members.filter((m) => m.role === 'worker' && !m.isChild?.() && !m.isElder?.());
+                    const targetMilitia = Math.ceil(adultWorkers.length * (doc.draftRatio || 0.42));
+                    let curMilitia = adultWorkers.filter((m) => m.isMilitia).length;
+                    for (const w of adultWorkers) {
+                        if (curMilitia >= targetMilitia) break;
+                        if (!w.isMilitia) {
+                            w.isMilitia = true;
+                            w.syncMilitaryStats(v);
+                            curMilitia++;
+                        }
+                    }
+                }
+
+                // Allied Reinforcement: alert nearest sister/allied city to send a Relief Force!
+                if (doc.id === 'allied_reinforcement') {
+                    const helper = this.villages
+                        .filter((o) => o.id !== v.id && (o.kingdomId === v.kingdomId || v.getRelationTier(o.kingdomId) === 'allied') && o.population >= 8)
+                        .sort((a, b) => dist(a.centerX, a.centerY, v.centerX, v.centerY) - dist(b.centerX, b.centerY, v.centerX, v.centerY))[0];
+                    if (helper) {
+                        helper.reliefTargetVillageId = v.id;
+                    }
+                }
+            } else {
+                v.activeDefense = null;
+                // Demobilize militia cleanly once invaders are repelled
+                for (const m of members) {
+                    if (m.isMilitia) {
+                        m.isMilitia = false;
+                        m.syncMilitaryStats(v);
+                    }
+                }
+            }
+        }
+
+        // 2. Maintain & advance Offensive Campaigns (ArmyGroups)
+        for (const [cid, camp] of Array.from(this.campaigns.entries())) {
+            const attacker = this.villageMap.get(camp.villageId);
+            const target = this.villageMap.get(camp.targetVillageId);
+            if (!attacker || !target || !attacker.isAtWarWith(target.id) || attacker.kingdomId === target.kingdomId) {
+                for (const mid of camp.memberIds) {
+                    const e = this.entityMap.get(mid);
+                    if (e && e.campaignId === cid) e.campaignId = null;
+                }
+                if (attacker && attacker.activeTactic === camp.tacticId) attacker.activeTactic = null;
+                this.campaigns.delete(cid);
+                continue;
+            }
+
+            // Prune dead/reassigned members
+            camp.memberIds = camp.memberIds.filter((mid) => {
+                const e = this.entityMap.get(mid);
+                return e && e.isAlive() && e.villageId === attacker.id && e.campaignId === cid;
+            });
+            for (let idx = 0; idx < camp.memberIds.length; idx++) {
+                const e = this.entityMap.get(camp.memberIds[idx]);
+                if (e) e.formationSlot = idx;
+            }
+
+            camp.timer += dt;
+
+            // If campaign wiped out (< 2 soldiers left after launch), disband & adapt tactic for next wave!
+            if (camp.phase !== 'staging' && camp.memberIds.length < 2) {
+                attacker.lastTacticId = camp.tacticId;
+                attacker.activeTactic = null;
+                for (const mid of camp.memberIds) {
+                    const e = this.entityMap.get(mid);
+                    if (e) e.campaignId = null;
+                }
+                this.campaigns.delete(cid);
+                continue;
+            }
+
+            // Staging -> Reinforce with newly mobilized soldiers, then Launch!
+            if (camp.phase === 'staging') {
+                const homeMembers = byVillage.get(attacker.id) || [];
+                for (const hm of homeMembers) {
+                    if (camp.memberIds.length >= 22) break;
+                    if (hm.role === 'soldier' && hm.campaignId == null && hm.onVesselId == null && hm.routedTimer <= 0) {
+                        hm.campaignId = camp.id;
+                        hm.formationSlot = camp.memberIds.length;
+                        camp.memberIds.push(hm.id);
+                    }
+                }
+                let staged = 0;
+                for (const mid of camp.memberIds) {
+                    const e = this.entityMap.get(mid);
+                    if (e && dist(e.x, e.y, camp.stageX, camp.stageY) <= 8.5) staged++;
+                }
+                if (camp.timer >= 6.5 || (camp.memberIds.length >= 6 && staged >= Math.ceil(camp.memberIds.length * 0.55))) {
+                    camp.timer = 0;
+                    if (camp.isNaval) {
+                        const dock = attacker.buildings.find((b) =>
+                            b.constructed && !b.ruined && (b.type === BuildingType.MYTHIC_SHIPYARD || b.type === BuildingType.SHIPYARD || b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)
+                        );
+                        const startWater = dock ? this._findWaterTileNear(dock.x, dock.y) : null;
+                        const landing = this._findCoastalLandingNear(target);
+                        if (startWater && landing && this.vessels.length < 24) {
+                            const warship = new Vessel(attacker.race, 'warship', attacker.id, startWater.x, startWater.y);
+                            warship.tx = landing.waterX;
+                            warship.ty = landing.waterY;
+                            warship.beachhead = { x: landing.landX, y: landing.landY };
+                            warship.campaignId = camp.id;
+                            warship.targetVillageId = target.id;
+                            warship.state = 'boarding';
+                            this.vessels.push(warship);
+                            camp.vesselId = warship.id;
+                            camp.phase = 'naval';
+                        } else {
+                            camp.phase = 'marching';
+                        }
+                    } else {
+                        camp.phase = 'marching';
+                    }
+                }
+            } else if (camp.phase === 'marching') {
+                // Transition to 'assaulting' once vanguard nears enemy city
+                let nearCount = 0;
+                let sumX = 0;
+                let sumY = 0;
+                for (const mid of camp.memberIds) {
+                    const e = this.entityMap.get(mid);
+                    if (!e) continue;
+                    sumX += e.x;
+                    sumY += e.y;
+                    if (dist(e.x, e.y, target.centerX + 0.5, target.centerY + 0.5) <= 13) nearCount++;
+                }
+                if (camp.memberIds.length > 0) {
+                    camp.anchorX = sumX / camp.memberIds.length;
+                    camp.anchorY = sumY / camp.memberIds.length;
+                }
+                if (nearCount >= Math.max(1, Math.floor(camp.memberIds.length * 0.35))) {
+                    camp.phase = 'assaulting';
+                    camp.timer = 0;
+                }
+            } else if (camp.phase === 'assaulting') {
+                // Orc War Chant visual pulse around active Orc attackers!
+                if (camp.tacticId === 'orc_war_chant' && camp.memberIds.length > 0) {
+                    const lead = this.entityMap.get(camp.memberIds[0]);
+                    if (lead) {
+                        this.vfx?.spawnRing?.(lead.x * this.world.tileSize, lead.y * this.world.tileSize, 42, '#e63946', 0.55);
+                    }
+                }
+                // Timeout stalemated wave after 45s ONLY if city is not actively being captured!
+                if (camp.timer >= 45 && (target.captureProgress || 0) < 5) {
+                    attacker.lastTacticId = camp.tacticId;
+                    attacker.activeTactic = null;
+                    for (const mid of camp.memberIds) {
+                        const e = this.entityMap.get(mid);
+                        if (e) e.campaignId = null;
+                    }
+                    this.campaigns.delete(cid);
+                }
+            }
+        }
+
+        // 3. Launch new Campaigns for warring villages that have enough soldiers ready!
+        for (const v of this.villages) {
+            if (!v.isAtWar()) {
+                v.activeTactic = null;
+                continue;
+            }
+            const hasCampaign = Array.from(this.campaigns.values()).some((c) => c.villageId === v.id);
+            if (hasCampaign) continue;
+
+            // Pick target enemy city (prefer designated warTargetVillageId or nearest enemy)
+            let target = v.warTargetVillageId !== null ? this.villageMap.get(v.warTargetVillageId) : null;
+            if (!target || !v.isAtWarWith(target.id) || target.kingdomId === v.kingdomId) {
+                let bestD = Infinity;
+                for (const o of this.villages) {
+                    if (!v.isAtWarWith(o.id) || o.kingdomId === v.kingdomId) continue;
+                    const d = dist(v.centerX, v.centerY, o.centerX, o.centerY);
+                    if (d < bestD) { bestD = d; target = o; }
+                }
+            }
+            if (!target) continue;
+            v.warTargetVillageId = target.id;
+
+            const members = byVillage.get(v.id) || [];
+            const available = members.filter((m) =>
+                (m.role === 'soldier' || (m.role === 'leader' && v.race === RaceId.HUMAN)) &&
+                m.campaignId == null && m.onVesselId == null && m.routedTimer <= 0
+            );
+            // Wait until a real decisive army wave is mobilized (never trickle-feed 2-3 soldiers into towers!)
+            const minWave = Math.min(12, Math.max(5, Math.floor(target.population * 0.28)));
+            if (available.length < minWave) continue;
+
+            const tactic = chooseOffensiveTactic(v, target, this, v.lastTacticId);
+            const crossesSea = routeCrossesDeepWater(this.world, v.centerX, v.centerY, target.centerX, target.centerY);
+            const hasDock = v.buildings.some((b) =>
+                b.constructed && !b.ruined && (b.type === BuildingType.HARBOR || b.type === BuildingType.SHIPYARD || b.type === BuildingType.MYTHIC_SHIPYARD || b.type === BuildingType.FISHING_HUT)
+            );
+            const isNaval = (crossesSea || Boolean(tactic.preferNaval)) && hasDock;
+
+            const camp = new ArmyGroup(v, target, tactic, isNaval);
+            const waveSize = Math.max(minWave, Math.ceil(available.length * 0.80));
+            const chosen = available.slice(0, waveSize);
+            for (let idx = 0; idx < chosen.length; idx++) {
+                chosen[idx].campaignId = camp.id;
+                chosen[idx].formationSlot = idx;
+                camp.memberIds.push(chosen[idx].id);
+            }
+            if (chosen.length > 0) camp.commanderId = chosen[0].id;
+            this.campaigns.set(camp.id, camp);
+            v.activeTactic = tactic.id;
+            this.world.logEvent('war', 'event.tacticLaunch', `${v.kingdomName} → ${target.name} (${tactic.id})`, v.centerX, v.centerY);
+        }
     }
 
     trySpreadInfection(source, radius = 1.8) {

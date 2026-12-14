@@ -13,6 +13,7 @@ import { TileType } from './config.js';
 import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace } from './race.js';
 import { BuildingType } from './building.js';
 import { dist, findPath, isTileWalkable } from './pathfinding.js';
+import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses } from './warfare.js';
 
 export const EntityState = Object.freeze({
     IDLE: 'idle',
@@ -132,6 +133,17 @@ export class Entity {
         this.poisonTimer = 0;
         this.frozenTimer = 0;
         this.isBannerBearer = false;
+        this.unitClass = null; // 'vanguard' | 'archer' | 'cavalry' | 'siege' | 'battlemage'
+        this.isMilitia = false;
+        this.armor = 0;
+        this.campaignId = null;
+        this.formationSlot = 0;
+        this.slowTimer = 0;
+        this.routedTimer = 0;
+        this.healPulseCooldown = 0;
+        this.restWaitTimer = 0;
+        this.crowdTimer = 0;
+        this.chargeReady = true;
         this.corralId = null;
         /** Scout role memory: intel carried back physically to Town Hall before reporting to King */
         this.scoutPhase = 'depart'; // 'depart' | 'explore' | 'return'
@@ -169,17 +181,99 @@ export class Entity {
         return this.raceDef.fireImmune || this.traits.includes('fireproof');
     }
 
+    /** Updates soldier/militia HP, armor & class stats whenever tech or military buildings improve. */
+    syncMilitaryStats(village) {
+        if (!village || !this.raceDef.isCivilized) return;
+        const base = this.raceDef.maxHp * this._traitMult('hpMult') + (this.level - 1) * 14;
+        const techHp = village.techNode?.hpMult ?? 1;
+        if (this.role === 'soldier' || this.role === 'leader') {
+            const cls = COMBAT_CLASS_DEFS[this.unitClass || CombatClass.VANGUARD] || COMBAT_CLASS_DEFS.vanguard;
+            const bonus = computeMilitaryPowerBonuses(village);
+            const newMax = Math.round(base * bonus.hpMult * cls.hpMult * 0.78);
+            if (newMax > this.maxHp) {
+                const diff = newMax - this.maxHp;
+                this.maxHp = newMax;
+                this.hp = Math.min(this.maxHp, this.hp + diff);
+            }
+            this.armor = Math.min(0.55, bonus.armor + (cls.armorBonus || 0));
+        } else if (this.isMilitia) {
+            const newMax = Math.round(base * techHp * 1.2);
+            if (newMax > this.maxHp) {
+                this.maxHp = newMax;
+                this.hp = Math.min(this.maxHp, this.hp + 18);
+            }
+            this.armor = Math.max(this.armor, 0.12);
+        } else {
+            const newMax = Math.round(base * techHp);
+            if (newMax > this.maxHp) {
+                this.maxHp = newMax;
+                this.hp = Math.min(this.maxHp, this.hp + (newMax - this.hp) * 0.25);
+            }
+            this.armor = 0;
+        }
+    }
+
+    getAttackRange(ai = null) {
+        if (this.role === 'soldier' || this.role === 'leader') {
+            const cls = COMBAT_CLASS_DEFS[this.unitClass || CombatClass.VANGUARD];
+            if (cls) return cls.range;
+        }
+        return 1.15;
+    }
+
     getDamage(ai = null) {
-        const techDmg = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techNode?.dmgMult ?? 1) : 1;
+        const village = ai && this.villageId !== null ? ai.getVillage(this.villageId) : null;
+        const techDmg = village?.techNode?.dmgMult ?? 1;
         const pDmg = this.personality ? (PERSONALITY_DEFS[this.personality]?.dmgMult ?? 1) : 1;
         const relicBonus = this.relic?.atkBonus ?? 0;
-        return Math.round((this.raceDef.damage + relicBonus) * this._traitMult('dmgMult') * pDmg * techDmg * (1 + (this.level - 1) * 0.14));
+        let clsMult = 1;
+        let milMult = 1;
+        let tacMult = 1;
+        if (this.role === 'soldier' || this.role === 'leader') {
+            const cls = COMBAT_CLASS_DEFS[this.unitClass || CombatClass.VANGUARD];
+            if (cls) clsMult = cls.dmgMult;
+            milMult = computeMilitaryPowerBonuses(village).dmgMult;
+            const camp = ai?.getCampaign?.(this.campaignId);
+            if (camp?.tactic) {
+                tacMult *= camp.tactic.dmgMult || 1;
+                if (camp.tactic.lowHpRage) {
+                    const missing = Math.max(0, 1 - this.hp / Math.max(1, this.maxHp));
+                    tacMult *= (1 + missing * 0.65);
+                }
+            }
+            if (this.unitClass === CombatClass.CAVALRY && this.chargeReady) {
+                tacMult *= 1.45;
+            }
+            if (village?.activeDefense === 'counter_sally') tacMult *= 1.14;
+        } else if (this.isMilitia) {
+            milMult = 1.22;
+        }
+        return Math.round((this.raceDef.damage + relicBonus) * this._traitMult('dmgMult') * pDmg * techDmg * clsMult * milMult * tacMult * (1 + (this.level - 1) * 0.14));
     }
 
     getSpeed(ai = null) {
-        const techSpd = ai && this.villageId !== null ? (ai.getVillage(this.villageId)?.techNode?.speedMult ?? 1) : 1;
+        const village = ai && this.villageId !== null ? ai.getVillage(this.villageId) : null;
+        const techSpd = village?.techNode?.speedMult ?? 1;
         const ageMult = this.isChild() ? 0.68 : (this.isElder() ? 0.8 : 1.0);
-        return this.raceDef.speed * this._traitMult('speedMult') * techSpd * ageMult;
+        let clsSpd = 1;
+        let tacSpd = 1;
+        const camp = ai?.getCampaign?.(this.campaignId);
+        if (this.role === 'soldier' || this.role === 'leader') {
+            const cls = COMBAT_CLASS_DEFS[this.unitClass || CombatClass.VANGUARD];
+            if (cls) clsSpd = cls.speedMult;
+            if (camp?.tactic) {
+                tacSpd *= camp.tactic.speedMult || 1;
+                if (camp.tactic.forestStealth && ai?.world) {
+                    const t = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
+                    if (t && t.type === TileType.FOREST) tacSpd *= 1.25;
+                }
+            }
+            if (village?.activeDefense === 'guerrilla_harass') tacSpd *= 1.18;
+            else if (village?.activeDefense === 'counter_sally') tacSpd *= 1.12;
+        }
+        const slowMod = (this.slowTimer > 0 && !camp?.tactic?.slowImmune) ? 0.58 : 1.0;
+        const routMod = this.routedTimer > 0 ? 1.25 : 1.0;
+        return this.raceDef.speed * this._traitMult('speedMult') * techSpd * ageMult * clsSpd * tacSpd * slowMod * routMod;
     }
 
     gainXp(amount) {
@@ -269,10 +363,25 @@ export class Entity {
         return Math.round(((s.stewardship + s.wisdom + s.warfare + s.diplomacy) / 4) * 10) / 10;
     }
 
-    takeDamage(amount) {
-        this.hp = Math.max(0, this.hp - amount);
-        if (amount >= 1) {
+    takeDamage(amount, opts = null) {
+        let finalAmt = amount;
+        if (this.armor > 0 && !opts?.trueDamage) {
+            const pierce = opts?.armorPierce ?? 0;
+            const effArmor = Math.max(0, this.armor * (1 - pierce));
+            finalAmt *= (1 - effArmor);
+        }
+        if (opts?.fromTower && (this.role === 'soldier' || this.role === 'leader')) {
+            const cls = COMBAT_CLASS_DEFS[this.unitClass || CombatClass.VANGUARD];
+            const resist = Math.min(0.65, (cls?.towerResist || 0) + (opts?.tacticTowerResist || 0));
+            finalAmt *= (1 - resist);
+        }
+        finalAmt = Math.max(0.5, finalAmt);
+        this.hp = Math.max(0, this.hp - finalAmt);
+        if (finalAmt >= 1) {
             this.hitFlashTimer = 0.14;
+            if (this.memory) {
+                this.memory.morale = Math.max(0, (this.memory.morale ?? 75) - (opts?.moraleShock ?? Math.min(10, finalAmt * 0.22)));
+            }
         }
         if (this.hp <= 0) {
             this.dead = true;
@@ -366,8 +475,14 @@ export class Entity {
         this.bobPhase += dt * (this.path.length > 0 ? 10 : 3);
         this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
         this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+        this.slowTimer = Math.max(0, this.slowTimer - dt);
+        this.routedTimer = Math.max(0, this.routedTimer - dt);
+        this.healPulseCooldown = Math.max(0, this.healPulseCooldown - dt);
         if (this.memory) {
             this.memory.commitTimer = Math.max(0, this.memory.commitTimer - dt);
+            if (this.state !== EntityState.DEFEND) {
+                this.memory.morale = Math.min(90, (this.memory.morale ?? 75) + dt * 2.5);
+            }
             if (this.state === EntityState.REST) {
                 this.memory.fatigue = Math.max(0, this.memory.fatigue - dt * 12);
             } else if (this.state === EntityState.GATHER || this.state === EntityState.BUILD) {
@@ -606,41 +721,96 @@ export class Entity {
             return;
         }
 
+        // Morale Rout: broken troops flee back toward home for a few seconds before regrouping!
+        if (this.routedTimer > 0 && village) {
+            this.state = EntityState.REST;
+            this.memory.intent = 'routed';
+            this.memory.intentReason = 'Routing from battle';
+            this._moveToward(dt, ai, village.centerX + 0.5, village.centerY + 0.5);
+            return;
+        }
+
         // Self-preservation influenced by NPC personality (brave/berserker never flee, coward flees early!)
         const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
-        const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (this.role === 'worker' ? 0.35 : 0));
+        const camp = ai?.getCampaign?.(this.campaignId);
+        const moraleFloor = camp?.tactic?.moraleFloor ?? 0;
+        if (moraleFloor > 0 && this.memory && (this.memory.morale ?? 75) < moraleFloor) {
+            this.memory.morale = moraleFloor;
+        }
+        const isCombatant = this.role === 'soldier' || this.role === 'leader' || this.isMilitia;
+        if (isCombatant && !pDef?.noFlee && moraleFloor === 0 && (this.memory?.morale ?? 75) < 18 && village) {
+            this.routedTimer = 4.2;
+            this.target = null;
+            this.state = EntityState.REST;
+            this.memory.intent = 'routed';
+            this.memory.intentReason = 'Morale broken!';
+            return;
+        }
+
+        // Active campaign soldiers carry Field Rations (never abort a 50-tile invasion to walk home for dinner!)
+        const inActiveAssault = Boolean(camp && (camp.phase === 'assaulting' || camp.phase === 'marching' || camp.phase === 'staging'));
+        if (inActiveAssault && this.hunger > 50) {
+            this.hunger = 50;
+            if (this.memory) this.memory.fatigue = Math.min(45, this.memory.fatigue ?? 0);
+        }
+
+        const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (!isCombatant ? 0.35 : 0));
         if (fleeRatio > 0 && this.hp < this.maxHp * fleeRatio && village) {
             this.state = EntityState.REST;
         } else {
-            const detectRange = (this.role === 'soldier' || this.role === 'leader' ? 8.5 : 5.5) + (pDef?.detectBonus ?? 0);
-            const threat = ai.findNearestEnemyFor(this, detectRange);
-            if (threat) {
+            const detectRange = (isCombatant ? 9.5 : 5.5) + (pDef?.detectBonus ?? 0);
+            const hasBuildingTarget = this.state === EntityState.DEFEND && this.target?.kind === 'building';
+            const threat = ai.findNearestEnemyFor(this, detectRange, inActiveAssault);
+            if (threat && (!hasBuildingTarget || (dist(this.x, this.y, threat.x, threat.y) < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
                 this.state = EntityState.DEFEND;
                 this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
-            } else if (this.state === EntityState.DEFEND && (!this.target || this.stateTimer <= 0)) {
+            } else if (this.state === EntityState.DEFEND && !hasBuildingTarget && (!this.target || this.stateTimer <= 0)) {
                 this.state = EntityState.IDLE;
                 this.target = null;
             }
         }
 
-        // Wounded soldier tactical retreat to Hospital/Apothecary (non-berserker)
-        if (this.role === 'soldier' && !pDef?.noFlee && this.hp < this.maxHp * 0.30 && village) {
+        // Wounded soldier tactical retreat to Hospital ONLY when not mid-assault (preserves army cohesion!)
+        if (this.role === 'soldier' && !pDef?.noFlee && !inActiveAssault && this.hp < this.maxHp * 0.28 && village) {
             this.state = EntityState.REST;
             this.memory.intent = 'heal';
             this.memory.intentReason = 'Retreating to heal';
         }
+
+        // Anti-Clumping Idle Crowd Breaker: if >= 4 peaceful citizens huddle within 1.6 tiles for > 2s, disperse!
+        if (this.state !== EntityState.DEFEND && village && !village.isAtWar()) {
+            if (this._isSpotCrowded(ai, this.x, this.y, 4)) {
+                this.crowdTimer += dt;
+                if (this.crowdTimer >= 2.0) {
+                    this.crowdTimer = 0;
+                    if (this._chooseFreeWillActivity(ai, village)) {
+                        this.state = EntityState.IDLE;
+                    }
+                }
+            } else {
+                this.crowdTimer = Math.max(0, this.crowdTimer - dt * 1.5);
+            }
+        }
+
         // Staggered Night Rest Rhythm: individuals head home at different hours only when actually tired (prevents mass stampede!)
         const nightFactor = ai.world?.getNightFactor?.() ?? 0;
         const personalDusk = 0.65 + (this.id % 5) * 0.06;
-        const isOffShift = this.role !== 'soldier' || (this.id % 2 === 0);
-        if (this.state !== EntityState.DEFEND && village && isOffShift && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 45) || (this.memory?.fatigue ?? 0) > 84)) {
+        const isOffShift = !isCombatant || (!village?.isAtWar() && this.id % 2 === 0);
+        if (this.state !== EntityState.DEFEND && village && isOffShift && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 48) || (this.memory?.fatigue ?? 0) > 86)) {
             this.state = EntityState.REST;
             this.memory.intent = 'sleep';
             this.memory.intentReason = 'Resting at home';
         }
-        // If hungry or badly injured, prioritize REST / EAT
-        if (this.state !== EntityState.DEFEND && (this.hunger > 68 || (this.hp < this.maxHp * 0.45 && village))) {
+        // If hungry or badly injured, prioritize REST / EAT (unless village food is empty -> go forage instead!)
+        const canEatAtHome = this.inventory.food > 0 || (village && village.resources.food > 0);
+        if (this.state !== EntityState.DEFEND && ((this.hunger > 70 && canEatAtHome) || (this.hp < this.maxHp * 0.42 && !inActiveAssault && village))) {
             this.state = EntityState.REST;
+        } else if (this.state !== EntityState.DEFEND && this.hunger > 72 && !canEatAtHome && village && !isCombatant) {
+            // Village pantry is empty -> immediately go forage food instead of huddling in REST!
+            this.state = EntityState.GATHER;
+            this.target = null;
+            this.memory.intent = 'emergency_forage';
+            this.memory.intentReason = 'Foraging food (pantry empty)';
         }
 
         switch (this.state) {
@@ -674,16 +844,54 @@ export class Entity {
             return;
         }
 
-        // Contextual Role-Based Utility AI (v11.0 Living Civilization Brain):
-        // -1. Crisis Defense Decree: non-combatants evacuate toward Town Hall immediately
-        if (village.activeDecree === 'crisis_defense' && this.role === 'worker') {
-            const hall = village.buildings.find((b) => b.type === BuildingType.TOWN_HALL && b.constructed);
-            if (hall && dist(this.x, this.y, hall.x + 0.5, hall.y + 0.5) > 2.2) {
-                this.path = [{ x: hall.x + 0.5, y: hall.y + 0.5 }];
-                this.memory.intent = 'evacuate';
-                this.memory.intentReason = 'Evacuating to Town Hall';
-                this.stateTimer = 2.0 + Math.random() * 1.2;
-                return;
+        // Contextual Role-Based Utility AI (v26.0 Dispersed Evacuation — NO Town Hall black hole!):
+        // -1. Crisis Defense: non-militia workers evacuate AWAY from invaders into uncrowded shelters (max 3/building)
+        if (village.activeDecree === 'crisis_defense' && this.role === 'worker' && !this.isMilitia) {
+            // Field Engineer: builders repair damaged defensive towers/walls during siege!
+            if (this.profession === 'builder') {
+                const dmgDef = village.buildings.find((b) =>
+                    b.constructed && !b.ruined && b.hp < b.maxHp * 0.85 &&
+                    (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET || b.type === BuildingType.WALL || b.type === BuildingType.TOWN_HALL)
+                );
+                if (dmgDef) {
+                    if (dist(this.x, this.y, dmgDef.x + 0.5, dmgDef.y + 0.5) <= 2.2) {
+                        dmgDef.repair(22);
+                        ai.vfx?.spawnBurst?.((dmgDef.x + 0.5) * ai.world.tileSize, (dmgDef.y + 0.5) * ai.world.tileSize, 2, { color: '#72efdd', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.45, gravity: -12 });
+                    } else {
+                        this._navigateTo(ai, dmgDef.x + 0.5, dmgDef.y + 0.5, 72);
+                    }
+                    this.memory.intent = 'repair';
+                    this.memory.intentReason = `Repairing ${dmgDef.type}`;
+                    this.stateTimer = 2.0;
+                    return;
+                }
+            }
+            const threat = ai.findNearestEnemyFor(this, 16);
+            const shelters = village.buildings.filter((b) =>
+                b.constructed && !b.ruined &&
+                (b.type === BuildingType.HOUSE || b.type === BuildingType.TEMPLE || b.type === BuildingType.KEEP) &&
+                !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 3)
+            );
+            let pick = null;
+            if (shelters.length > 0) {
+                if (threat) {
+                    // Pick shelter FURTHEST from the approaching enemy (evade away!)
+                    pick = shelters.reduce((a, b) => (dist(a.x, a.y, threat.x, threat.y) >= dist(b.x, b.y, threat.x, threat.y) ? a : b));
+                } else {
+                    pick = shelters[this.id % shelters.length];
+                }
+            }
+            if (pick) {
+                const ang = (this.id * 2.39996) % (Math.PI * 2);
+                const sx = pick.x + 0.5 + Math.cos(ang) * 1.3;
+                const sy = pick.y + 0.5 + Math.sin(ang) * 1.3;
+                if (dist(this.x, this.y, sx, sy) > 1.8) {
+                    this._navigateTo(ai, sx, sy, 72);
+                    this.memory.intent = 'evacuate';
+                    this.memory.intentReason = 'Evacuating to safe district';
+                    this.stateTimer = 2.2 + Math.random() * 1.4;
+                    return;
+                }
             }
         }
 
@@ -692,8 +900,9 @@ export class Entity {
             if (this._chooseFreeWillActivity(ai, village)) return;
         }
 
-        // -0.5. Village Task Board Dispatch: claim an exclusive concrete job matching profession
-        if (typeof village.claimJob === 'function') {
+        // -0.5. Village Task Board Dispatch: ONLY for non-campaign civilian/peacetime duty (NEVER hijack active war soldiers!)
+        const onWarDuty = this.campaignId != null || ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || Boolean(village.activeDefense) || village.reliefTargetVillageId !== null));
+        if (!onWarDuty && typeof village.claimJob === 'function') {
             const prefMap = {
                 builder: ['build', 'rebuild_ruin'],
                 farmer: ['farm', 'forage_food'],
@@ -798,36 +1007,158 @@ export class Entity {
             return;
         }
 
-        // 1. War response: 70% of soldiers march on designated warTargetVillageId; 30% guard home walls!
-        if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.80 : this.role === 'leader' ? 0.48 : 0.14)) {
-            const isExpeditionSoldier = this.role === 'soldier' && (this.id % 10 >= 3);
-            if (isExpeditionSoldier && !this.isBannerBearer) {
-                const banner = ai.entities.find((o) => o.isAlive() && o.villageId === village.id && o.isBannerBearer);
-                if (banner && dist(this.x, this.y, banner.x, banner.y) > 3.6) {
-                    const ang = (this.id * 2.39996) % (Math.PI * 2);
-                    const ringR = 1.6 + (this.id % 3) * 0.45;
-                    this.path = [{ x: banner.x + Math.cos(ang) * ringR, y: banner.y + Math.sin(ang) * ringR }];
-                    this.memory.intent = 'rally';
-                    this.memory.intentReason = 'Rallying to Banner';
-                    this.stateTimer = 2.2;
+        // 1. v26.0 Coordinated Campaign Warfare & Active Defense Doctrines (replaces old Banner Bearer black hole!)
+        const isCombatUnit = this.role === 'soldier' || this.role === 'leader' || this.isMilitia;
+        const activeCampaign = ai.getCampaign?.(this.campaignId);
+        if (activeCampaign && isCombatUnit) {
+            const targetCity = ai.getVillage(activeCampaign.targetVillageId);
+            if (targetCity && targetCity.kingdomId !== village.kingdomId) {
+                const navOpts = activeCampaign.tactic?.forestStealth ? { preferForest: true } : null;
+                if (activeCampaign.phase === 'staging') {
+                    const pt = activeCampaign.computeFormationPoint(
+                        this.formationSlot,
+                        Math.max(1, activeCampaign.memberIds.length),
+                        this.unitClass,
+                        targetCity.centerX + 0.5,
+                        targetCity.centerY + 0.5
+                    );
+                    // Blend formation around staging anchor so soldiers spread cleanly at border!
+                    const sx = activeCampaign.stageX + (pt.x - (targetCity.centerX + 0.5)) * 0.45;
+                    const sy = activeCampaign.stageY + (pt.y - (targetCity.centerY + 0.5)) * 0.45;
+                    this._navigateTo(ai, sx, sy, 96, navOpts);
+                    this.memory.intent = 'staging';
+                    this.memory.intentReason = `Staging (${activeCampaign.tacticId})`;
+                    this.stateTimer = 1.8;
                     return;
                 }
-            }
-            const enemy = ai.findWarTargetForVillage(village);
-            if (enemy) {
-                this.state = EntityState.DEFEND;
-                this.target = { kind: 'entity', entityId: enemy.id, x: enemy.x, y: enemy.y };
-                this.stateTimer = 6;
+                if (activeCampaign.phase === 'naval') {
+                    // Board assigned Warship for amphibious invasion!
+                    const ship = ai.vessels.find((s) => s.id === activeCampaign.vesselId);
+                    if (ship && ship.state === 'boarding') {
+                        this._navigateTo(ai, ship.homeX, ship.homeY, 96, navOpts);
+                        this.memory.intent = 'embark';
+                        this.memory.intentReason = 'Boarding Warship';
+                        this.stateTimer = 1.6;
+                        return;
+                    }
+                }
+                // Marching or Assaulting: acquire enemy unit OR priority enemy building!
+                const distToCity = dist(this.x, this.y, targetCity.centerX + 0.5, targetCity.centerY + 0.5);
+                if (distToCity <= 14 || activeCampaign.phase === 'assaulting') {
+                    // Snipe Leader / Hunt Backline / Siege Priority Target!
+                    let enemy = null;
+                    if (activeCampaign.tactic?.snipeLeader) {
+                        enemy = ai.entities.find((e) => e.isAlive() && e.villageId === targetCity.id && e.role === 'leader' && dist(this.x, this.y, e.x, e.y) < 13);
+                    } else if (activeCampaign.tactic?.huntBackline) {
+                        enemy = ai.entities.find((e) => e.isAlive() && e.villageId === targetCity.id && (e.unitClass === CombatClass.ARCHER || e.unitClass === CombatClass.SIEGE || e.unitClass === CombatClass.BATTLEMAGE) && dist(this.x, this.y, e.x, e.y) < 12);
+                    }
+                    const prioBld = activeCampaign.pickPriorityBuilding(targetCity, this.x, this.y, this.unitClass);
+                    const prioritizeBuilding = prioBld && (
+                        this.unitClass === CombatClass.SIEGE ||
+                        activeCampaign.tactic?.pillageBurn ||
+                        activeCampaign.tactic?.explosiveBreach ||
+                        (activeCampaign.tactic?.siegeMult || 1) >= 1.6 ||
+                        !enemy
+                    );
+                    if (!enemy) enemy = ai.findNearestEnemyFor(this, this.unitClass === CombatClass.SIEGE ? 4.5 : 8.5, true);
+
+                    if (prioritizeBuilding && prioBld && (!enemy || dist(this.x, this.y, enemy.x, enemy.y) > 2.8)) {
+                        this.state = EntityState.DEFEND;
+                        this.target = { kind: 'building', buildingId: prioBld.id, villageId: targetCity.id, x: prioBld.x + 0.5, y: prioBld.y + 0.5 };
+                        this.memory.intent = 'siege';
+                        this.memory.intentReason = `Sieging ${prioBld.type}`;
+                        this.stateTimer = 5.5;
+                        return;
+                    }
+                    if (enemy) {
+                        this.state = EntityState.DEFEND;
+                        this.target = { kind: 'entity', entityId: enemy.id, x: enemy.x, y: enemy.y };
+                        this.memory.intent = 'assault';
+                        this.memory.intentReason = `Assaulting (${activeCampaign.tacticId})`;
+                        this.stateTimer = 5.5;
+                        return;
+                    }
+                    if (prioBld) {
+                        this.state = EntityState.DEFEND;
+                        this.target = { kind: 'building', buildingId: prioBld.id, villageId: targetCity.id, x: prioBld.x + 0.5, y: prioBld.y + 0.5 };
+                        this.memory.intent = 'siege';
+                        this.memory.intentReason = `Sieging ${prioBld.type}`;
+                        this.stateTimer = 5.5;
+                        return;
+                    }
+                }
+                // Advance in spaced tactical formation toward enemy city (multi-hop waypoint for cross-continent marches!)
+                const formPt = activeCampaign.computeFormationPoint(
+                    this.formationSlot,
+                    Math.max(1, activeCampaign.memberIds.length),
+                    this.unitClass,
+                    targetCity.centerX + 0.5,
+                    targetCity.centerY + 0.5
+                );
+                const dGoal = dist(this.x, this.y, formPt.x, formPt.y);
+                let navX = formPt.x;
+                let navY = formPt.y;
+                if (dGoal > 16) {
+                    const stepAng = Math.atan2(formPt.y - this.y, formPt.x - this.x);
+                    const candX = this.x + Math.cos(stepAng) * 14;
+                    const candY = this.y + Math.sin(stepAng) * 14;
+                    if (isTileWalkable(ai.world, Math.floor(candX), Math.floor(candY), this.isFireImmune(), this.canSail(ai))) {
+                        navX = candX;
+                        navY = candY;
+                    }
+                }
+                this._navigateTo(ai, navX, navY, 220, navOpts);
+                this.memory.intent = 'march';
+                this.memory.intentReason = `Marching (${activeCampaign.tacticId})`;
+                this.stateTimer = 2.0;
                 return;
             }
-            if (isExpeditionSoldier && village.warTargetVillageId !== null) {
-                const targetCity = ai.getVillage(village.warTargetVillageId);
-                if (targetCity && targetCity.kingdomId !== village.kingdomId) {
-                    this.path = [{ x: targetCity.centerX + 0.5, y: targetCity.centerY + 0.5 }];
-                    this.memory.intent = 'march';
-                    this.memory.intentReason = `Marching on ${targetCity.name}`;
-                    this.stateTimer = 3.5;
+        }
+
+        // 1b. Active Home Defense & Allied Relief Force when city is under attack or at war!
+        if (isCombatUnit && (village.activeDefense || village.reliefTargetVillageId !== null || village.isAtWar())) {
+            const defDoc = village.activeDefense;
+            const reliefCity = village.reliefTargetVillageId !== null ? ai.getVillage(village.reliefTargetVillageId) : null;
+            if (reliefCity && reliefCity.id !== village.id && this.id % 5 < 2) {
+                const invader = ai._findEnemyNearPoint(reliefCity.centerX + 0.5, reliefCity.centerY + 0.5, reliefCity, 14);
+                if (invader) {
+                    this.state = EntityState.DEFEND;
+                    this.target = { kind: 'entity', entityId: invader.id, x: invader.x, y: invader.y };
+                    this.memory.intent = 'relief';
+                    this.memory.intentReason = `Relieving ${reliefCity.name}`;
+                    this.stateTimer = 5.0;
                     return;
+                }
+                this._navigateTo(ai, reliefCity.centerX + 0.5, reliefCity.centerY + 0.5, 140);
+                this.memory.intent = 'relief';
+                this.memory.intentReason = `Marching to relieve ${reliefCity.name}`;
+                this.stateTimer = 2.5;
+                return;
+            }
+            if (defDoc) {
+                const sallyR = defDoc === 'counter_sally' ? 18 : (defDoc === 'guerrilla_harass' ? 14 : 10);
+                const invader = ai._findEnemyNearPoint(village.centerX + 0.5, village.centerY + 0.5, village, sallyR);
+                if (invader) {
+                    this.state = EntityState.DEFEND;
+                    this.target = { kind: 'entity', entityId: invader.id, x: invader.x, y: invader.y };
+                    this.memory.intent = defDoc;
+                    this.memory.intentReason = `Defense: ${defDoc}`;
+                    this.stateTimer = 5.0;
+                    return;
+                }
+                if (defDoc === 'fortress_stand') {
+                    const walls = village.buildings.filter((b) =>
+                        b.constructed && !b.ruined && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET || b.type === BuildingType.WALL || b.type === BuildingType.KEEP)
+                    );
+                    if (walls.length > 0) {
+                        const post = walls[this.id % walls.length];
+                        const ang = (this.id * 2.39996) % (Math.PI * 2);
+                        this._navigateTo(ai, post.x + 0.5 + Math.cos(ang) * 1.3, post.y + 0.5 + Math.sin(ang) * 1.3, 84);
+                        this.memory.intent = 'fortress_stand';
+                        this.memory.intentReason = 'Holding ramparts';
+                        this.stateTimer = 2.2;
+                        return;
+                    }
                 }
             }
         }
@@ -1021,6 +1352,23 @@ export class Entity {
                 return;
             }
 
+            // v26.0 War Recon: when at war, scouts count enemy towers & walls to help the King pick counter-tactics!
+            if (village.isAtWar() && village.warTargetVillageId !== null) {
+                const enemyCity = ai.getVillage(village.warTargetVillageId);
+                if (enemyCity && dist(this.x, this.y, enemyCity.centerX + 0.5, enemyCity.centerY + 0.5) < 16) {
+                    const towers = enemyCity.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET)).length;
+                    const walls = enemyCity.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL)).length;
+                    village.warIntel?.set(enemyCity.id, { towers, walls, pop: enemyCity.population, updatedAt: w.tickCount });
+                    this.scoutMemory.push({ kind: 'intel', x: enemyCity.centerX, y: enemyCity.centerY });
+                    this.scoutPhase = 'return';
+                    this.memory.intent = 'report';
+                    this.memory.intentReason = 'Reporting enemy defenses';
+                    this._moveToward(dt, ai, hx, hy);
+                    this.stateTimer = 1.2;
+                    return;
+                }
+            }
+
             const reached = this.scoutGoal && dist(this.x, this.y, this.scoutGoal.x, this.scoutGoal.y) < 2.2;
             if (reached || this.scoutMemory.length >= 2 || this.scoutTimer >= 14 || this.hp < this.maxHp * 0.45) {
                 this.scoutPhase = 'return';
@@ -1200,24 +1548,46 @@ export class Entity {
         // Choose real destination (preferring uncrowded spots & spread personal offset around building!)
         let dest = null;
         if (this.hp < this.maxHp * 0.65) {
-            dest = village.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY));
+            dest = village.buildings.find((b) =>
+                b.constructed && !b.ruined &&
+                (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY) &&
+                !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 3)
+            );
         }
         if (!dest && this.hunger > 55) {
-            dest = village.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.TAVERN || b.type === BuildingType.BAKERY || b.type === BuildingType.GRANARY) && !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 4));
+            dest = village.buildings.find((b) =>
+                b.constructed && !b.ruined &&
+                (b.type === BuildingType.TAVERN || b.type === BuildingType.BAKERY || b.type === BuildingType.GRANARY) &&
+                !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 3)
+            );
         }
         if (!dest && this.homeBuildingId !== null) {
             dest = village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined);
         }
         const restAng = (this.id * 2.39996) % (Math.PI * 2);
-        const hx = (dest ? dest.x + 0.5 : village.centerX + 0.5) + Math.cos(restAng) * 1.1;
-        const hy = (dest ? dest.y + 0.5 : village.centerY + 0.5) + Math.sin(restAng) * 1.1;
-        if (dist(this.x, this.y, hx, hy) < 1.8) {
-            if (village.resources.food > 0) {
+        const hx = (dest ? dest.x + 0.5 : village.centerX + 0.5) + Math.cos(restAng) * 1.35;
+        const hy = (dest ? dest.y + 0.5 : village.centerY + 0.5) + Math.sin(restAng) * 1.35;
+        if (dist(this.x, this.y, hx, hy) < 1.95) {
+            if (village.resources.food > 0 && this.hunger > 15) {
                 village.resources.food--;
                 this.hunger = Math.max(0, this.hunger - 55);
+                this.restWaitTimer = 0;
+            } else if (this.hunger >= 25 && village.resources.food <= 0) {
+                // v26.0 ANTI-CLUMPING FIX: break out of infinite REST trap when pantry is empty!
+                this.restWaitTimer += dt;
+                if (this.restWaitTimer >= 2.0) {
+                    this.restWaitTimer = 0;
+                    this.state = EntityState.GATHER;
+                    this.target = null;
+                    this.memory.intent = 'emergency_forage';
+                    this.memory.intentReason = 'Foraging food (pantry empty)';
+                    this.stateTimer = 4.0;
+                    return;
+                }
             }
             this.hp = Math.min(this.maxHp, this.hp + dt * 18);
-            if (this.hunger < 25 && this.hp >= this.maxHp * 0.85) {
+            if ((this.hunger < 25 || village.resources.food <= 0) && this.hp >= this.maxHp * 0.85) {
+                this.restWaitTimer = 0;
                 this.state = EntityState.IDLE;
                 this.stateTimer = 0.8;
             }
@@ -1227,29 +1597,173 @@ export class Entity {
     }
 
     _stateDefend(dt, ai) {
+        const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
+        const camp = ai?.getCampaign?.(this.campaignId);
+        const tac = camp?.tactic || null;
+        const clsDef = (this.role === 'soldier' || this.role === 'leader')
+            ? (COMBAT_CLASS_DEFS[this.unitClass || CombatClass.VANGUARD] || COMBAT_CLASS_DEFS.vanguard)
+            : null;
+        const atkRange = this.getAttackRange(ai);
+        const atkCd = clsDef?.cooldown ?? 0.85;
+
+        // Battlemage AoE Heal Pulse for injured comrades nearby!
+        if (this.unitClass === CombatClass.BATTLEMAGE && this.healPulseCooldown <= 0 && village) {
+            let healed = 0;
+            ai._forEntitiesInRadius(this.x, this.y, 3.8, (ally) => {
+                if (ally.isAlive() && ally.villageId === this.villageId && ally.hp < ally.maxHp * 0.82) {
+                    ally.hp = Math.min(ally.maxHp, ally.hp + 18);
+                    if (ally.memory) ally.memory.morale = Math.min(100, (ally.memory.morale ?? 75) + 12);
+                    healed++;
+                }
+            });
+            if (healed > 0) {
+                this.healPulseCooldown = 3.8;
+                ai.vfx?.spawnRing?.(this.x * ai.world.tileSize, this.y * ai.world.tileSize, 28, '#72efdd', 0.45);
+            }
+        }
+
+        // ===== BRANCH A: SIEGE ATTACK ON ENEMY BUILDING =====
+        if (this.target?.kind === 'building') {
+            const enemyVillage = ai.getVillage(this.target.villageId);
+            const bld = enemyVillage?.buildings.find((b) => b.id === this.target.buildingId);
+            if (!enemyVillage || !bld || bld.ruined || bld.hp <= 0 || (village && enemyVillage.kingdomId === village.kingdomId)) {
+                this.target = null;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.4;
+                return;
+            }
+            const bx = bld.x + 0.5;
+            const by = bld.y + 0.5;
+            const d = dist(this.x, this.y, bx, by);
+            const siegeRange = Math.max(1.45, atkRange);
+            if (d <= siegeRange) {
+                if (this.attackCooldown <= 0) {
+                    this.facing = bx >= this.x ? 1 : -1;
+                    const clsSiege = clsDef?.siegeMult ?? 1.2;
+                    const tacSiege = tac?.siegeMult ?? 1.0;
+                    const dmg = Math.round(this.getDamage(ai) * clsSiege * tacSiege);
+                    const destroyed = bld.takeDamage(dmg);
+                    if (clsDef?.projectile) {
+                        ai.vfx?.spawnProjectile?.(this.x * ai.world.tileSize, this.y * ai.world.tileSize - 4, bx * ai.world.tileSize, by * ai.world.tileSize - 3, clsDef.projectile);
+                    } else {
+                        ai.vfx?.spawnSlash?.(bx * ai.world.tileSize, by * ai.world.tileSize - 3, Math.atan2(by - this.y, bx - this.x), '#ff9f1c', 11);
+                    }
+                    // Siege / Dwarf Sapper AoE splash damages nearby defenders too!
+                    if (clsDef?.aoeRadius || tac?.explosiveBreach) {
+                        const rad = clsDef?.aoeRadius || 2.0;
+                        ai._forEntitiesInRadius(bx, by, rad, (foe) => {
+                            if (foe.isAlive() && foe.villageId === enemyVillage.id) {
+                                foe.takeDamage(dmg * 0.38, { moraleShock: 10 });
+                            }
+                        });
+                        ai.vfx?.spawnRing?.(bx * ai.world.tileSize, by * ai.world.tileSize, rad * ai.world.tileSize * 0.65, '#ff9f1c', 0.35);
+                    }
+                    // Orc Raider Pillage ignites buildings & loots resources!
+                    if (tac?.pillageBurn && Math.random() < 0.35) {
+                        const bt = ai.world.getTile(bld.x, bld.y);
+                        if (bt && !bt.isWater()) ai.world.igniteTile(bt, 30);
+                    }
+                    ai.audio?.playHit?.();
+                    if (destroyed) {
+                        ai.vfx?.spawnExplosion?.(bx * ai.world.tileSize, by * ai.world.tileSize, bld.type === BuildingType.TOWN_HALL ? 1.15 : 0.65);
+                        if (tac?.pillageBurn && village) {
+                            village.resources.food += 5;
+                            village.resources.gold += 3;
+                        }
+                        this.gainXp(12);
+                        this.target = null;
+                        this.state = EntityState.IDLE;
+                        this.stateTimer = 0.35;
+                    }
+                    this.attackCooldown = atkCd;
+                }
+            } else {
+                this._moveToward(dt, ai, bx, by, 140, tac?.forestStealth ? { preferForest: true } : null);
+            }
+            return;
+        }
+
+        // ===== BRANCH B: COMBAT AGAINST HOSTILE ENTITY =====
         const enemy = this.target?.entityId ? ai.getEntity(this.target.entityId) : null;
         if (!enemy || !enemy.isAlive()) {
             this.target = null;
             this.state = EntityState.IDLE;
-            this.stateTimer = 0.6;
+            this.stateTimer = 0.5;
             return;
         }
 
         const d = dist(this.x, this.y, enemy.x, enemy.y);
-        if (d < 1.05) {
+
+        // Tactical Kiting for Archers / Elf Silver Volley / Guerrilla Harass when enemy melee closes in!
+        const wantsKite = (clsDef?.kiteDist && (d < clsDef.kiteDist)) && (this.attackCooldown > 0.15);
+        if (wantsKite && (tac?.kiteBonus || village?.activeDefense === 'guerrilla_harass' || this.unitClass === CombatClass.ARCHER)) {
+            const dx = this.x - enemy.x;
+            const dy = this.y - enemy.y;
+            const len = Math.hypot(dx, dy) || 1;
+            this._stepDirect(dt, ai, this.x + (dx / len) * 2.2, this.y + (dy / len) * 2.2);
+            return;
+        }
+
+        if (d <= atkRange) {
             if (this.attackCooldown <= 0) {
                 this.facing = enemy.x >= this.x ? 1 : -1;
-                const killed = enemy.takeDamage(this.getDamage(ai));
+                const dmg = this.getDamage(ai);
+                this.chargeReady = false;
+                const pierce = tac?.armorPierce ?? 0;
+                const moraleShock = (tac?.snipeLeader && enemy.role === 'leader') ? 22 : undefined;
+                const killed = enemy.takeDamage(dmg, { armorPierce: pierce, moraleShock });
+
+                // Visual ranged projectile or melee slash
+                if (clsDef?.projectile) {
+                    ai.vfx?.spawnProjectile?.(
+                        this.x * ai.world.tileSize,
+                        this.y * ai.world.tileSize - 4,
+                        enemy.x * ai.world.tileSize,
+                        enemy.y * ai.world.tileSize - 3,
+                        clsDef.projectile
+                    );
+                } else {
+                    const hitAng = Math.atan2(enemy.y - this.y, enemy.x - this.x);
+                    ai.vfx?.spawnSlash?.(enemy.x * ai.world.tileSize, enemy.y * ai.world.tileSize - 3, hitAng, this.relic ? '#ffd166' : '#f8f9fa', this.relic ? 12 : 9);
+                    ai.vfx?.spawnImpact?.(enemy.x * ai.world.tileSize, enemy.y * ai.world.tileSize - 3, this.relic ? '#ffd166' : '#ffe066');
+                }
+
+                // AoE Splash (Siege / Battlemage / Elf Verdant Storm)
+                if (clsDef?.aoeRadius || tac?.applySlow) {
+                    const rad = clsDef?.aoeRadius || 2.4;
+                    ai._forEntitiesInRadius(enemy.x, enemy.y, rad, (other) => {
+                        if (other.id !== enemy.id && other.isAlive() && ai._isHostilePair(this, other)) {
+                            other.takeDamage(dmg * 0.42, { moraleShock: 9 });
+                            if (tac?.applySlow) other.slowTimer = 3.0;
+                        }
+                    });
+                    if (tac?.applySlow) enemy.slowTimer = 3.0;
+                }
+
+                // Orc War Chant Lifesteal & Morale Boost!
+                if (tac?.lifesteal && this.hp < this.maxHp) {
+                    this.hp = Math.min(this.maxHp, this.hp + dmg * tac.lifesteal);
+                }
+
                 this._emitBloodHit(ai, enemy);
                 ai.audio?.playHit();
-                const hitAng = Math.atan2(enemy.y - this.y, enemy.x - this.x);
-                ai.vfx?.spawnSlash?.(enemy.x * ai.world.tileSize, enemy.y * ai.world.tileSize - 3, hitAng, this.relic ? '#ffd166' : '#f8f9fa', this.relic ? 12 : 9);
-                ai.vfx?.spawnImpact?.(enemy.x * ai.world.tileSize, enemy.y * ai.world.tileSize - 3, this.relic ? '#ffd166' : '#ffe066');
-                if (killed) this.awardKill();
-                this.attackCooldown = 0.85;
+                if (killed) {
+                    this.awardKill();
+                    if (this.memory) this.memory.morale = Math.min(100, (this.memory.morale ?? 75) + 12);
+                    // Leader death shocks enemy morale across their nearby squad!
+                    if (enemy.role === 'leader') {
+                        ai._forEntitiesInRadius(enemy.x, enemy.y, 10, (foe) => {
+                            if (foe.isAlive() && foe.villageId === enemy.villageId && foe.memory) {
+                                foe.memory.morale = Math.max(0, (foe.memory.morale ?? 75) - 32);
+                            }
+                        });
+                    }
+                }
+                this.attackCooldown = atkCd;
             }
         } else {
-            this._moveToward(dt, ai, enemy.x, enemy.y);
+            this.chargeReady = this.unitClass === CombatClass.CAVALRY && d > 3.5;
+            this._moveToward(dt, ai, enemy.x, enemy.y, 120, tac?.forestStealth ? { preferForest: true } : null);
         }
     }
 
@@ -1491,7 +2005,24 @@ export class Entity {
         return false;
     }
 
-    _moveToward(dt, ai, gx, gy) {
+    /** Unified A* path setter replacing raw straight-line assignments that caused beach/wall clumping. */
+    _navigateTo(ai, gx, gy, maxNodes = 84, options = null) {
+        const w = ai.world;
+        const cx = Math.max(1.2, Math.min(w.width - 1.2, gx));
+        const cy = Math.max(1.2, Math.min(w.height - 1.2, gy));
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
+        const path = findPath(w, this.x, this.y, cx, cy, fireImmune, maxNodes, sail, options);
+        if (path.length > 0) {
+            this.path = path;
+        } else if (dist(this.x, this.y, cx, cy) <= 3.5 && isTileWalkable(w, Math.floor(cx), Math.floor(cy), fireImmune, sail)) {
+            this.path = [{ x: cx, y: cy }];
+        } else {
+            this.path = [];
+        }
+    }
+
+    _moveToward(dt, ai, gx, gy, maxNodes = 84, options = null) {
         const fireImmune = this.isFireImmune();
         const sail = this.canSail(ai);
         // Direct steering if close and walkable
@@ -1501,7 +2032,7 @@ export class Entity {
         }
 
         if (this.path.length === 0 && this.pathCooldown <= 0) {
-            this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, 64, sail);
+            this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, maxNodes, sail, options);
             this.pathCooldown = 0.65 + Math.random() * 0.35;
         }
 
