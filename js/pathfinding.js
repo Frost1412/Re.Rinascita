@@ -88,23 +88,19 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
     const startKey = key(startX, startY);
     const goalKey = key(goalX, goalY);
 
-    const open = [{ x: startX, y: startY, k: startKey, g: 0, f: manhattan(startX, startY, goalX, goalY) }];
+    const open = new OpenHeap();
+    open.push({ x: startX, y: startY, k: startKey, g: 0, f: manhattan(startX, startY, goalX, goalY) });
     const gScore = new Map([[startKey, 0]]);
     const cameFrom = new Map();
     const closed = new Set();
 
-    let bestNode = open[0];
+    let bestNode = open.peek();
     let bestH = bestNode.f;
     let expanded = 0;
 
     while (open.length > 0 && expanded < maxNodes) {
-        // Pop node with lowest f (small open list makes linear scan faster than heap allocation)
-        let bestIdx = 0;
-        for (let i = 1; i < open.length; i++) {
-            if (open[i].f < open[bestIdx].f) bestIdx = i;
-        }
-        const current = open[bestIdx];
-        open.splice(bestIdx, 1);
+        // Pop node with lowest f (ties: earliest pushed, same order the old linear scan used)
+        const current = open.pop();
 
         if (current.k === goalKey) {
             return reconstructPath(cameFrom, current.k, w);
@@ -155,6 +151,64 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
         return reconstructPath(cameFrom, bestNode.k, w);
     }
     return [];
+}
+
+/**
+ * Binary min-heap on (f, insertion order). Breaking f ties by insertion order reproduces exactly the
+ * node the previous linear-scan open list picked (first minimum in an array that kept push order).
+ */
+class OpenHeap {
+    constructor() {
+        this.items = [];
+        this.seq = 0;
+    }
+
+    get length() {
+        return this.items.length;
+    }
+
+    peek() {
+        return this.items[0];
+    }
+
+    _less(a, b) {
+        return a.f < b.f || (a.f === b.f && a.s < b.s);
+    }
+
+    push(node) {
+        node.s = this.seq++;
+        const a = this.items;
+        a.push(node);
+        let i = a.length - 1;
+        while (i > 0) {
+            const p = (i - 1) >> 1;
+            if (!this._less(a[i], a[p])) break;
+            const t = a[i]; a[i] = a[p]; a[p] = t;
+            i = p;
+        }
+    }
+
+    pop() {
+        const a = this.items;
+        const top = a[0];
+        const last = a.pop();
+        if (a.length > 0) {
+            a[0] = last;
+            let i = 0;
+            const n = a.length;
+            for (;;) {
+                const l = 2 * i + 1;
+                const r = l + 1;
+                let m = i;
+                if (l < n && this._less(a[l], a[m])) m = l;
+                if (r < n && this._less(a[r], a[m])) m = r;
+                if (m === i) break;
+                const t = a[i]; a[i] = a[m]; a[m] = t;
+                i = m;
+            }
+        }
+        return top;
+    }
 }
 
 function reconstructPath(cameFrom, endKey, width) {

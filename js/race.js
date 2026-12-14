@@ -12,6 +12,7 @@
  */
 
 import { TileType } from './config.js';
+import { simRandom } from './simContext.js';
 
 export const RaceId = Object.freeze({
     HUMAN: 'human',
@@ -97,10 +98,10 @@ const RACE_PERSONALITY_BIAS = Object.freeze({
 
 export function pickPersonalityForRace(raceId) {
     const bias = RACE_PERSONALITY_BIAS[raceId];
-    if (bias && Math.random() < 0.62) {
-        return bias[Math.floor(Math.random() * bias.length)];
+    if (bias && simRandom() < 0.62) {
+        return bias[Math.floor(simRandom() * bias.length)];
     }
-    return PERSONALITY_IDS[Math.floor(Math.random() * PERSONALITY_IDS.length)];
+    return PERSONALITY_IDS[Math.floor(simRandom() * PERSONALITY_IDS.length)];
 }
 
 export const RANDOM_TRAIT_POOL = Object.freeze(['strong', 'giant', 'fast', 'wise', 'regen', 'fireproof']);

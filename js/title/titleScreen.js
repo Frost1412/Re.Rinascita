@@ -3,7 +3,7 @@
  * Act I: Title  →  Act II: Main menu  →  Act III: World picker.
  * The background is the game's own live world, directed by CinematicBackdrop.
  */
-import { WORLD_PRESETS, PALETTE } from '../config.js?v=26.0';
+import { WORLD_PRESETS, PALETTE } from '../config.js';
 import { World } from '../world.js?v=26.0';
 import { CinematicBackdrop } from './cinematicBackdrop.js';
 

@@ -7,8 +7,8 @@ import { TileType } from './config.js';
 import { RACES } from './race.js';
 import { Building, BUILDING_DEFS, BUILDING_ERA_RULES, BuildingType, isBuildingAllowedInTier } from './building.js';
 import { MAX_TECH_TIER, TECH_THRESHOLDS, getTechNode } from './techTree.js';
+import { simRandom, nextSimId } from './simContext.js';
 
-let nextVillageId = 1;
 
 export class Village {
     /**
@@ -19,7 +19,8 @@ export class Village {
      */
     constructor(raceId, centerX, centerY, world) {
         const raceDef = RACES[raceId];
-        this.id = nextVillageId++;
+        if (!raceDef || !Array.isArray(raceDef.namePrefixes)) throw new Error(`Unknown village race: ${raceId}`);
+        this.id = nextSimId('village');
         this.race = raceId;
         this.color = raceDef.villageColor || '#ffffff';
         this.centerX = centerX;
@@ -62,7 +63,7 @@ export class Village {
         this.expansionTimer = 0;
         this.growthTimer = 0;
         this.planTimer = 0;
-        this.festivalYear = -1; // Tracks last year this village celebrated its favored season
+        this.festivalSeason = -1; // Start tick of the season instance this village last celebrated
 
         // Society, Dynasty, Kingdom & Royal Succession tracking
         const DYNASTY_POOL = {
@@ -72,7 +73,7 @@ export class Village {
             orc: ['Bloodtusk', 'Skullrend', 'Ashmaw', 'Ironfang', 'Warborn'],
         };
         const pool = DYNASTY_POOL[raceId] || DYNASTY_POOL.human;
-        this.dynastyName = pool[Math.floor(Math.random() * pool.length)];
+        this.dynastyName = pool[Math.floor(simRandom() * pool.length)];
         this.kingdomId = this.id;
         this.kingdomName = this.name;
         this.isCapital = true;
@@ -97,7 +98,7 @@ export class Village {
         /** v11.0 Living Civilization Brain: King Decree & Concrete Task Board */
         this.activeDecree = 'expand_realm';
         this.taxRate = 'normal'; // 'low' | 'normal' | 'high'
-        this.doctrine = raceId === 'orc' ? 'blood_hegemon' : (raceId === 'elf' ? 'diplomatic' : (Math.random() < 0.45 ? 'blood_hegemon' : 'expansionist'));
+        this.doctrine = raceId === 'orc' ? 'blood_hegemon' : (raceId === 'elf' ? 'diplomatic' : (simRandom() < 0.45 ? 'blood_hegemon' : 'expansionist'));
         this.bloodFeuds = new Set(); // kingdomIds locked in mortal war (refuse peace treaties!)
         this.warTargetVillageId = null;
         this.warTimer = 0;
@@ -121,8 +122,8 @@ export class Village {
     }
 
     _generateName(raceDef) {
-        const pre = raceDef.namePrefixes[Math.floor(Math.random() * raceDef.namePrefixes.length)];
-        const suf = raceDef.nameSuffixes[Math.floor(Math.random() * raceDef.nameSuffixes.length)];
+        const pre = raceDef.namePrefixes[Math.floor(simRandom() * raceDef.namePrefixes.length)];
+        const suf = raceDef.nameSuffixes[Math.floor(simRandom() * raceDef.nameSuffixes.length)];
         return `${pre}${suf}`;
     }
 
@@ -179,7 +180,7 @@ export class Village {
         // Prefer fertile plains/forests/beaches over harsh peaks when expanding naturally
         frontier.sort((a, b) => {
             const rank = (t) => (t.type === TileType.GRASS || t.type === TileType.FOREST) ? 0 : (t.type === TileType.SAND ? 1 : 2);
-            return rank(a) - rank(b) + (Math.random() - 0.5) * 0.6;
+            return rank(a) - rank(b) + (simRandom() - 0.5) * 0.6;
         });
 
         const quota = Math.min(10, Math.max(2, Math.floor(this.population / 10) + this.techLevel));
@@ -269,7 +270,7 @@ export class Village {
     }
 
     get nextTechCost() {
-        return this.techLevel >= MAX_TECH_TIER ? 0 : TECH_THRESHOLDS[this.techLevel] ?? 400;
+        return this.techLevel >= MAX_TECH_TIER ? 0 : TECH_THRESHOLDS[this.techLevel] ?? TECH_THRESHOLDS[TECH_THRESHOLDS.length - 1];
     }
 
     /**
@@ -287,11 +288,16 @@ export class Village {
         if (this.techLevel >= MAX_TECH_TIER) return false;
         this.techPoints += amount * this.getRulerModifiers().techMult;
         const fast = Boolean(world?.laws?.fastEvolution);
-        const eraCosts = [0, 45, 110, 210, 360, 580];
-        const needed = fast ? Math.max(20, Math.round((eraCosts[this.techLevel] ?? 45) * 0.45)) : (eraCosts[this.techLevel] ?? this.nextTechCost);
+        const cost = this.nextTechCost;
+        const needed = fast ? Math.max(20, Math.round(cost * 0.45)) : cost;
         if (needed <= 0 || this.techPoints < needed) return false;
+        // While a gate blocks, knowledge stops piling up at the next era's cost (no multi-era jumps later).
+        const blocked = () => {
+            this.techPoints = Math.min(this.techPoints, needed);
+            return false;
+        };
         // Even in Fast Evolution, prevent tiny 1-person hamlets from jumping T1 -> T6 instantly!
-        if (fast && this.population < Math.min(8, this.techLevel * 2)) return false;
+        if (fast && this.population < Math.min(8, this.techLevel * 2)) return blocked();
 
         // Hard Era Gates: real population, resources & iconic era buildings (bypassed only by Fast Evolution law)
         const r = this.resources;
@@ -304,9 +310,9 @@ export class Village {
                 nextTier === 5 ? (this.population >= 30 && r.iron >= 18 && r.gold >= 12 && r.crystal >= 4) :
                 nextTier === 6 ? (this.population >= 40 && r.iron >= 25 && r.gold >= 18 && r.crystal >= 10) :
                 true;
-            if (!canAdvance) return false;
+            if (!canAdvance) return blocked();
             const missingBld = this.getMissingBuildingsForNextTier();
-            if (missingBld.length > 0) return false;
+            if (missingBld.length > 0) return blocked();
         }
 
         this.techPoints -= needed;
@@ -328,10 +334,11 @@ export class Village {
     upgradeObsoleteBuildings() {
         let upgraded = 0;
         for (const b of this.buildings) {
-            if (!b.constructed) continue;
+            if (!b.constructed || b.ruined) continue;
             const rule = BUILDING_ERA_RULES[b.type];
             if (!rule || rule.maxTier === null || this.techLevel <= rule.maxTier) continue;
-            if (rule.obsoletePolicy === 'upgrade' && rule.upgradesTo && BUILDING_DEFS[rule.upgradesTo]) {
+            if (rule.obsoletePolicy === 'upgrade' && rule.upgradesTo && BUILDING_DEFS[rule.upgradesTo] &&
+                isBuildingAllowedInTier(rule.upgradesTo, this.techLevel)) {
                 const nextDef = BUILDING_DEFS[rule.upgradesTo];
                 b.type = rule.upgradesTo;
                 b.maxHp = nextDef.maxHp;
@@ -362,7 +369,7 @@ export class Village {
     recalcMaxPop() {
         let cap = 2 + (this.techNode.popBonus ?? 0);
         for (const b of this.buildings) {
-            if (b.constructed) {
+            if (b.constructed && !b.ruined) {
                 cap += BUILDING_DEFS[b.type].popBonus;
             }
         }
@@ -379,11 +386,16 @@ export class Village {
 
     getPendingBlueprint() {
         for (let i = 0; i < this.buildings.length; i++) {
-            if (!this.buildings[i].constructed) return this.buildings[i];
+            const b = this.buildings[i];
+            if (!b.constructed && !b.ruined) return b;
         }
         return null;
     }
 
+    /**
+     * Counts every building of a type, including unbuilt blueprints and ruins.
+     * Use only to avoid planning duplicates; production must use countActive().
+     */
     countBuildings(type) {
         let count = 0;
         for (const b of this.buildings) {
@@ -392,10 +404,19 @@ export class Village {
         return count;
     }
 
+    /** Counts standing, functional buildings of a type (constructed and not ruined). */
+    countActive(type) {
+        let count = 0;
+        for (const b of this.buildings) {
+            if (b.type === type && b.constructed && !b.ruined) count++;
+        }
+        return count;
+    }
+
     /** Returns list of iconic BuildingType IDs missing before advancing to next era. */
     getMissingBuildingsForNextTier() {
         if (this.techLevel >= MAX_TECH_TIER) return [];
-        const has = (type, min = 1) => this.buildings.filter((b) => b.type === type && b.constructed).length >= min;
+        const has = (type, min = 1) => this.countActive(type) >= min;
         const next = this.techLevel + 1;
         const missing = [];
         if (next === 2) {
@@ -585,7 +606,7 @@ export class Village {
             if (eligible.length > 0) {
                 const currentTier = eligible.filter((bt) => (BUILDING_ERA_RULES[bt]?.minTier ?? 1) === this.techLevel);
                 const pool = currentTier.length > 0 ? currentTier : eligible;
-                desired = pool[Math.floor(Math.random() * pool.length)];
+                desired = pool[Math.floor(simRandom() * pool.length)];
             }
         }
 
@@ -617,7 +638,7 @@ export class Village {
         let bestScore = -Infinity;
         const maxTry = Math.min(candidates.length, 96);
         for (let attempt = 0; attempt < maxTry; attempt++) {
-            const [tx, ty] = candidates[Math.floor(Math.random() * candidates.length)].split(',').map(Number);
+            const [tx, ty] = candidates[Math.floor(simRandom() * candidates.length)].split(',').map(Number);
             const tile = world.getTile(tx, ty);
             if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.isBurning) continue;
             if (this.getBuildingAt(tx, ty)) continue;
@@ -724,7 +745,7 @@ export class Village {
         const dx = tx - this.centerX;
         const dy = ty - this.centerY;
         const r = Math.hypot(dx, dy);
-        let score = 10 + Math.random() * 0.35;
+        let score = 10 + simRandom() * 0.35;
 
         const onPlannedRoad = this._isPlannedRoad(dx, dy, urbanR);
         const roadAdjacent =
@@ -849,7 +870,7 @@ export class Village {
         const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
         const sample = Array.from(this.tiles);
         for (let i = 0; i < Math.min(sample.length, 24); i++) {
-            const [sx, sy] = sample[Math.floor(Math.random() * sample.length)].split(',').map(Number);
+            const [sx, sy] = sample[Math.floor(simRandom() * sample.length)].split(',').map(Number);
             const st = world.getTile(sx, sy);
             if (!st || !st.isLand()) continue;
             for (const [dx, dy] of dirs) {
@@ -930,16 +951,16 @@ export class Village {
     /** Rebuilds the village's concrete priority-sorted Task Board (no duplicate dogpiling!). */
     refreshTaskBoard(world) {
         const jobs = [];
-        const addJob = (kind, x, y, priority) => {
+        const addJob = (kind, x, y, priority, buildingId = null) => {
             if (jobs.length >= 24) return;
-            jobs.push({ id: this._nextJobId++, kind, x, y, priority, assigneeId: null });
+            jobs.push({ id: this._nextJobId++, kind, x, y, priority, assigneeId: null, buildingId });
         };
         const d = this.activeDecree;
 
         // 1. Blueprint construction & rebuilding burned ruins (highest during expand_realm)
         for (const b of this.buildings) {
             if (b.ruined) {
-                addJob('rebuild_ruin', b.x + 0.5, b.y + 0.5, 86);
+                addJob('rebuild_ruin', b.x + 0.5, b.y + 0.5, 86, b.id);
             } else if (!b.constructed) {
                 addJob('build', b.x + 0.5, b.y + 0.5, d === 'expand_realm' ? 94 : 74);
             }
@@ -972,7 +993,7 @@ export class Village {
         }
         // 3. Food / Farms / Fishing Huts + Wild Foraging fallback (prevents famine even before Farms exist!)
         if (d === 'survive_famine' || this.resources.food < Math.max(24, this.population * 3.5)) {
-            const foodBld = this.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.FARM || b.type === BuildingType.FISHING_HUT || b.type === BuildingType.WINDMILL || b.type === BuildingType.BAKERY));
+            const foodBld = this.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.FARM || b.type === BuildingType.FISHING_HUT || b.type === BuildingType.WINDMILL || b.type === BuildingType.BAKERY || b.type === BuildingType.NURSERY || b.type === BuildingType.GREENHOUSE));
             for (const f of foodBld.slice(0, 4)) {
                 addJob(f.type === BuildingType.FISHING_HUT ? 'fish' : 'farm', f.x + 0.5, f.y + 0.5, d === 'survive_famine' ? 98 : 80);
             }

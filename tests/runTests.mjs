@@ -10,19 +10,20 @@ import { World } from '../js/world.js';
 import { Camera } from '../js/camera.js';
 import { findPath, isTileWalkable } from '../js/pathfinding.js';
 import { RaceId, RACES } from '../js/race.js';
-import { TECH_TREES, MAX_TECH_TIER, getTechName } from '../js/techTree.js';
+import { TECH_TREES, MAX_TECH_TIER, TECH_THRESHOLDS, getTechName } from '../js/techTree.js';
 import { ICONS } from '../js/icons.js';
 import { DICTIONARY, I18n } from '../js/i18n.js';
 import { AISystem } from '../js/simulationAI.js';
 import { AudioEngine } from '../js/audio.js';
 import { ParticleSystem } from '../js/vfx.js';
 import { GodPowers } from '../js/godPowers.js';
-import { SaveManager } from '../js/saveManager.js';
-import { Entity } from '../js/entity.js';
+import { SaveManager, SAVE_VERSION } from '../js/saveManager.js';
+import { Entity, EntityState } from '../js/entity.js';
 import { Village } from '../js/village.js';
 import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier } from '../js/building.js';
-import { OFFENSIVE_TACTICS, RACE_TACTIC_IDS, DEFENSIVE_DOCTRINES, CombatClass } from '../js/warfare.js';
+import { ArmyGroup, OFFENSIVE_TACTICS, RACE_TACTIC_IDS, DEFENSIVE_DOCTRINES, CombatClass } from '../js/warfare.js';
 import { Vessel, VESSEL_SPECS } from '../js/vessel.js';
+import { setSimRandomOverride } from '../js/simContext.js';
 
 let passed = 0;
 let failed = 0;
@@ -76,16 +77,13 @@ test('Fire propagation & burnout converts to Ash', () => {
     const w = new World(20, 20, 16);
     const t = w.getTile(10, 10);
     t.type = TileType.FOREST;
-    const origRand = Math.random;
-    Math.random = () => 0.99; // Deterministic: prevent random vegetation regrowth on same tick
-    try {
+    // Deterministic: prevent random vegetation regrowth on same tick
+    withRandom([0.99], () => {
         w.igniteTile(t, 2);
         assert.equal(t.isBurning, true);
         w.step();
         w.step();
-    } finally {
-        Math.random = origRand;
-    }
+    });
     assert.equal(t.isBurning, false);
     assert.equal(t.type, TileType.ASH);
 });
@@ -195,7 +193,7 @@ test('SaveManager v3 round-trip preserves resources, tech, traits, personality, 
 
     const fakeEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const snap = SaveManager.serialize(fakeEngine);
-    assert.equal(snap.version, 4);
+    assert.equal(snap.version, 5);
 
     // Mutate and restore
     w.ageIndex = 0;
@@ -306,10 +304,7 @@ test('Civil war persists across diplomacy cycles & SaveManager preserves kingdom
     ai.villageMap.set(v2.id, v2);
 
     // Run diplomacy: same-race war must NOT be forcibly wiped to peace
-    const origRand = Math.random;
-    Math.random = () => 0.99; // prevent random peace roll
-    ai._updateDiplomacy();
-    Math.random = origRand;
+    withRandom([0.99], () => ai._updateDiplomacy()); // prevent random peace roll
     assert.ok(v1.isAtWarWith(v2.id), 'Same-race civil war between distinct kingdoms must persist');
 
     // Conquered village shares captor kingdomId across SaveManager v3 round-trip
@@ -630,7 +625,7 @@ test('v12.0 Full System Parity: SaveManager v4 (family/trust/decree/vessels), ch
     // SaveManager v4 round-trip preserves decree, trust, profession, skillLevel, spouse, parents & vessels
     const mockEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const saved = JSON.parse(JSON.stringify(SaveManager.serialize(mockEngine)));
-    assert.strictEqual(saved.version, 4);
+    assert.strictEqual(saved.version, 5);
 
     const w2 = new World(32, 32, 16);
     const ai2 = new AISystem(w2, new AudioEngine());
@@ -967,13 +962,7 @@ test('v25.0 Sustainable Forestry Conservation Lock, Consolidated Empires & Blood
     ai.villages.push(empA, empB);
     ai.villageMap.set(empA.id, empA);
     ai.villageMap.set(empB.id, empB);
-    const origRand = Math.random;
-    Math.random = () => 0.1; // < 0.82 -> refuse peace!
-    try {
-        ai._updateImperialGeopolitics();
-    } finally {
-        Math.random = origRand;
-    }
+    withRandom([0.1], () => ai._updateImperialGeopolitics()); // < 0.82 -> refuse peace!
     assert.strictEqual(empA.isAtWarWith(empB.id), true, 'Blood-Feud empire must reject peace treaty while strong (pop >= 8)');
 });
 
@@ -1043,6 +1032,7 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
     assert.strictEqual(sawCampaign, true, 'Warring empire must launch an organized ArmyGroup campaign');
     assert.strictEqual(sawDefenseDoctrine, true, 'Attacked city must activate one of the 6 defensive doctrines');
     assert.strictEqual(conquered, true, 'Organized army must breach Watchtower & conquer fortified city without killing 100% of civilians!');
+    assert.ok(ai.entities.every((e) => ai.entityMap.get(e.id) === e), 'Every live entity (including newborns) must be registered in entityMap');
 
     // 3. Anti-Clumping Fix #1: Hungry citizen in REST when village food === 0 MUST escape to GATHER instead of freezing!
     const w2 = new World(24, 24, 16);
@@ -1071,10 +1061,1311 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
         ai2.entities.push(e);
         ai2.entityMap.set(e.id, e);
     }
-    for (let i = 0; i < 20; i++) ai2.step(0.2);
-    assert.notStrictEqual(hungry.state, 'rest', 'Hungry citizen must break out of REST loop when village food === 0');
+    // Farms add food at random and each entity only runs its FSM every 5th tick (id % 5),
+    // so keep the pantry empty for the whole window: otherwise the citizen may correctly
+    // go home to eat before its first decision and the test measures the wrong thing.
+    // The first state after REST must be GATHER (emergency forage), not a timed-out IDLE.
+    let firstStateAfterRest = null;
+    for (let i = 0; i < 20; i++) {
+        v2.resources.food = 0;
+        ai2.step(0.2);
+        if (firstStateAfterRest === null && hungry.state !== 'rest') firstStateAfterRest = hungry.state;
+    }
+    assert.strictEqual(firstStateAfterRest, 'gather', 'Hungry citizen must break out of REST loop to GATHER when village food === 0');
     assert.ok(hungry.workBuildingId !== null && worker2.workBuildingId !== null, 'Both farmer workers must receive workplace assignments');
     assert.notStrictEqual(hungry.workBuildingId, worker2.workBuildingId, 'Load-balanced workplace assignment must spread farmers across both Farms instead of piling into Farm 1');
+});
+
+// ===================== Lifecycle & invariant regressions (logic-review phase 2) =====================
+
+/** Flat all-grass world with an AISystem and the given villages registered. */
+function makeFlatWorld(size = 60) {
+    const w = new World(size, size, 16);
+    for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+            const t = w.getTile(x, y);
+            t.type = TileType.GRASS;
+            t.zoneOwner = null;
+        }
+    }
+    const ai = new AISystem(w, null);
+    return { w, ai };
+}
+function addVillages(ai, ...villages) {
+    for (const v of villages) {
+        ai.villages.push(v);
+        ai.villageMap.set(v.id, v);
+    }
+}
+function declareWar(a, b) {
+    a.setRelation(b.id, 'war');
+    b.setRelation(a.id, 'war');
+}
+
+test('H2 Removing a wiped-out village clears diplomacy, war targets, campaigns & its vessels', () => {
+    const { w, ai } = makeFlatWorld();
+    w.getTile(30, 30).type = TileType.DEEP_WATER;
+    const home = new Village('human', 10, 10, w);
+    const enemy = new Village('orc', 45, 45, w);
+    addVillages(ai, home, enemy);
+    declareWar(home, enemy);
+    home.warTargetVillageId = enemy.id;
+    home.trust.set(enemy.kingdomId, -60);
+    home.bloodFeuds.add(enemy.kingdomId);
+    const soldier = ai.spawnEntity('human', 10.5, 10.5, home.id);
+    soldier.role = 'soldier';
+    const camp = new ArmyGroup(home, enemy, OFFENSIVE_TACTICS[RACE_TACTIC_IDS.human[0]], false);
+    camp.phase = 'marching';
+    camp.memberIds.push(soldier.id);
+    soldier.campaignId = camp.id;
+    soldier.state = 'defend';
+    soldier.target = { kind: 'building', buildingId: enemy.buildings[0].id, villageId: enemy.id, x: 45.5, y: 45.5 };
+    ai.campaigns.set(camp.id, camp);
+    ai.vessels.push(new Vessel('orc', 'fishing', enemy.id, 30.5, 30.5));
+
+    ai.step(0.05); // enemy has 0 population and nobody nearby to capture it -> deleted
+
+    assert.strictEqual(ai.villageMap.has(enemy.id), false, 'Empty village must be removed');
+    assert.strictEqual(home.isAtWar(), false, 'War against a deleted village must not persist');
+    assert.strictEqual(home.diplomacy.has(enemy.id), false);
+    assert.strictEqual(home.trust.has(enemy.kingdomId), false, 'Trust toward a dead kingdom is dropped');
+    assert.strictEqual(home.bloodFeuds.size, 0, 'Blood feud toward a dead kingdom is dropped');
+    assert.strictEqual(home.warTargetVillageId, null);
+    assert.strictEqual(ai.campaigns.size, 0, 'Campaign against the deleted village is disbanded');
+    assert.strictEqual(soldier.campaignId, null);
+    assert.strictEqual(soldier.target, null, 'Disbanded soldier drops its siege target');
+    assert.strictEqual(ai.vessels.length, 0, 'Vessels of the deleted village are discarded');
+    assert.deepStrictEqual(ai.checkInvariants(), []);
+});
+
+test('H3 Warship bombards once per live campaign, then goes home and is decommissioned', () => {
+    // a) Stale docked warship with no campaign & no war never sails or bombards.
+    {
+        const { w, ai } = makeFlatWorld();
+        const a = new Village('human', 10, 10, w);
+        const b = new Village('orc', 40, 40, w);
+        addVillages(ai, a, b);
+        for (let y = 0; y < 60; y++) for (let x = 24; x < 34; x++) w.tiles[y][x].type = TileType.SHALLOW_WATER;
+        const ship = new Vessel('human', 'warship', a.id, 25.5, 25.5);
+        ship.beachhead = { x: 34, y: 25 };
+        ship.targetVillageId = b.id;
+        ship.state = 'docked';
+        ai.vessels.push(ship);
+        let assaults = 0;
+        const log = w.logEvent.bind(w);
+        w.logEvent = (...args) => { if (args[1] === 'event.navalAssault') assaults++; return log(...args); };
+        for (let i = 0; i < 20 * 120; i++) ai._updateVessels(0.05);
+        const hall = b.buildings.find((x) => x.type === BuildingType.TOWN_HALL);
+        assert.strictEqual(assaults, 0, 'Peace-time warship must never bombard');
+        assert.strictEqual(hall.hp, hall.maxHp);
+        assert.strictEqual(ai.vessels.includes(ship), false, 'Orphan warship is discarded');
+    }
+    // b) Live campaign: one landing + one bombardment, passengers ashore, ship gone afterwards.
+    {
+        const { w, ai } = makeFlatWorld();
+        const a = new Village('human', 10, 10, w);
+        const b = new Village('orc', 45, 25, w);
+        addVillages(ai, a, b);
+        declareWar(a, b);
+        for (let y = 0; y < 60; y++) for (let x = 24; x < 34; x++) w.tiles[y][x].type = TileType.SHALLOW_WATER;
+        const camp = new ArmyGroup(a, b, OFFENSIVE_TACTICS[RACE_TACTIC_IDS.human[0]], true);
+        camp.phase = 'naval';
+        ai.campaigns.set(camp.id, camp);
+        const ship = new Vessel('human', 'warship', a.id, 25.5, 25.5);
+        ship.tx = 33.5;
+        ship.ty = 25.5;
+        ship.beachhead = { x: 34, y: 25 };
+        ship.targetVillageId = b.id;
+        ship.campaignId = camp.id;
+        ship.state = 'outbound';
+        camp.vesselId = ship.id;
+        ai.vessels.push(ship);
+        const crew = [];
+        for (let i = 0; i < 3; i++) {
+            const e = ai.spawnEntity('human', 10.5 + i, 10.5, a.id);
+            e.role = 'soldier';
+            e.campaignId = camp.id;
+            camp.memberIds.push(e.id);
+            ship.board(e.id);
+            e.onVesselId = ship.id;
+            e.x = ship.x;
+            e.y = ship.y;
+            crew.push(e);
+        }
+        let assaults = 0;
+        const log = w.logEvent.bind(w);
+        w.logEvent = (...args) => { if (args[1] === 'event.navalAssault') assaults++; return log(...args); };
+        for (let i = 0; i < 20 * 120; i++) ai._updateVessels(0.05);
+        assert.strictEqual(assaults, 1, 'Exactly one amphibious landing per warship');
+        assert.ok(crew.every((e) => e.onVesselId === null), 'All marines disembarked');
+        assert.ok(crew.every((e) => isTileWalkable(w, Math.floor(e.x), Math.floor(e.y))), 'Marines landed on walkable ground');
+        assert.strictEqual(ai.vessels.includes(ship), false, 'Warship decommissioned after its landing');
+        assert.strictEqual(camp.phase, 'assaulting');
+    }
+});
+
+test('H4 Discarded vessels unload passengers onto land (village loss, boarding timeout)', () => {
+    // a) Owner village disappears while a passenger is aboard.
+    {
+        const { w, ai } = makeFlatWorld();
+        w.tiles[30][30].type = TileType.DEEP_WATER;
+        const v = new Village('human', 20, 20, w);
+        addVillages(ai, v);
+        const e = ai.spawnEntity('human', 20.5, 20.5, v.id);
+        const ship = new Vessel('human', 'expedition', v.id, 30.5, 30.5);
+        ship.state = 'boarding';
+        ship.board(e.id);
+        e.onVesselId = ship.id;
+        e.x = ship.x;
+        e.y = ship.y;
+        ai.vessels.push(ship);
+        ai.villageMap.delete(v.id);
+        ai.villages.length = 0;
+        ai._updateVessels(0.05);
+        assert.strictEqual(ai.vessels.length, 0);
+        assert.strictEqual(e.onVesselId, null, 'Passenger must be released from the discarded vessel');
+        assert.ok(w.getTile(Math.floor(e.x), Math.floor(e.y)).isLand(), 'Passenger placed on land');
+    }
+    // b) Non-warship that never gathers its crew times out instead of boarding forever.
+    {
+        const { w, ai } = makeFlatWorld();
+        for (let y = 28; y < 33; y++) for (let x = 28; x < 33; x++) w.tiles[y][x].type = TileType.DEEP_WATER;
+        const v = new Village('human', 15, 15, w);
+        addVillages(ai, v);
+        const e = ai.spawnEntity('human', 15.5, 15.5, v.id);
+        const ship = new Vessel('human', 'expedition', v.id, 30.5, 30.5);
+        ship.state = 'boarding';
+        ship.board(e.id);
+        e.onVesselId = ship.id;
+        e.x = ship.x;
+        e.y = ship.y;
+        ai.vessels.push(ship);
+        for (let i = 0; i < 20 * 21; i++) ai._updateVessels(0.05);
+        assert.strictEqual(ai.vessels.includes(ship), false, 'Boarding vessel must time out');
+        assert.strictEqual(e.onVesselId, null);
+        assert.ok(w.getTile(Math.floor(e.x), Math.floor(e.y)).isLand());
+        e.update(0.2, ai); // no longer frozen by the early return for passengers
+        assert.deepStrictEqual(ai.checkInvariants(), []);
+    }
+});
+
+test('H5/H14 Stuck campaigns fall back & time out; disbanded soldiers stop sieging neutral cities', () => {
+    const { w, ai } = makeFlatWorld();
+    const a = new Village('human', 8, 8, w);
+    const b = new Village('orc', 50, 50, w);
+    addVillages(ai, a, b);
+    declareWar(a, b);
+    const camp = new ArmyGroup(a, b, OFFENSIVE_TACTICS[RACE_TACTIC_IDS.human[0]], true);
+    camp.phase = 'naval';
+    camp.vesselId = 987654; // warship already sunk
+    ai.campaigns.set(camp.id, camp);
+    const soldiers = [];
+    for (let i = 0; i < 3; i++) {
+        const e = ai.spawnEntity('human', 8.5 + i, 8.5, a.id);
+        e.role = 'soldier';
+        e.campaignId = camp.id;
+        e.state = 'defend';
+        camp.memberIds.push(e.id);
+        soldiers.push(e);
+    }
+    ai._rebuildSpatialHash();
+    ai._updateWarfareCampaigns(1.5);
+    assert.strictEqual(camp.phase, 'marching', 'Naval wave without its warship continues overland');
+    for (let i = 0; i < 45 && ai.campaigns.has(camp.id); i++) ai._updateWarfareCampaigns(1.5);
+    assert.strictEqual(ai.campaigns.has(camp.id), false, 'A phase exceeding 60 s disbands the campaign');
+    for (const e of soldiers) {
+        assert.strictEqual(e.campaignId, null);
+        assert.strictEqual(e.state, 'idle');
+        assert.strictEqual(e.target, null);
+    }
+
+    // Peace signed mid-siege: Branch A drops the building target instead of demolishing a neutral city.
+    const sieger = soldiers[0];
+    const hall = b.buildings[0];
+    sieger.state = 'defend';
+    sieger.target = { kind: 'building', buildingId: hall.id, villageId: b.id, x: hall.x + 0.5, y: hall.y + 0.5 };
+    sieger.x = hall.x + 1.2;
+    sieger.y = hall.y + 0.5;
+    a.setRelation(b.id, 'peace');
+    b.setRelation(a.id, 'peace');
+    sieger._stateDefend(0.2, ai);
+    assert.strictEqual(sieger.target, null);
+    assert.strictEqual(hall.hp, hall.maxHp, 'Neutral building must not be damaged');
+});
+
+test('H6/H8/M2/M4 Ruins stay listed, stop counting, and are rebuilt through normal construction', () => {
+    const { w } = makeFlatWorld(40);
+    const v = new Village('human', 20, 20, w);
+    const house = new Building(BuildingType.HOUSE, 22, 22, v.id, true);
+    v.buildings.push(house);
+    v.recalcMaxPop();
+    const popWithHouse = v.maxPop;
+    assert.strictEqual(house.takeDamage(1e6), true);
+    v.recalcMaxPop();
+    assert.ok(v.buildings.includes(house), 'Ruin remains on the map');
+    assert.strictEqual(house.ruined, true);
+    assert.strictEqual(house.constructed, false, 'A ruin is not a constructed building');
+    assert.ok(v.maxPop < popWithHouse, 'Ruined house no longer provides housing');
+    assert.strictEqual(v.countActive(BuildingType.HOUSE), 0);
+    assert.strictEqual(v.countBuildings(BuildingType.HOUSE), 1, 'countBuildings still sees it (no duplicate blueprint)');
+    assert.strictEqual(v.getPendingBlueprint(), null, 'Ruins are not handed out as blueprints');
+
+    // Era requirements ignore ruins
+    for (const t of [BuildingType.CAMPFIRE, BuildingType.SCOUT_POST]) v.buildings.push(new Building(t, 18, 18 + v.buildings.length, v.id, true));
+    v.buildings.push(new Building(BuildingType.HOUSE, 17, 17, v.id, true));
+    assert.ok(v.getMissingBuildingsForNextTier().includes(BuildingType.HOUSE), 'Ruined house does not satisfy the 2-house era gate');
+
+    // Rebuild job names the exact ruin; rebuilding goes through construction
+    v.refreshTaskBoard(w);
+    const job = v.taskBoard.find((j) => j.kind === 'rebuild_ruin');
+    assert.ok(job && job.buildingId === house.id, 'rebuild_ruin job carries the ruin id');
+    v.recalcMaxPop();
+    const popWhileRuined = v.maxPop;
+    house.resetForRebuild();
+    assert.strictEqual(house.ruined, false);
+    assert.strictEqual(house.constructed, false);
+    assert.strictEqual(v.getPendingBlueprint(), house);
+    while (!house.addWork(10)) { /* build it */ }
+    v.recalcMaxPop();
+    assert.strictEqual(v.maxPop, popWhileRuined + BUILDING_DEFS[BuildingType.HOUSE].popBonus, 'Rebuilt house provides housing again');
+
+    // Era upgrade skips ruins
+    const cf = new Building(BuildingType.CAMPFIRE, 15, 15, v.id, true);
+    cf.takeDamage(1e6);
+    v.buildings.push(cf);
+    v.techLevel = 3;
+    v.upgradeObsoleteBuildings();
+    assert.strictEqual(cf.type, BuildingType.CAMPFIRE, 'Ruined building is not converted by an era upgrade');
+});
+
+test('H7 Unbuilt blueprints produce nothing; finished buildings do', () => {
+    const run = (constructed) => {
+        const { w, ai } = makeFlatWorld(40);
+        const v = new Village('human', 20, 20, w);
+        addVillages(ai, v);
+        for (let i = 0; i < 5; i++) {
+            const lib = new Building(BuildingType.LIBRARY, 5 + i, 5, v.id, constructed);
+            lib.buildWork = 1e9; // never finishes during the test
+            v.buildings.push(lib);
+        }
+        v.festivalSeason = 0;
+        const e = ai.spawnEntity('human', 20.5, 20.5, v.id);
+        e.hunger = 0;
+        const before = v.techPoints;
+        for (let i = 0; i < 20; i++) ai.step(0.1);
+        return v.techPoints - before;
+    };
+    assert.ok(run(false) < 0.5, 'LIBRARY blueprints must not yield knowledge');
+    assert.ok(run(true) > 5, 'Constructed libraries yield knowledge');
+});
+
+test('Soak: multi-race total war keeps every cross-object invariant', () => {
+    const w = new World(60, 60, 16);
+    w.generate('continents', 4242);
+    const ai = new AISystem(w, null);
+    ai.seedStarterWorld();
+    const races = new Set(ai.villages.map((v) => v.race));
+    let sawCampaign = false;
+    for (let i = 0; i < 2500; i++) {
+        w.step();
+        ai.step(0.15);
+        if (i === 200) {
+            for (const a of ai.villages) for (const b of ai.villages) if (a.kingdomId !== b.kingdomId) a.setRelation(b.id, 'war');
+        }
+        if (ai.campaigns.size > 0) sawCampaign = true;
+        if (i % 100 === 99) {
+            const violations = ai.checkInvariants();
+            assert.deepStrictEqual(violations, [], `Invariant violations at step ${i + 1}`);
+        }
+    }
+    assert.ok(races.size >= 2 || ai.villages.length >= 2, 'Several civilizations were simulated');
+    assert.ok(sawCampaign, 'Total war launched at least one campaign');
+});
+
+// ===================== Citizen FSM, economy & diplomacy regressions (logic-review phase 3) =====================
+
+/**
+ * Runs fn with both the seeded simulation RNG (simRandom) and Math.random replaced by one shared
+ * fixed repeating sequence (consumed in call order, as before the seeded RNG existed); always restores both.
+ */
+function withRandom(seq, fn) {
+    const orig = Math.random;
+    let i = 0;
+    const next = () => seq[i++ % seq.length];
+    Math.random = next;
+    const prevOverride = setSimRandomOverride(next);
+    try {
+        return fn();
+    } finally {
+        Math.random = orig;
+        setSimRandomOverride(prevOverride);
+    }
+}
+const FIXED_RANDOM = [0.91, 0.37, 0.73, 0.12, 0.58, 0.84, 0.29, 0.66];
+
+function adult(ai, race, x, y, villageId) {
+    const e = new Entity(race, x, y, villageId);
+    e.age = e.maxAge * 0.3;
+    e.role = 'worker';
+    ai._registerEntity(e);
+    return e;
+}
+function tick(ai, e, n = 1) {
+    for (let i = 0; i < n; i++) {
+        ai._rebuildSpatialHash();
+        e.update(0.25, ai);
+    }
+}
+function restSpot(e, v) {
+    const ang = (e.id * 2.39996) % (Math.PI * 2);
+    return { x: v.centerX + 0.5 + Math.cos(ang) * 1.35, y: v.centerY + 0.5 + Math.sin(ang) * 1.35 };
+}
+
+test('H12 Night sleep lasts until rested and fatigue recovers at the REST rate', () => {
+    withRandom(FIXED_RANDOM, () => {
+        const { w, ai } = makeFlatWorld(40);
+        const v = new Village('human', 20, 20, w);
+        v.resources.food = 100;
+        addVillages(ai, v);
+        w.getNightFactor = () => 1;
+        const e = adult(ai, 'human', 0, 0, v.id);
+        Object.assign(e, restSpot(e, v));
+        e.memory.fatigue = 80;
+        e.hunger = 10;
+        e.stateTimer = 99;
+        let updates = 0;
+        while (updates < 40) {
+            tick(ai, e);
+            updates++;
+            if (e.state !== 'rest') break;
+            assert.strictEqual(e.memory.restReason, 'sleep');
+            assert.ok(e.memory.fatigue >= 20, `asleep at fatigue ${e.memory.fatigue.toFixed(1)}`);
+        }
+        assert.ok(e.memory.fatigue < 20, `Woke up only once rested (fatigue ${e.memory.fatigue.toFixed(1)})`);
+        assert.ok(updates <= 21, `fatigue 80 -> <20 took ${updates} updates (REST rate is 12/s = 3 per update)`);
+        for (let i = 0; i < 4; i++) {
+            tick(ai, e);
+            assert.notStrictEqual(e.memory.restReason, 'sleep', 'Night rule does not immediately re-trigger after a full rest');
+        }
+    });
+});
+
+test('H13 Workers ignore unreachable threats, give up hitless fights and leave DEFEND when starving', () => {
+    withRandom(FIXED_RANDOM, () => {
+        const { w, ai } = makeFlatWorld(40);
+        for (let y = 0; y < 40; y++) for (let x = 26; x < 40; x++) w.getTile(x, y).type = TileType.DEEP_WATER;
+        w.getNightFactor = () => 0;
+        const v = new Village('human', 20, 20, w);
+        v.resources.food = 200;
+        addVillages(ai, v);
+        const e = adult(ai, 'human', 24.5, 20.5, v.id);
+        const kraken = ai.spawnEntity('kraken', 28.5, 20.5);
+        assert.ok(kraken);
+        for (let i = 0; i < 40; i++) {
+            kraken.x = 28.5;
+            kraken.y = 20.5;
+            tick(ai, e);
+            assert.ok(!(e.state === 'defend' && e.target?.entityId === kraken.id), 'Never DEFENDs against a kraken in deep water');
+        }
+        ai._removeEntity(kraken);
+
+        // Give-up timer: a foe that is never hit is dropped after ~6 s and ignored for a while.
+        const wolf = ai.spawnEntity('wolf', 12.5, 20.5);
+        const g = adult(ai, 'human', 8.5, 20.5, v.id);
+        g.state = 'defend';
+        g.target = { kind: 'entity', entityId: wolf.id, x: wolf.x, y: wolf.y };
+        g.stateTimer = 99;
+        let gaveUpAfter = -1;
+        for (let i = 0; i < 40 && gaveUpAfter < 0; i++) {
+            wolf.x = Math.min(38, g.x + 4);
+            wolf.y = 20.5;
+            tick(ai, g);
+            if (g.state !== 'defend') gaveUpAfter = (i + 1) * 0.25;
+        }
+        assert.ok(gaveUpAfter > 0 && gaveUpAfter <= 6.5, `gave up after ${gaveUpAfter}s`);
+        assert.strictEqual(g.memory.ignoreThreatId, wolf.id);
+        wolf.x = g.x + 3;
+        tick(ai, g);
+        assert.ok(!(g.state === 'defend' && g.target?.entityId === wolf.id), 'Ignored foe is not re-targeted immediately');
+
+        // A starving non-combatant drops DEFEND to go eat.
+        const s = adult(ai, 'human', 18.5, 18.5, v.id);
+        const wolf2 = ai.spawnEntity('wolf', 20.5, 18.5);
+        s.state = 'defend';
+        s.target = { kind: 'entity', entityId: wolf2.id, x: wolf2.x, y: wolf2.y };
+        s.hunger = 92;
+        tick(ai, s);
+        assert.strictEqual(s.state, 'rest');
+        assert.strictEqual(s.memory.restReason, 'eat');
+    });
+});
+
+test('M1 Movement re-plans when the goal changes and a state change drops the old route', () => {
+    withRandom(FIXED_RANDOM, () => {
+        const { w, ai } = makeFlatWorld(40);
+        w.getNightFactor = () => 0;
+        const v = new Village('human', 20, 20, w);
+        v.resources.food = 100;
+        addVillages(ai, v);
+        const e = adult(ai, 'human', 10.5, 10.5, v.id);
+        e.path = [{ x: 2.5, y: 2.5 }]; // stale stroll route away from home
+        e.hunger = 90;
+        e.stateTimer = 5;
+        const before = Math.hypot(e.x - 20.5, e.y - 20.5);
+        tick(ai, e, 8);
+        assert.strictEqual(e.state, 'rest');
+        const after = Math.hypot(e.x - 20.5, e.y - 20.5);
+        assert.ok(after < before - 2, `REST walks home (dist ${before.toFixed(1)} -> ${after.toFixed(1)})`);
+        assert.ok(!e.path.some((p) => p.x === 2.5 && p.y === 2.5), 'Old route was dropped');
+
+        // _moveToward recomputes when the requested goal moved > 1 tile from pathGoal
+        e.path = [{ x: 11, y: 11 }, { x: 12, y: 12 }];
+        e.pathGoal = { x: 12, y: 12 };
+        e.pathCooldown = 0;
+        e._moveToward(0.25, ai, 30.5, 10.5);
+        assert.ok(e.pathGoal && e.pathGoal.x === 30.5 && e.pathGoal.y === 10.5, 'pathGoal follows the new goal');
+    });
+});
+
+test('M14 Gatherers and builders give up unreachable targets and skip them for a while', () => {
+    withRandom(FIXED_RANDOM, () => {
+        const { w, ai } = makeFlatWorld(40);
+        w.getNightFactor = () => 0;
+        // Island at (5,5) ringed by deep water
+        for (let y = 2; y <= 8; y++) for (let x = 2; x <= 8; x++) w.getTile(x, y).type = TileType.DEEP_WATER;
+        w.getTile(5, 5).type = TileType.GRASS;
+        w.getTile(5, 5).resource = 'berry';
+        const v = new Village('human', 20, 20, w);
+        v.resources.food = 10;
+        addVillages(ai, v);
+        const e = adult(ai, 'human', 12.5, 12.5, v.id);
+        e.state = 'gather';
+        e.target = { kind: 'resource', resourceType: 'food', x: 5.5, y: 5.5 };
+        e.stateTimer = 99;
+        let gaveUp = -1;
+        for (let i = 0; i < 60 && gaveUp < 0; i++) {
+            e.hunger = 0;
+            tick(ai, e);
+            if (e.target?.x !== 5.5) gaveUp = (i + 1) * 0.25;
+        }
+        assert.ok(gaveUp > 0 && gaveUp <= 12, `gather target dropped after ${gaveUp}s`);
+        assert.ok(e._isSkippedTarget('t:5,5'), 'Unreachable tile is on the skip list');
+        for (let i = 0; i < 30; i++) {
+            const n = e._findNearestResource(ai, v);
+            assert.ok(!n || Math.floor(n.x) !== 5 || Math.floor(n.y) !== 5, 'Skipped tile is not picked again');
+        }
+
+        const bp = new Building(BuildingType.HOUSE, 5, 5, v.id, false);
+        v.buildings.push(bp);
+        const b = adult(ai, 'human', 12.5, 14.5, v.id);
+        b.state = 'build';
+        b.target = { kind: 'building', buildingId: bp.id, x: 5.5, y: 5.5 };
+        let quit = -1;
+        for (let i = 0; i < 60 && quit < 0; i++) {
+            b.hunger = 0;
+            tick(ai, b);
+            if (b.state !== 'build') quit = (i + 1) * 0.25;
+        }
+        assert.ok(quit > 0 && quit <= 12, `builder quit after ${quit}s`);
+        assert.ok(b._isSkippedTarget(`b:${bp.id}`));
+        b.state = 'build';
+        b.target = { kind: 'building', buildingId: bp.id, x: 5.5, y: 5.5 };
+        tick(ai, b);
+        assert.notStrictEqual(b.state, 'build', 'Skipped blueprint is not resumed');
+    });
+});
+
+test('M15 Resting citizens only eat carried food when hungry and keep resting', () => {
+    withRandom(FIXED_RANDOM, () => {
+        const { w, ai } = makeFlatWorld(40);
+        const v = new Village('human', 20, 20, w);
+        v.resources.food = 100;
+        addVillages(ai, v);
+        w.getNightFactor = () => 1;
+        const e = adult(ai, 'human', 10.5, 10.5, v.id);
+        e.inventory.food = 3;
+        e.hunger = 0;
+        e.memory.fatigue = 90;
+        e.state = 'gather';
+        for (let i = 0; i < 5; i++) {
+            tick(ai, e);
+            assert.strictEqual(e.state, 'rest');
+        }
+        assert.strictEqual(e.inventory.food, 3, 'No snacking at hunger ~0');
+
+        e.hunger = 60;
+        tick(ai, e);
+        assert.strictEqual(e.inventory.food, 2, 'Hungry sleeper eats one carried ration');
+        assert.strictEqual(e.state, 'rest', 'Eating does not end the rest');
+    });
+});
+
+test('M16 Herb/kelp harvests are carried as herb and deposited into village herb stock', () => {
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 20, 20, w);
+    addVillages(ai, v);
+    w.getTile(10, 10).resource = 'herb';
+    const e = adult(ai, 'human', 10.5, 10.5, v.id);
+    e.state = 'gather';
+    e.target = { kind: 'resource', resourceType: 'herb', x: 10.6, y: 10.6 };
+    e.stateTimer = 0;
+    e._stateGather(0.25, ai, v);
+    assert.ok(e.inventory.herb > 0, 'Herb harvested as herb');
+    assert.strictEqual(e.inventory.food, 0, 'Herb is not credited as food');
+
+    e.x = 20.5;
+    e.y = 20.5;
+    e.inventory.herb = 4;
+    const food0 = v.resources.food;
+    const herb0 = v.resources.herb;
+    e._stateGather(0.25, ai, v);
+    assert.strictEqual(v.resources.herb, herb0 + 4);
+    assert.strictEqual(v.resources.food, food0);
+    assert.strictEqual(e.inventory.herb, 0);
+});
+
+test('Hungry children go home and eat', () => {
+    withRandom(FIXED_RANDOM, () => {
+        const { w, ai } = makeFlatWorld(40);
+        w.getNightFactor = () => 0;
+        const v = new Village('human', 20, 20, w);
+        v.resources.food = 50;
+        addVillages(ai, v);
+        const kid = new Entity('human', 0, 0, v.id);
+        kid.age = 0;
+        ai._registerEntity(kid);
+        Object.assign(kid, restSpot(kid, v));
+        assert.ok(kid.isChild());
+        kid.hunger = 85;
+        tick(ai, kid, 6);
+        assert.ok(kid.hunger < 40, `child ate (hunger ${kid.hunger.toFixed(0)})`);
+        assert.ok(v.resources.food < 50, 'Village pantry was used');
+    });
+});
+
+test('M3 Every era has a buildable food producer; tier-6 Nursery/Greenhouse feed the city and get farm jobs', () => {
+    const measure = (type) => withRandom([0.01, 0.05, 0.11, 0.02], () => {
+        const { w, ai } = makeFlatWorld(40);
+        w.laws.expansion = false;
+        w.laws.hunger = false;
+        const v = new Village('human', 20, 20, w);
+        addVillages(ai, v);
+        adult(ai, 'human', 20.5, 20.5, v.id).hunger = 0;
+        if (type) v.buildings.push(new Building(type, 24, 20, v.id, true));
+        v.resources.food = 50;
+        for (let k = 0; k < 40; k++) ai.step(0.1);
+        return v.resources.food - 50;
+    });
+    const baseline = measure(null);
+    const foodTypes = Object.entries(BUILDING_ERA_RULES).filter(([, r]) => r.roleTag === 'food').map(([t]) => t);
+    const producers = foodTypes.filter((t) => measure(t) > baseline + 4);
+    assert.ok(producers.includes(BuildingType.NURSERY), 'Nursery (tier-6 Farm successor) produces food');
+    assert.ok(producers.includes(BuildingType.GREENHOUSE), 'Greenhouse produces food');
+    for (let tier = 1; tier <= MAX_TECH_TIER; tier++) {
+        assert.ok(producers.some((t) => isBuildingAllowedInTier(t, tier)), `tier ${tier} has a buildable food producer`);
+    }
+
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 20, 20, w);
+    addVillages(ai, v);
+    v.resources.food = 0;
+    v.population = 10;
+    v.buildings.push(new Building(BuildingType.NURSERY, 24, 20, v.id, true));
+    v.buildings.push(new Building(BuildingType.GREENHOUSE, 16, 20, v.id, true));
+    v.refreshTaskBoard(w);
+    const farmJobs = v.taskBoard.filter((j) => j.kind === 'farm');
+    assert.ok(farmJobs.some((j) => j.x === 24.5) && farmJobs.some((j) => j.x === 16.5), 'Task board sends farmers to Nursery & Greenhouse');
+});
+
+/** Village with everything needed to pass the tier 1 -> 2 gate. */
+function gateReadyVillage(w) {
+    const v = new Village('human', 20, 20, w);
+    v.population = 8;
+    v.resources.wood = 50;
+    v.resources.stone = 50;
+    v.hasBoats = true;
+    for (const [t, x] of [[BuildingType.CAMPFIRE, 14], [BuildingType.SCOUT_POST, 16], [BuildingType.HOUSE, 24], [BuildingType.HOUSE, 26]]) {
+        v.buildings.push(new Building(t, x, 14, v.id, true));
+    }
+    v.getRulerModifiers = () => ({ techMult: 1 });
+    return v;
+}
+
+test('M5 Tech points stop accumulating at the next era cost while a gate blocks', () => {
+    const { w } = makeFlatWorld(40);
+    const v = gateReadyVillage(w);
+    v.population = 2; // gate blocked
+    v.addTech(1000, w);
+    assert.strictEqual(v.techLevel, 1);
+    assert.strictEqual(v.techPoints, TECH_THRESHOLDS[1]);
+    v.addTech(500, w);
+    assert.strictEqual(v.techPoints, TECH_THRESHOLDS[1], 'Still capped');
+    v.population = 8; // gate opens
+    v.addTech(0, w);
+    assert.strictEqual(v.techLevel, 2, 'Advances exactly one era');
+    assert.strictEqual(v.techPoints, 0, 'No banked surplus to chain further eras');
+});
+
+test('M6 One era cost table drives both addTech and nextTechCost', () => {
+    assert.deepStrictEqual([...TECH_THRESHOLDS], [0, 45, 110, 210, 360, 580]);
+    const { w } = makeFlatWorld(40);
+    const v = gateReadyVillage(w);
+    for (let lvl = 1; lvl < MAX_TECH_TIER; lvl++) {
+        v.techLevel = lvl;
+        assert.strictEqual(v.nextTechCost, TECH_THRESHOLDS[lvl]);
+    }
+    v.techLevel = MAX_TECH_TIER;
+    assert.strictEqual(v.nextTechCost, 0);
+    v.techLevel = 1;
+    v.techPoints = 0;
+    v.addTech(TECH_THRESHOLDS[1] - 1, w);
+    assert.strictEqual(v.techLevel, 1, 'One point short of nextTechCost does not advance');
+    v.addTech(1, w);
+    assert.strictEqual(v.techLevel, 2, 'Reaching nextTechCost advances');
+});
+
+test('M19 Festival fires once per season instance, not every year of a 10-year season', () => {
+    const { w, ai } = makeFlatWorld(40);
+    w.laws.expansion = false;
+    w.laws.hunger = false;
+    const v = new Village('human', 20, 20, w);
+    addVillages(ai, v);
+    adult(ai, 'human', 20.5, 20.5, v.id);
+    w.getTile(v.centerX, v.centerY).season = RACES.human.favoredSeason;
+    w.seasonPhase = 0;
+    let festivals = 0;
+    const origLog = w.logEvent.bind(w);
+    w.logEvent = (icon, key, ...rest) => {
+        if (key === 'event.festival') festivals++;
+        return origLog(icon, key, ...rest);
+    };
+    withRandom(FIXED_RANDOM, () => {
+        for (let t = 0; t < 1200; t += 12) {
+            w.tickCount = t;
+            w.seasonTimer = t;
+            ai.step(0.1);
+        }
+        assert.strictEqual(festivals, 1, 'One festival across the whole 10-year season');
+        // Same season comes round again a full cycle later -> new instance, new festival
+        w.tickCount = 4800;
+        w.seasonTimer = 0;
+        ai.step(0.1);
+        assert.strictEqual(festivals, 2);
+    });
+});
+
+test('M9 Force War never sets a kingdom against its own cities', () => {
+    const { w, ai } = makeFlatWorld(60);
+    const orc = new Village('orc', 8, 15, w);
+    const hum = new Village('human', 40, 15, w);
+    const elf = new Village('elf', 25, 45, w);
+    addVillages(ai, orc, hum, elf);
+    ai._conquerVillage(hum, orc, []);
+    assert.strictEqual(orc.kingdomId, hum.kingdomId);
+    const gp = new GodPowers(w, ai, { spawnExplosion() {}, spawnHealSparkles() {} }, null);
+    gp._forceWar(0, 0);
+    assert.strictEqual(orc.isAtWarWith(hum.id), false);
+    assert.strictEqual(hum.isAtWarWith(orc.id), false);
+    assert.strictEqual(orc.isAtWarWith(elf.id), true, 'Different kingdoms still go to war');
+});
+
+test('M11/M18 Merged and conquered cities adopt the new kingdom\'s relations, trust, feuds and doctrine', () => {
+    // Conquest
+    {
+        const { w, ai } = makeFlatWorld(60);
+        const captor = new Village('orc', 8, 15, w);
+        const city = new Village('human', 40, 15, w);
+        const third = new Village('elf', 25, 45, w);
+        addVillages(ai, captor, city, third);
+        captor.trust = new Map([[third.kingdomId, -80]]);
+        captor.bloodFeuds = new Set([third.kingdomId]);
+        captor.doctrine = 'blood_hegemon';
+        city.trust = new Map([[third.kingdomId, 90], [captor.kingdomId, -100]]);
+        city.bloodFeuds = new Set([captor.kingdomId]);
+        city.doctrine = 'diplomatic';
+        ai._conquerVillage(city, captor, []);
+        assert.deepStrictEqual([...city.trust], [[third.kingdomId, -80]]);
+        assert.deepStrictEqual([...city.bloodFeuds], [third.kingdomId]);
+        assert.strictEqual(city.doctrine, 'blood_hegemon');
+        assert.notStrictEqual(city.trust, captor.trust, 'Copied, not shared');
+    }
+    // Peaceful confederation
+    {
+        const { w, ai } = makeFlatWorld(80);
+        const big = new Village('human', 15, 15, w);
+        const small = new Village('elf', 40, 15, w);
+        const far = new Village('dwarf', 70, 70, w);
+        addVillages(ai, big, small, far);
+        big.doctrine = 'diplomatic';
+        big.techLevel = 2;
+        big.population = 30;
+        small.population = 5;
+        big.isBorderSaturated = () => true;
+        big.trust = new Map([[small.kingdomId, 90], [far.kingdomId, 10]]);
+        small.trust = new Map([[far.kingdomId, -90]]);
+        small.bloodFeuds = new Set([far.kingdomId]);
+        small.doctrine = 'blood_hegemon';
+        small.setRelation(far.id, 'war');
+        far.setRelation(small.id, 'war');
+        withRandom(FIXED_RANDOM, () => ai._updateImperialGeopolitics());
+        assert.strictEqual(small.kingdomId, big.kingdomId, 'Merged');
+        assert.strictEqual(small.getRelation(far.id), big.getRelation(far.id), 'Relation mirrors the absorbing kingdom');
+        assert.strictEqual(far.getRelation(small.id), 'peace');
+        assert.strictEqual(small.getRelation(big.id), 'peace');
+        assert.strictEqual(small.getTrust(far.kingdomId), big.getTrust(far.kingdomId));
+        assert.strictEqual(small.bloodFeuds.size, 0);
+        assert.strictEqual(small.doctrine, 'diplomatic');
+    }
+});
+
+test('M13 Overland convoy only pays supplies when a colony is actually founded', () => {
+    const setup = () => {
+        const { w, ai } = makeFlatWorld(60);
+        w.laws.expansion = true;
+        const v = new Village('human', 15, 30, w);
+        addVillages(ai, v);
+        for (let i = 0; i < 6; i++) adult(ai, 'human', 15.5 + (i % 3), 30.5 + Math.floor(i / 3), v.id);
+        v.population = 10;
+        v.resources.food = 50;
+        v.resources.wood = 50;
+        ai._findColonizationTarget = () => ({ x: 45, y: 30 });
+        return { w, ai, v };
+    };
+    withRandom(FIXED_RANDOM, () => {
+        const a = setup();
+        a.ai._settleExpedition = () => null;
+        a.ai._tryOverseasColonization();
+        assert.strictEqual(a.v.resources.wood, 50, 'Failed settlement keeps wood');
+        assert.strictEqual(a.v.resources.food, 50, 'Failed settlement keeps food');
+
+        const b = setup();
+        b.ai._tryOverseasColonization();
+        assert.strictEqual(b.ai.villages.length, 2, 'Colony founded');
+        assert.strictEqual(b.v.resources.wood, 40);
+        assert.strictEqual(b.v.resources.food, 38);
+    });
+});
+
+// ===================== Save/load robustness (logic-review phase 4) =====================
+
+const fakeEngine = (w, ai) => ({ world: w, ai, camera: { fitToWorld() {} } });
+
+/** Builds a lived-in world: villages, buildings, homes/jobs, a war, a crewed warship and paved/stilted/cleared tiles. */
+function buildLivedInWorld() {
+    const w = new World(60, 60, 16);
+    w.generate('continents', 4242);
+    const ai = new AISystem(w, null);
+    ai.seedStarterWorld();
+    for (let i = 0; i < 700; i++) {
+        w.step();
+        ai.step(0.15);
+        if (i === 200) {
+            for (const a of ai.villages) for (const b of ai.villages) if (a.kingdomId !== b.kingdomId) a.setRelation(b.id, 'war');
+        }
+    }
+    // Guarantee at least two independent kingdoms at war, whatever the simulation produced.
+    while (new Set(ai.villages.map((v) => v.kingdomId)).size < 2) {
+        let spot = null;
+        for (let y = 2; y < 58 && !spot; y++) for (let x = 2; x < 58 && !spot; x++) {
+            const t = w.getTile(x, y);
+            if (t.isLand() && t.type !== TileType.LAVA && t.zoneOwner === null) spot = { x, y };
+        }
+        if (!spot) { spot = { x: 30, y: 30 }; w.getTile(30, 30).type = TileType.GRASS; w.getTile(30, 30).zoneOwner = null; }
+        const nv = new Village(RaceId.ORC, spot.x, spot.y, w);
+        addVillages(ai, nv);
+    }
+    const a = ai.villages[0];
+    const b = ai.villages.find((v) => v.kingdomId !== a.kingdomId);
+    declareWar(a, b);
+    a.doctrine = 'diplomatic';
+    a.bloodFeuds.add(b.kingdomId);
+    a.warTargetVillageId = b.id;
+    a.warTimer = 33.5;
+    b.captureProgress = 41;
+    b.capturingKingdomId = a.kingdomId;
+    a.festivalSeason = 1200;
+    a.activeDefense = 'fortress_stand';
+    a.adjustTrust(b.kingdomId, -30);
+
+    // Citizens with homes & jobs, a resting sleeper with herbs, an archer militia
+    const house = new Building(BuildingType.HOUSE, a.centerX + 1, a.centerY, a.id, true);
+    const farm = new Building(BuildingType.FARM, a.centerX - 1, a.centerY, a.id, true);
+    a.buildings.push(house, farm);
+    const citizens = [0, 1, 2, 3].map((i) => {
+        const e = new Entity(a.race, a.centerX + 0.5 + i * 0.2, a.centerY + 0.5, a.id);
+        e.age = e.maxAge * 0.3;
+        ai._registerEntity(e) || (ai.entities.push(e), ai.entityMap.set(e.id, e));
+        return e;
+    });
+    citizens[0].homeBuildingId = house.id;
+    citizens[0].workBuildingId = farm.id;
+    citizens[0].state = EntityState.REST;
+    citizens[0].memory.restReason = 'sleep';
+    citizens[0].memory.fatigue = 64;
+    citizens[0].inventory.herb = 3;
+    citizens[1].homeBuildingId = house.id;
+    citizens[1].role = 'soldier';
+    citizens[1].unitClass = CombatClass.ARCHER;
+    citizens[2].isMilitia = true;
+    citizens[2].spouseId = citizens[3].id;
+    citizens[3].spouseId = citizens[2].id;
+
+    // Crewed warship on water near village a
+    let water = null;
+    for (let r = 1; r < 60 && !water; r++) {
+        for (let dy = -r; dy <= r && !water; dy++) for (let dx = -r; dx <= r && !water; dx++) {
+            const t = w.getTile(a.centerX + dx, a.centerY + dy);
+            if (t && t.isWater()) water = { x: a.centerX + dx + 0.5, y: a.centerY + dy + 0.5 };
+        }
+    }
+    const ship = new Vessel(a.race, 'warship', a.id, water.x, water.y);
+    ship.state = 'outbound';
+    ship.hp = 211;
+    ship.targetVillageId = b.id;
+    ship.beachhead = { x: b.centerX, y: b.centerY };
+    ship.bombardTimer = 1.5;
+    ship.board(citizens[1].id);
+    citizens[1].onVesselId = ship.id;
+    ai.vessels.push(ship);
+
+    // Tile flags & chronicle
+    w.getTile(1, 1).paved = 2;
+    w.getTile(2, 1).cleared = true;
+    w.getTile(3, 1).hasStilts = true;
+    w.logEvent('⚔', 'event.war', 'phase4-marker', 5, 6);
+    w.ageTimer = 777;
+    return { w, ai, a, b, citizens, ship, house, farm };
+}
+
+/** Canonical form of a save: ids replaced by list ordinals, dangling refs dropped the way the loader drops them. */
+function canonicalSave(snap) {
+    const s = JSON.parse(JSON.stringify(snap));
+    delete s.savedAt;
+    const vOrd = new Map(s.villages.map((v, i) => [v.id, `v${i}`]));
+    const bOrd = new Map();
+    s.villages.forEach((v) => v.buildings.forEach((b) => bOrd.set(b.id, `b${bOrd.size}`)));
+    const eOrd = new Map(s.entities.map((e, i) => [e.id, `e${i}`]));
+    const live = new Set(s.villages.map((v) => vOrd.get(v.kingdomId) ?? vOrd.get(v.id)));
+    const V = (id) => vOrd.get(id) ?? null;
+    const K = (id) => (live.has(V(id)) ? V(id) : null);
+    const E = (id) => eOrd.get(id) ?? null;
+    const B = (id) => bOrd.get(id) ?? null;
+    for (const v of s.villages) {
+        v.id = V(v.id);
+        v.kingdomId = V(v.kingdomId) ?? v.id;
+        v.diplomacy = v.diplomacy.map(([k, st]) => [V(k), st]).filter(([k]) => k !== null && k !== v.id);
+        v.trust = v.trust.map(([k, sc]) => [K(k), sc]).filter(([k]) => k !== null);
+        v.bloodFeuds = v.bloodFeuds.map(K).filter((k) => k !== null);
+        v.warTargetVillageId = V(v.warTargetVillageId);
+        v.reliefTargetVillageId = V(v.reliefTargetVillageId);
+        v.capturingKingdomId = K(v.capturingKingdomId);
+        if (v.capturingKingdomId === null) v.captureProgress = 0;
+        v.leaderId = E(v.leaderId);
+        v.lastLeaderId = E(v.lastLeaderId);
+        for (const b of v.buildings) b.id = B(b.id);
+    }
+    for (const e of s.entities) {
+        e.id = E(e.id);
+        e.villageId = V(e.villageId);
+        e.spouseId = E(e.spouseId);
+        e.parentIds = e.parentIds.map(E).filter((x) => x !== null);
+        e.homeBuildingId = B(e.homeBuildingId);
+        e.workBuildingId = B(e.workBuildingId);
+        e.corralId = B(e.corralId);
+    }
+    s.vessels.forEach((sv, i) => {
+        sv.id = `s${i}`;
+        sv.villageId = V(sv.villageId);
+        sv.targetVillageId = V(sv.targetVillageId);
+        sv.passengers = sv.passengers.map(E);
+    });
+    return s;
+}
+
+/** Full fingerprint of the live world: serialized state + derived tile fields + object identities. */
+function liveFingerprint(w, ai) {
+    const snap = SaveManager.serialize(fakeEngine(w, ai));
+    delete snap.savedAt;
+    const tiles = [];
+    for (let y = 0; y < w.height; y++) for (let x = 0; x < w.width; x++) {
+        const t = w.tiles[y][x];
+        tiles.push(`${t.type}|${t.zoneOwner}|${t.paved}|${t.hasStilts}|${t.cleared}|${t.moisture}|${t.vegetation}|${t.temperature}|${t.resourceAmount}|${t.blood}`);
+    }
+    return {
+        json: JSON.stringify(snap),
+        tiles: tiles.join(';'),
+        refs: [ai.entities.slice(), ai.villages.slice(), ai.vessels.slice(), w.majorEvents],
+        lava: w.lavaTiles.size,
+    };
+}
+
+/** Temporarily installs an in-memory localStorage. */
+function withFakeStorage(entries, fn) {
+    const had = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const store = new Map(Object.entries(entries));
+    const fake = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+    };
+    Object.defineProperty(globalThis, 'localStorage', { value: fake, configurable: true, writable: true });
+    try {
+        return fn(store);
+    } finally {
+        if (had) Object.defineProperty(globalThis, 'localStorage', had);
+        else delete globalThis.localStorage;
+    }
+}
+
+test('H11/M7/M8 Full-state save round-trip restores every saved field, references, id counters & invariants', () => {
+    const { w, ai, a, citizens, ship } = buildLivedInWorld();
+    assert.deepStrictEqual(ai.checkInvariants(), [], 'source world is consistent');
+    const saved = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(w, ai))));
+    assert.strictEqual(saved.version, SAVE_VERSION);
+
+    // Load into a fresh world whose tiles carry stale flags from "another" game
+    const w2 = new World(60, 60, 16);
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 60; x++) {
+        const t = w2.getTile(x, y);
+        t.paved = 3; t.hasStilts = true; t.cleared = true;
+    }
+    w2.logEvent('x', 'event.war', 'stale-event');
+    const ai2 = new AISystem(w2, null);
+    SaveManager.deserialize(fakeEngine(w2, ai2), saved);
+
+    const resaved = SaveManager.serialize(fakeEngine(w2, ai2));
+    assert.deepStrictEqual(canonicalSave(resaved), canonicalSave(saved), 'Normalized snapshot survives save -> load -> save');
+
+    // Specific new fields
+    const ra = ai2.villages[ai.villages.indexOf(a)];
+    assert.strictEqual(ra.doctrine, 'diplomatic');
+    assert.strictEqual(ra.warTimer, 33.5);
+    assert.strictEqual(ra.festivalSeason, 1200);
+    assert.strictEqual(ra.activeDefense, 'fortress_stand');
+    assert.ok(ra.bloodFeuds.size >= 1 && ra.warTargetVillageId !== null && ai2.villageMap.has(ra.warTargetVillageId));
+    const rb = ai2.villageMap.get(ra.warTargetVillageId);
+    assert.strictEqual(rb.captureProgress, 41);
+    assert.strictEqual(rb.capturingKingdomId, ra.kingdomId);
+    const idx = (e) => ai.entities.indexOf(e);
+    const [r0, r1, r2, r3] = citizens.map((e) => ai2.entities[idx(e)]);
+    const buildingById = new Map();
+    for (const v of ai2.villages) for (const b of v.buildings) buildingById.set(b.id, b);
+    assert.strictEqual(buildingById.get(r0.homeBuildingId)?.type, BuildingType.HOUSE, 'home remapped to restored house');
+    assert.strictEqual(buildingById.get(r0.workBuildingId)?.type, BuildingType.FARM, 'work remapped to restored farm');
+    assert.strictEqual(r1.homeBuildingId, r0.homeBuildingId, 'shared home stays shared');
+    assert.strictEqual(r0.state, EntityState.REST);
+    assert.strictEqual(r0.memory.restReason, 'sleep');
+    assert.strictEqual(r0.memory.fatigue, 64);
+    assert.strictEqual(r0.inventory.herb, 3);
+    assert.strictEqual(r1.unitClass, CombatClass.ARCHER);
+    assert.strictEqual(r2.isMilitia, true);
+    assert.strictEqual(r2.spouseId, r3.id);
+    assert.strictEqual(r0.maxAge, Number(citizens[0].maxAge.toFixed(2)), 'lifespan persists');
+    const rship = ai2.vessels[ai.vessels.indexOf(ship)];
+    assert.strictEqual(rship.kind, 'warship');
+    assert.strictEqual(rship.hp, 211);
+    assert.strictEqual(rship.state, 'outbound');
+    assert.deepStrictEqual(rship.passengers, [r1.id]);
+    assert.strictEqual(r1.onVesselId, rship.id);
+    assert.strictEqual(rship.targetVillageId, rb.id);
+    assert.strictEqual(w2.getTile(1, 1).paved, 2);
+    assert.strictEqual(w2.getTile(2, 1).cleared, true);
+    assert.strictEqual(w2.getTile(3, 1).hasStilts, true);
+    assert.strictEqual(w2.getTile(5, 5).paved, w.getTile(5, 5).paved, 'stale paving cleared');
+    assert.strictEqual(w2.getTile(5, 5).hasStilts, w.getTile(5, 5).hasStilts, 'stale stilts cleared');
+    assert.strictEqual(w2.ageTimer, 777);
+    assert.ok(w2.majorEvents.some((ev) => ev.payload === 'phase4-marker'));
+    assert.ok(!w2.majorEvents.some((ev) => ev.payload === 'stale-event'), 'stale chronicle replaced');
+    assert.strictEqual(w2.events, w2.majorEvents);
+
+    // Id counters: new objects never collide with restored ones
+    const maxE = Math.max(...ai2.entities.map((e) => e.id));
+    const maxV = Math.max(...ai2.villages.map((v) => v.id));
+    const maxB = Math.max(...buildingById.keys());
+    assert.ok(new Entity('human', 1, 1).id > maxE);
+    assert.ok(new Building(BuildingType.HOUSE, 1, 1, 1).id > maxB);
+    assert.ok(new Village('human', 1, 1, { getTile: () => null, markDirty() {} }).id > maxV);
+
+    assert.deepStrictEqual(ai2.checkInvariants(), [], 'restored world is consistent');
+    for (let i = 0; i < 200; i++) {
+        w2.step();
+        ai2.step(0.15);
+    }
+    assert.deepStrictEqual(ai2.checkInvariants(), [], 'restored world stays consistent while simulating');
+});
+
+test('H11 Corrupt or foreign saves are rejected and leave the running world untouched', () => {
+    const { w, ai } = buildLivedInWorld();
+    const good = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(w, ai))));
+    const text = JSON.stringify(good);
+    // Load into a different live world so a partial swap would be visible
+    const { w: lw, ai: lai } = makeFlatWorld(60);
+    const lv = new Village('elf', 20, 20, lw);
+    addVillages(lai, lv);
+    adult(lai, 'elf', 20.5, 21.5, lv.id);
+    lw.getTile(0, 0).paved = 1;
+    lw.logEvent('x', 'event.war', 'live-marker');
+    const before = liveFingerprint(lw, lai);
+
+    const mutate = (fn) => {
+        const d = JSON.parse(text);
+        fn(d);
+        return d;
+    };
+    const bad = {
+        'bad version': mutate((d) => { d.version = 999; }),
+        'string version': mutate((d) => { d.version = 'v5'; }),
+        'unknown village race': mutate((d) => { d.villages[d.villages.length - 1].race = 'nonexistent'; }),
+        'unknown entity race': mutate((d) => { d.entities[d.entities.length - 1].race = 'martian'; }),
+        'NaN resource': mutate((d) => { d.villages[0].resources.food = NaN; }),
+        'string hp': mutate((d) => { d.entities[0].hp = 'abc'; }),
+        'infinite tech points': mutate((d) => { d.villages[0].techPoints = Infinity; }),
+        'out-of-bounds tile key': mutate((d) => { d.villages[0].tiles.push('999,999'); }),
+        'malformed tile key': mutate((d) => { d.villages[0].tiles.push(123); }),
+        'out-of-bounds resource index': mutate((d) => { d.world.resources.push([60 * 60 + 5, 'gold', 2]); }),
+        'unknown tile type': mutate((d) => { d.world.types[7] = 99; }),
+        'unknown building type': mutate((d) => { d.villages[0].buildings.push({ id: 987654, type: 'death_star', x: 3, y: 3, constructed: true }); }),
+        'building out of bounds': mutate((d) => { d.villages[0].buildings[0].x = -4; }),
+        'dangling home building': mutate((d) => { d.entities[0].homeBuildingId = 424242; }),
+        'dangling entity village': mutate((d) => { d.entities[0].villageId = 424242; }),
+        'dangling passenger': mutate((d) => { d.vessels[0].passengers.push(424242); }),
+        'duplicate village id': mutate((d) => { d.villages[1].id = d.villages[0].id; }),
+        'wrong grid size': mutate((d) => { d.world.width = 61; }),
+        'truncated terrain': mutate((d) => { d.world.types.length = 100; }),
+        'not an object': 42,
+    };
+    for (const [label, payload] of Object.entries(bad)) {
+        assert.throws(() => SaveManager.deserialize(fakeEngine(lw, lai), payload), (err) => err instanceof Error, `${label} must be rejected`);
+        const after = liveFingerprint(lw, lai);
+        assert.strictEqual(after.json, before.json, `${label}: live state unchanged`);
+        assert.strictEqual(after.tiles, before.tiles, `${label}: live tiles unchanged`);
+        assert.strictEqual(after.lava, before.lava, `${label}: lava set unchanged`);
+        after.refs.forEach((r, i) => {
+            if (Array.isArray(r) && i < 3) assert.ok(r.length === before.refs[i].length && r.every((x, k) => x === before.refs[i][k]), `${label}: same live objects`);
+        });
+        assert.strictEqual(lw.majorEvents, before.refs[3], `${label}: chronicle untouched`);
+    }
+    // Truncated JSON through the localStorage path: surfaces as an error, not as "no save"
+    withFakeStorage({ worldbox_mini_save_v1: text.slice(0, Math.floor(text.length / 2)) }, () => {
+        assert.throws(() => SaveManager.loadFromLocalStorage(fakeEngine(lw, lai)), (err) => err.code !== 'NO_SAVE');
+    });
+    withFakeStorage({}, () => {
+        assert.throws(() => SaveManager.loadFromLocalStorage(fakeEngine(lw, lai)), (err) => err.code === 'NO_SAVE');
+    });
+    assert.strictEqual(liveFingerprint(lw, lai).json, before.json, 'storage failures leave the world intact');
+    assert.deepStrictEqual(lai.checkInvariants(), []);
+
+    // The pristine payload still loads into the same world afterwards
+    SaveManager.deserialize(fakeEngine(lw, lai), JSON.parse(text));
+    assert.strictEqual(lai.villages.length, good.villages.length);
+    assert.deepStrictEqual(lai.checkInvariants(), []);
+});
+
+test('H11 Newest stored save wins by savedAt; autosave failure is reported, not thrown', () => {
+    const { w, ai } = makeFlatWorld(30);
+    addVillages(ai, new Village('human', 10, 10, w));
+    const snap = SaveManager.serialize(fakeEngine(w, ai));
+    const older = JSON.stringify({ ...snap, savedAt: '2026-01-01T00:00:00.000Z', world: { ...snap.world, tickCount: 111 } });
+    const newer = JSON.stringify({ ...snap, savedAt: '2026-06-01T00:00:00.000Z', world: { ...snap.world, tickCount: 222 } });
+    withFakeStorage({ worldbox_mini_save_v1: older, re_rinascita_autosave_v1: newer }, () => {
+        SaveManager.loadFromLocalStorage(fakeEngine(w, ai));
+        assert.strictEqual(w.tickCount, 222, 'autosave is newer');
+    });
+    withFakeStorage({ worldbox_mini_save_v1: newer, re_rinascita_autosave_v1: older }, () => {
+        SaveManager.loadFromLocalStorage(fakeEngine(w, ai));
+        assert.strictEqual(w.tickCount, 222, 'manual save is newer');
+    });
+    withFakeStorage({ worldbox_mini_save_v1: newer, re_rinascita_autosave_v1: '{"trunc' }, () => {
+        assert.strictEqual(SaveManager.readLatestRaw(), newer, 'a parseable save beats a corrupt one');
+    });
+    withFakeStorage({}, (store) => {
+        globalThis.localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+        const warn = console.warn;
+        let warned = 0;
+        console.warn = () => { warned++; };
+        try {
+            assert.strictEqual(SaveManager.saveAutosave(fakeEngine(w, ai)), false);
+        } finally {
+            console.warn = warn;
+        }
+        assert.strictEqual(warned, 1, 'autosave failure is logged');
+        assert.strictEqual(store.size, 0);
+    });
+});
+
+test('M7/M8 Old-format (v4) saves without the new fields still load with sane defaults', () => {
+    const { w, ai, citizens } = buildLivedInWorld();
+    const v4 = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(w, ai))));
+    v4.version = 4;
+    for (const k of ['ageTimer', 'amounts', 'paved', 'stilts', 'cleared', 'majorEvents', 'activityEvents']) delete v4.world[k];
+    for (const v of v4.villages) {
+        for (const k of ['doctrine', 'bloodFeuds', 'warTargetVillageId', 'reliefTargetVillageId', 'warTimer', 'captureProgress',
+            'capturingKingdomId', 'activeDefense', 'lastTacticId', 'festivalSeason', 'timers', 'exploredCells', 'leaderId']) delete v[k];
+        for (const b of v.buildings) delete b.id;
+    }
+    for (const e of v4.entities) {
+        for (const k of ['maxAge', 'corralId', 'routedTimer', 'unitClass', 'isMilitia', 'armor', 'resting', 'restReason', 'fatigue', 'morale']) delete e[k];
+        delete e.inventory.herb;
+    }
+    for (const s of v4.vessels) {
+        for (const k of ['id', 'timer', 'hp', 'facing', 'passengers', 'targetVillageId', 'beachhead', 'bombardTimer', 'targetResource', 'targetLand']) delete s[k];
+    }
+
+    const w2 = new World(60, 60, 16);
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 60; x++) {
+        const t = w2.getTile(x, y);
+        t.paved = 3; t.hasStilts = true; t.cleared = true;
+    }
+    w2.ageTimer = 999;
+    w2.logEvent('x', 'event.war', 'stale-event');
+    const ai2 = new AISystem(w2, null);
+    SaveManager.deserialize(fakeEngine(w2, ai2), v4);
+
+    let flagged = 0;
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 60; x++) {
+        const t = w2.getTile(x, y);
+        if (t.paved || t.hasStilts || t.cleared) flagged++;
+    }
+    assert.strictEqual(flagged, 0, 'stale paved/stilts/cleared flags are reset');
+    assert.strictEqual(w2.ageTimer, 0);
+    assert.deepStrictEqual(w2.majorEvents, [], 'stale chronicle reset');
+    assert.strictEqual(ai2.villages.length, v4.villages.length);
+    assert.strictEqual(ai2.entities.length, v4.entities.length);
+    for (const v of ai2.villages) {
+        assert.ok(typeof v.doctrine === 'string' && v.doctrine.length > 0, 'doctrine defaults');
+        assert.strictEqual(v.warTimer, 0);
+        assert.strictEqual(v.captureProgress, 0);
+        assert.strictEqual(v.festivalSeason, -1);
+        assert.strictEqual(v.bloodFeuds.size, 0);
+    }
+    for (const e of ai2.entities) {
+        assert.strictEqual(e.homeBuildingId, null, 'pre-v5 building ids cannot be resolved: citizens re-home');
+        assert.strictEqual(e.workBuildingId, null);
+        assert.strictEqual(e.inventory.herb, 0);
+        assert.strictEqual(e.isMilitia, false);
+        assert.strictEqual(e.unitClass, null);
+        assert.ok(Number.isFinite(e.maxAge) && e.maxAge > 0);
+    }
+    const r0 = ai2.entities[ai.entities.indexOf(citizens[0])];
+    assert.strictEqual(r0.state, EntityState.IDLE);
+    assert.strictEqual(ai2.vessels.length, v4.vessels.length);
+    assert.ok(ai2.vessels.every((s) => s.passengers.length === 0 && s.hp === s.maxHp));
+    assert.deepStrictEqual(ai2.checkInvariants(), []);
+    for (let i = 0; i < 150; i++) {
+        w2.step();
+        ai2.step(0.15);
+    }
+    assert.deepStrictEqual(ai2.checkInvariants(), []);
+});
+
+// ===================== Foundations (logic-review phase 5): seeded RNG, per-world ids =====================
+
+/** Builds a generated world + starter population from a seed; Math.random is replaced by `mathRandom` throughout. */
+function seededRun(seed, ticks, mathRandom) {
+    const orig = Math.random;
+    Math.random = mathRandom;
+    try {
+        const w = new World(80, 80, 16);
+        w.generate('continents', seed);
+        const ai = new AISystem(w, null);
+        ai.seedStarterWorld();
+        return { w, ai };
+    } finally {
+        Math.random = orig;
+    }
+}
+
+function stepRun(run, ticks, mathRandom) {
+    const orig = Math.random;
+    Math.random = mathRandom;
+    try {
+        for (let i = 0; i < ticks; i++) {
+            run.w.step();
+            run.ai.step(0.15);
+        }
+    } finally {
+        Math.random = orig;
+    }
+}
+
+function simSnapshot({ w, ai }) {
+    const snap = SaveManager.serialize(fakeEngine(w, ai));
+    delete snap.savedAt;
+    return JSON.stringify(snap);
+}
+
+test('Determinism: same seed + fixed dt -> identical world, independent of Math.random and of a second interleaved world', () => {
+    // Different Math.random streams prove simulation logic never reads Math.random (only render/VFX/audio may).
+    const lowRand = () => 0.11;
+    let k = 0;
+    const cycRand = () => [0.93, 0.07, 0.51][k++ % 3];
+    const a = seededRun(4242, 0, lowRand);
+    const b = seededRun(4242, 0, cycRand);
+    assert.strictEqual(simSnapshot(a), simSnapshot(b), 'starter worlds match');
+    // Interleave the two worlds tick-by-tick in chunks: each must consume only its own RNG stream & id counters.
+    for (let chunk = 0; chunk < 12; chunk++) {
+        stepRun(a, 25, lowRand);
+        stepRun(b, 25, cycRand);
+    }
+    assert.ok(a.ai.entities.length > 10 && a.ai.villages.length > 0, 'the run actually simulated a living world');
+    assert.strictEqual(simSnapshot(a), simSnapshot(b), 'worlds stay identical after 300 ticks');
+    assert.deepStrictEqual(a.ai.checkInvariants(), []);
+
+    const c = seededRun(777, 0, lowRand);
+    stepRun(c, 50, lowRand);
+    const a2 = seededRun(4242, 0, lowRand);
+    stepRun(a2, 50, lowRand);
+    assert.notStrictEqual(simSnapshot(c), simSnapshot(a2), 'a different seed gives a different world');
+});
+
+test('Determinism: RNG state is saved and restored (old saves without it reseed)', () => {
+    const run = seededRun(99, 0, Math.random);
+    stepRun(run, 60, Math.random);
+    const saved = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(run.w, run.ai))));
+    assert.ok(Number.isInteger(saved.world.rngState), 'rngState serialized');
+    const w2 = new World(80, 80, 16);
+    const ai2 = new AISystem(w2, null);
+    SaveManager.deserialize(fakeEngine(w2, ai2), saved);
+    assert.strictEqual(w2.rng.state >>> 0, saved.world.rngState);
+    assert.strictEqual(w2.rng.next(), run.w.rng.next(), 'restored stream continues where the saved one was');
+    // Legacy payload: no rngState -> reseeded deterministically, still loads
+    const legacy = JSON.parse(JSON.stringify(saved));
+    delete legacy.world.rngState;
+    const w3 = new World(80, 80, 16);
+    const ai3 = new AISystem(w3, null);
+    SaveManager.deserialize(fakeEngine(w3, ai3), legacy);
+    assert.ok(Number.isInteger(w3.rng.state));
+    // Corrupt rngState is rejected without touching the live world
+    const bad = JSON.parse(JSON.stringify(saved));
+    bad.world.rngState = -5;
+    const before = w3.rng.state;
+    assert.throws(() => SaveManager.deserialize(fakeEngine(w3, ai3), bad));
+    assert.strictEqual(w3.rng.state, before);
+});
+
+test('Id counters are per world: reset on a new world, advanced past loaded ids, never shared between worlds', () => {
+    const run = seededRun(31337, 0, Math.random);
+    stepRun(run, 120, Math.random);
+    const firstIds = run.ai.entities.map((e) => e.id);
+    assert.strictEqual(Math.min(...firstIds), 1, 'a new world starts entity ids at 1');
+    // A second world in the same process starts from 1 as well (counters are not module-global)
+    const other = seededRun(31337, 0, Math.random);
+    assert.strictEqual(Math.min(...other.ai.entities.map((e) => e.id)), 1);
+    // Regenerating resets counters
+    run.w.generate('continents', 5);
+    run.ai.seedStarterWorld();
+    assert.strictEqual(Math.min(...run.ai.entities.map((e) => e.id)), 1);
+    assert.strictEqual(run.ai.ids.entity, run.ai.entities.length + 1);
+    // Load: counters continue after the restored (compacted) ids
+    stepRun(other, 120, Math.random);
+    const saved = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(other.w, other.ai))));
+    SaveManager.deserialize(fakeEngine(run.w, run.ai), saved);
+    const maxE = Math.max(...run.ai.entities.map((e) => e.id));
+    const maxV = Math.max(0, ...run.ai.villages.map((v) => v.id));
+    assert.strictEqual(maxE, run.ai.entities.length, 'loaded entity ids are compact 1..N');
+    assert.ok(run.ai.ids.entity > maxE && run.ai.ids.village > maxV);
+    const e = run.ai.spawnEntity('sheep', run.ai.entities[0].x, run.ai.entities[0].y);
+    if (e) assert.ok(e.id > maxE && run.ai.entityMap.get(e.id) === e);
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

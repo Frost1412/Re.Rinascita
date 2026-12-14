@@ -3,7 +3,7 @@
  * fixed 20 Hz simulation tick accumulator, time scaling, tool state, and UI hooks.
  */
 
-import { CONFIG, TileType } from './config.js?v=26.0';
+import { CONFIG, TileType } from './config.js';
 import { World } from './world.js?v=26.0';
 import { Camera } from './camera.js';
 import { Input } from './input.js';

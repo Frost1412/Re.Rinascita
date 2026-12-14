@@ -294,6 +294,8 @@ export const DICTIONARY = Object.freeze({
         'toast.saveFailed': 'Save failed',
         'toast.importFailed': 'Import failed',
         'toast.noSave': 'No saved world found in LocalStorage.',
+        'toast.loadFailed': 'Load failed — the save is corrupt or incompatible; current world kept',
+        'toast.autosaveFailed': 'Autosave failed (storage full?)',
 
         // WorldBox Ages, Laws, Traits, Roles & History
         'age.hope': 'Age of Hope',
@@ -797,6 +799,8 @@ export const DICTIONARY = Object.freeze({
         'toast.saveFailed': 'Lưu thất bại',
         'toast.importFailed': 'Nhập thất bại',
         'toast.noSave': 'Chưa có bản lưu trong LocalStorage.',
+        'toast.loadFailed': 'Tải thất bại — bản lưu bị hỏng hoặc không tương thích; giữ nguyên thế giới hiện tại',
+        'toast.autosaveFailed': 'Tự động lưu thất bại (bộ nhớ đầy?)',
 
         // WorldBox Ages, Laws, Traits, Roles & History
         'age.hope': 'Kỷ Nguyên Hy Vọng',
@@ -1300,6 +1304,8 @@ export const DICTIONARY = Object.freeze({
         'toast.saveFailed': 'Salvataggio fallito',
         'toast.importFailed': 'Importazione fallita',
         'toast.noSave': 'Nessun salvataggio trovato in LocalStorage.',
+        'toast.loadFailed': 'Caricamento fallito — salvataggio corrotto o incompatibile; mondo attuale mantenuto',
+        'toast.autosaveFailed': 'Salvataggio automatico fallito (memoria piena?)',
 
         // WorldBox Ages, Laws, Traits, Roles & History
         'age.hope': 'Era della Speranza',

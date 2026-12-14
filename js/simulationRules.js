@@ -11,6 +11,7 @@
  */
 
 import { TileType } from './config.js';
+import { simRandom } from './simContext.js';
 
 const ORTHO_DIRS = Object.freeze([
     { dx: 1, dy: 0 },
@@ -34,7 +35,7 @@ export class SimulationRules {
     /** Slowly drifts the global wind vector for natural fire propagation. */
     _updateWind(world) {
         if (world.tickCount % 160 === 0) {
-            const angle = (Math.random() * Math.PI * 2);
+            const angle = (simRandom() * Math.PI * 2);
             world.wind.x = Math.cos(angle);
             world.wind.y = Math.sin(angle);
         }
@@ -64,8 +65,8 @@ export class SimulationRules {
             tile.moisture = Math.max(0, tile.moisture - 0.015);
 
             // Attempt to spread to orthogonal flammable neighbors biased by wind (respects World Law)
-            if (world.laws.fireSpread && tile.fireDuration > 8 && Math.random() < 0.08 * fireMult) {
-                const dir = ORTHO_DIRS[Math.floor(Math.random() * 4)];
+            if (world.laws.fireSpread && tile.fireDuration > 8 && simRandom() < 0.08 * fireMult) {
+                const dir = ORTHO_DIRS[Math.floor(simRandom() * 4)];
                 const neighbor = world.getTile(tile.x + dir.dx, tile.y + dir.dy);
 
                 if (neighbor && !neighbor.isBurning) {
@@ -75,7 +76,7 @@ export class SimulationRules {
                         continue;
                     }
                     // Snow melts near intense fire
-                    if (neighbor.type === TileType.SNOW && Math.random() < 0.14) {
+                    if (neighbor.type === TileType.SNOW && simRandom() < 0.14) {
                         neighbor.type = TileType.MOUNTAIN;
                         neighbor.temperature = 0.45;
                         world.markDirty(neighbor);
@@ -89,8 +90,8 @@ export class SimulationRules {
                         const baseChance = neighbor.type === TileType.FOREST ? 0.62 : 0.34;
                         const moistureResist = 1.2 - neighbor.moisture * 0.65;
 
-                        if (Math.random() < baseChance * windFactor * moistureResist) {
-                            world.igniteTile(neighbor, 42 + Math.floor(Math.random() * 34));
+                        if (simRandom() < baseChance * windFactor * moistureResist) {
+                            world.igniteTile(neighbor, 42 + Math.floor(simRandom() * 34));
                         }
                     }
                 }
@@ -137,7 +138,7 @@ export class SimulationRules {
                 // Lava vs Water => Stone / Mountain reaction
                 if (neighbor.isWater()) {
                     touchedWater = true;
-                    if (Math.random() < 0.16) {
+                    if (simRandom() < 0.16) {
                         neighbor.type = TileType.MOUNTAIN;
                         neighbor.elevation = Math.max(neighbor.elevation, 0.72);
                         neighbor.temperature = 0.7;
@@ -148,7 +149,7 @@ export class SimulationRules {
                 }
 
                 // Lava melts Ice / Snow into Shallow Water
-                if (neighbor.type === TileType.SNOW && Math.random() < 0.18) {
+                if (neighbor.type === TileType.SNOW && simRandom() < 0.18) {
                     neighbor.type = TileType.SHALLOW_WATER;
                     neighbor.elevation = 0.31;
                     neighbor.moisture = 1.0;
@@ -159,13 +160,13 @@ export class SimulationRules {
                 }
 
                 // Heat radiates to ignite nearby forest/grass
-                if (neighbor.isFlammable() && !neighbor.isBurning && Math.random() < 0.035) {
-                    world.igniteTile(neighbor, 50 + Math.floor(Math.random() * 25));
+                if (neighbor.isFlammable() && !neighbor.isBurning && simRandom() < 0.035) {
+                    world.igniteTile(neighbor, 50 + Math.floor(simRandom() * 25));
                 }
             }
 
             // Cooling reaction turns the lava tile itself into Mountain/stone when quenched by water
-            if (touchedWater && Math.random() < 0.28) {
+            if (touchedWater && simRandom() < 0.28) {
                 tile.type = TileType.MOUNTAIN;
                 tile.elevation = Math.max(tile.elevation, 0.73);
                 tile.temperature = 0.65;
@@ -185,13 +186,13 @@ export class SimulationRules {
         const samples = 64; // Tuned for silky 60fps even at 5x speed
 
         for (let i = 0; i < samples; i++) {
-            const x = Math.floor(Math.random() * world.width);
-            const y = Math.floor(Math.random() * world.height);
+            const x = Math.floor(simRandom() * world.width);
+            const y = Math.floor(simRandom() * world.height);
             const tile = world.tiles[y][x];
 
             if (tile.isWater()) {
                 // Propagate moisture outward to adjacent land tiles
-                const dir = ORTHO_DIRS[Math.floor(Math.random() * 4)];
+                const dir = ORTHO_DIRS[Math.floor(simRandom() * 4)];
                 const neighbor = world.getTile(x + dir.dx, y + dir.dy);
                 if (neighbor && !neighbor.isWater() && neighbor.type !== TileType.LAVA) {
                     neighbor.moisture = Math.min(1, neighbor.moisture + 0.08);
@@ -200,7 +201,7 @@ export class SimulationRules {
                         neighbor.type = TileType.MOUNTAIN;
                         world.lavaTiles.delete(neighbor);
                         world.markDirty(neighbor);
-                    } else if (neighbor.isBurning && Math.random() < 0.25) {
+                    } else if (neighbor.isBurning && simRandom() < 0.25) {
                         world.extinguishTile(neighbor);
                     }
                 }
@@ -238,7 +239,7 @@ export class SimulationRules {
             // Ash / Wasteland slowly recovers near moisture & grass
             if (tile.type === TileType.ASH) {
                 if ((tile.moisture > 0.45 && hasAdjacentGrass) || tile.moisture > 0.72) {
-                    if (Math.random() < 0.22) {
+                    if (simRandom() < 0.22) {
                         tile.type = TileType.GRASS;
                         tile.vegetation = 0.18;
                         world.markDirty(tile);
@@ -249,7 +250,7 @@ export class SimulationRules {
 
             // Grass spreads onto fertile moist Sand adjacent to Grass/Forest
             if (tile.type === TileType.SAND && tile.moisture > 0.56 && hasAdjacentGrass && tile.temperature > 0.22) {
-                if (Math.random() < 0.16) {
+                if (simRandom() < 0.16) {
                     tile.type = TileType.GRASS;
                     tile.vegetation = 0.22;
                     world.markDirty(tile);
@@ -261,7 +262,7 @@ export class SimulationRules {
             if (tile.type === TileType.GRASS) {
                 if (tile.moisture > 0.48 && tile.temperature > 0.24) {
                     tile.vegetation = Math.min(1, tile.vegetation + 0.035);
-                    if (!tile.cleared && !tile.paved && tile.vegetation > 0.88 && (hasAdjacentForest || Math.random() < 0.12)) {
+                    if (!tile.cleared && !tile.paved && tile.vegetation > 0.88 && (hasAdjacentForest || simRandom() < 0.12)) {
                         tile.type = TileType.FOREST;
                         tile.vegetation = 0.92;
                         world.markDirty(tile);
@@ -269,7 +270,7 @@ export class SimulationRules {
                 } else if (tile.moisture < 0.22 && tile.temperature > 0.72) {
                     // Severe drought thins grass
                     tile.vegetation = Math.max(0, tile.vegetation - 0.03);
-                    if (tile.vegetation <= 0.02 && Math.random() < 0.1) {
+                    if (tile.vegetation <= 0.02 && simRandom() < 0.1) {
                         tile.type = TileType.SAND;
                         world.markDirty(tile);
                     }
