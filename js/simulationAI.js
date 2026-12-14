@@ -1436,46 +1436,60 @@ export class AISystem {
         return best;
     }
 
-    /** Thriving kingdoms launch expedition Vessels to colonize unclaimed nearby islands & frontiers! */
+    /** Thriving kingdoms launch 10-crew Overseas Galleons OR 5-person Overland Pioneer Convoys to settle unclaimed frontiers! */
     _tryOverseasColonization() {
-        if (!this.world.laws.expansion) return;
+        if (!this.world.laws.expansion || this.villages.length >= 32) return;
         for (const v of this.villages) {
             const sameKingdomCount = this.villages.filter((o) => o.kingdomId === v.kingdomId).length;
-            if (sameKingdomCount >= 5) continue;
+            if (sameKingdomCount >= 9) continue;
             if (this.vessels.some((s) => s.villageId === v.id && s.kind === 'expedition')) continue;
-            if (v.population < 12 || v.resources.food < 16 || v.resources.wood < 12) continue;
-            const canLaunch = v.hasBoats || v.techLevel >= 2 || v.countBuildings(BuildingType.HARBOR) > 0 || v.countBuildings(BuildingType.SHIPYARD) > 0 || v.countBuildings(BuildingType.FISHING_HUT) > 0;
-            if (!canLaunch) continue;
+            if (v.population < 8 || v.resources.food < 16 || v.resources.wood < 12) continue;
 
             const target = this._findColonizationTarget(v);
             if (!target) continue;
 
-            const colonists = this.entities
-                .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
-                .slice(0, 10);
-            if (colonists.length < 10) continue;
-
-            v.resources.wood = Math.max(0, v.resources.wood - 10);
-            v.resources.food = Math.max(0, v.resources.food - 12);
+            // Check if a straight line between home & target crosses deep water (overseas vs overland!)
+            let crossesSea = false;
+            const steps = Math.max(4, Math.ceil(dist(v.centerX, v.centerY, target.x, target.y)));
+            for (let s = 1; s < steps; s++) {
+                const lx = Math.floor(v.centerX + ((target.x - v.centerX) * s) / steps);
+                const ly = Math.floor(v.centerY + ((target.y - v.centerY) * s) / steps);
+                if (this.world.getTile(lx, ly)?.type === TileType.DEEP_WATER) {
+                    crossesSea = true;
+                    break;
+                }
+            }
 
             const dock = v.buildings.find((b) => b.constructed && (b.type === BuildingType.SHIPYARD || b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)) || v.buildings[0];
             const startWater = dock ? this._findWaterTileNear(dock.x, dock.y) : null;
-            if (startWater) {
+
+            if (crossesSea && startWater) {
+                const canSail = v.hasBoats || v.techLevel >= 2 || v.countBuildings(BuildingType.HARBOR) > 0 || v.countBuildings(BuildingType.SHIPYARD) > 0;
+                if (!canSail || v.population < 12) continue;
+                const colonists = this.entities
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
+                    .slice(0, 10);
+                if (colonists.length < 10) continue;
+                v.resources.wood = Math.max(0, v.resources.wood - 10);
+                v.resources.food = Math.max(0, v.resources.food - 12);
                 const ship = new Vessel(v.race, 'expedition', v.id, startWater.x, startWater.y);
                 ship.tx = target.x + 0.5;
                 ship.ty = target.y + 0.5;
                 ship.targetLand = target;
                 ship.state = 'boarding';
-                // Walk crew to dock to physically board (minCrew: 10 required before setting sail!)
-                for (const c of colonists) {
-                    c.path = [{ x: startWater.x, y: startWater.y }];
-                }
+                for (const c of colonists) c.path = [{ x: startWater.x, y: startWater.y }];
                 this.vessels.push(ship);
                 this.world.logEvent('⛵', 'event.expedition', `${v.name}`, target.x, target.y);
                 return;
-            } else {
-                const fakeShip = { passengers: colonists.map((c) => c.id), targetLand: target };
-                this._settleExpedition(fakeShip, v);
+            } else if (!crossesSea) {
+                // Overland Pioneer Convoy (4-5 citizens march overland to settle empty forests/plains!)
+                const pioneers = this.entities
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
+                    .slice(0, 5);
+                if (pioneers.length < 4) continue;
+                v.resources.wood = Math.max(0, v.resources.wood - 10);
+                v.resources.food = Math.max(0, v.resources.food - 12);
+                this._settleExpedition({ passengers: pioneers.map((c) => c.id), targetLand: target }, v);
                 return;
             }
         }

@@ -144,24 +144,38 @@ export class Village {
      * Expands kingdom borders dynamically with NO hard tile/radius cap:
      * bigger, more populous empires organically swallow more territory across the continent!
      */
-    tryExpand(world) {
-        const keys = Array.from(this.tiles);
-        if (keys.length === 0) return;
+    /** Dynamic urban radius expanding naturally as the city grows from village to metropolis! */
+    getUrbanRadius() {
+        return Math.min(28, 7 + Math.floor(Math.sqrt(this.buildings.length) * 1.8));
+    }
 
+    /** Frontier-Only Expansion: expands directly from real outer border tiles (never wastes attempts on interior tiles!). */
+    tryExpand(world) {
+        if (this.tiles.size === 0) return;
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        const frontier = [];
+        for (const key of this.tiles) {
+            const [sx, sy] = key.split(',').map(Number);
+            for (const [dx, dy] of dirs) {
+                const nt = world.getTile(sx + dx, sy + dy);
+                if (nt && nt.isLand() && nt.type !== TileType.LAVA && nt.zoneOwner === null) {
+                    frontier.push(nt);
+                }
+            }
+        }
+        if (frontier.length === 0) return;
+
+        // Prefer fertile plains/forests/beaches over harsh peaks when expanding naturally
+        frontier.sort((a, b) => {
+            const rank = (t) => (t.type === TileType.GRASS || t.type === TileType.FOREST) ? 0 : (t.type === TileType.SAND ? 1 : 2);
+            return rank(a) - rank(b) + (Math.random() - 0.5) * 0.6;
+        });
+
+        const quota = Math.min(10, Math.max(2, Math.floor(this.population / 10) + this.techLevel));
         let claimed = 0;
-        const quota = Math.min(5, Math.max(1, Math.floor(this.population / 6) + (this.techLevel >= 4 ? 1 : 0)));
-        const dirs = [
-            [1, 0],
-            [-1, 0],
-            [0, 1],
-            [0, -1],
-        ];
-        const attempts = 24 + quota * 8;
-        for (let attempt = 0; attempt < attempts && claimed < quota; attempt++) {
-            const pick = keys[Math.floor(Math.random() * keys.length)];
-            const [sx, sy] = pick.split(',').map(Number);
-            const [dx, dy] = dirs[Math.floor(Math.random() * 4)];
-            if (this.claimTile(world, sx + dx, sy + dy)) {
+        for (let i = 0; i < frontier.length && claimed < quota; i++) {
+            const t = frontier[i];
+            if (t.zoneOwner === null && this.claimTile(world, t.x, t.y)) {
                 claimed++;
             }
         }
@@ -336,7 +350,7 @@ export class Village {
     /** Chooses and places a new building blueprint using race-specific architecture style. */
     tryPlanBuilding(world) {
         const pendingCount = this.buildings.filter((b) => !b.constructed && !b.ruined).length;
-        const maxPending = this.population >= 16 ? 3 : (this.population >= 8 ? 2 : 1);
+        const maxPending = this.population >= 36 ? 4 : (this.population >= 16 ? 3 : (this.population >= 8 ? 2 : 1));
         if (pendingCount >= maxPending) return;
 
         const houses = this.countBuildings(BuildingType.HOUSE);
@@ -509,19 +523,20 @@ export class Village {
         const def = BUILDING_DEFS[desired];
         if (!def || this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
 
-        // v21.0 Focused Urban Core Sampling: scan tiles near Town Hall (r <= 11) so large empires stay dense & ordered!
+        // v22.0 Master Urban Grid: dynamic urbanRadius + road-first city blocks!
         const district = this._getBuildingDistrict(desired);
+        const urbanR = this.getUrbanRadius();
         const allTiles = Array.from(this.tiles);
         const coreTiles = (district === 'defense' || district === 'waterfront')
             ? allTiles
             : allTiles.filter((k) => {
                 const [tx, ty] = k.split(',').map(Number);
-                return Math.abs(tx - this.centerX) <= 11 && Math.abs(ty - this.centerY) <= 11;
+                return Math.abs(tx - this.centerX) <= urbanR && Math.abs(ty - this.centerY) <= urbanR;
             });
         const candidates = coreTiles.length >= 16 ? coreTiles : allTiles;
         let bestTile = null;
         let bestScore = -Infinity;
-        const maxTry = Math.min(candidates.length, 72);
+        const maxTry = Math.min(candidates.length, 96);
         for (let attempt = 0; attempt < maxTry; attempt++) {
             const [tx, ty] = candidates[Math.floor(Math.random() * candidates.length)].split(',').map(Number);
             const tile = world.getTile(tx, ty);
@@ -531,13 +546,13 @@ export class Village {
             if (desired === BuildingType.MINE && tile.type === TileType.SAND) continue;
             if (district === 'waterfront' && !this._isAdjacentToWater(world, tx, ty)) continue;
 
-            // Reserve the central cross-boulevards (x === centerX or y === centerY within 7 tiles) so streets stay unobstructed!
-            const onMainBoulevard =
-                (tx === this.centerX && Math.abs(ty - this.centerY) <= 7) ||
-                (ty === this.centerY && Math.abs(tx - this.centerX) <= 7);
-            if (onMainBoulevard && district !== 'defense' && district !== 'waterfront') continue;
+            // Road-First Reservation: keep Grand Boulevards & Ring Roads unobstructed (gates stay open!)
+            const dx = tx - this.centerX;
+            const dy = ty - this.centerY;
+            const onMainBoulevard = (dx === 0 || dy === 0) && Math.max(Math.abs(dx), Math.abs(dy)) <= urbanR;
+            if (onMainBoulevard && district !== 'waterfront') continue;
 
-            const score = this._scoreUrbanTile(world, tx, ty, desired, district);
+            const score = this._scoreUrbanTile(world, tx, ty, desired, district, urbanR);
             if (score > bestScore) {
                 bestScore = score;
                 bestTile = { x: tx, y: ty };
@@ -613,12 +628,35 @@ export class Village {
         return 'civic';
     }
 
-    /** Scores candidate tile using 6-district zoning, street-row alignment & race urban geometry. */
-    _scoreUrbanTile(world, tx, ty, desired, district) {
+    /** True if (dx, dy) lies on the city's planned hierarchical street grid (Boulevards, Ring Roads 5/11/17, or 2xN Block Lanes). */
+    _isPlannedRoad(dx, dy, urbanR = 12) {
+        const ax = Math.abs(dx);
+        const ay = Math.abs(dy);
+        const cheb = Math.max(ax, ay);
+        if (cheb === 0) return false;
+        if ((dx === 0 || dy === 0) && cheb <= urbanR) return true; // Grand Cross Boulevards
+        if (cheb === 5 || cheb === 11 || cheb === 17) return true; // Concentric Ring Roads
+        if (cheb <= Math.round(urbanR * 0.72) && (ax % 3 === 0 || ay % 3 === 0)) return true; // City Block Side Lanes
+        return false;
+    }
+
+    /** Scores candidate tile using human-like Master Urban Architecture (Road-First City Blocks, Quadrants, Curtain Walls & Service Hubs). */
+    _scoreUrbanTile(world, tx, ty, desired, district, urbanR = this.getUrbanRadius()) {
         const dx = tx - this.centerX;
         const dy = ty - this.centerY;
         const r = Math.hypot(dx, dy);
         let score = 10 + Math.random() * 0.35;
+
+        const onPlannedRoad = this._isPlannedRoad(dx, dy, urbanR);
+        const roadAdjacent =
+            this._isPlannedRoad(dx + 1, dy, urbanR) ||
+            this._isPlannedRoad(dx - 1, dy, urbanR) ||
+            this._isPlannedRoad(dx, dy + 1, urbanR) ||
+            this._isPlannedRoad(dx, dy - 1, urbanR);
+
+        // Road-First Rule: never block planned streets (except perimeter curtain walls); reward street frontage!
+        if (onPlannedRoad && district !== 'defense' && district !== 'waterfront') score -= 9.5;
+        if (roadAdjacent && district !== 'farm') score += 5.5;
 
         const adj4 = [
             this.getBuildingAt(tx + 1, ty),
@@ -631,40 +669,53 @@ export class Village {
             .filter((b) => b && this._getBuildingDistrict(b.type) === district).length;
 
         if (district === 'civic') {
-            score -= Math.abs(r - 2.4) * 1.8;
-            if (Math.abs(dx) <= 2 || Math.abs(dy) <= 2) score += 3.5; // Fronting main avenue!
+            score -= Math.abs(r - 2.6) * 1.9;
+            if (Math.abs(dx) <= 2 || Math.abs(dy) <= 2) score += 4.0; // Fronting Grand Piazza!
         } else if (district === 'residential') {
-            score -= Math.abs(r - 4.0) * 1.4;
-            // Neat parallel housing rows on even Y rows, leaving 1-tile paved lanes on odd Y rows!
-            if (Math.abs(dy) % 2 === 0) score += 5.0;
-            else score -= 5.5;
-            if (horizSameAdj > 0) score += 4.5; // Snap neatly into terraced row!
-            if (adj4.some((b) => b && this._getBuildingDistrict(b.type) === 'industrial')) score -= 3.5;
+            const targetResR = Math.min(urbanR * 0.58, 4.0 + Math.floor(this.buildings.length / 18));
+            score -= Math.abs(r - targetResR) * 1.1;
+            if (Math.abs(dy) % 3 !== 0 && Math.abs(dx) % 3 !== 0) score += 4.5; // Inside clean 2x2 / 2x4 city block!
+            if (horizSameAdj > 0) score += 4.2; // Snap neatly into terraced row!
+            // Service buildings (Well/Bakery/Tavern/Hospital) prefer central spots near houses
+            const isService = desired === BuildingType.WELL || desired === BuildingType.BAKERY || desired === BuildingType.TAVERN || desired === BuildingType.HOSPITAL;
+            if (isService && adj4.some((b) => b && b.type === BuildingType.HOUSE)) score += 4.0;
+            if (adj4.some((b) => b && this._getBuildingDistrict(b.type) === 'industrial')) score -= 5.0;
         } else if (district === 'farm') {
-            score -= Math.abs(r - 5.8) * 1.3;
-            score += sameDistrictAdj * 4.5; // Contiguous agricultural fields!
-            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 3.0;
+            const targetFarmR = Math.max(5.5, urbanR * 0.72);
+            score -= Math.abs(r - targetFarmR) * 1.0;
+            score += sameDistrictAdj * 5.5; // Large contiguous agricultural estates!
+            if (dx >= 0 && dy >= 0) score += 1.8; // Gentle quadrant cohesion
+            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 4.5;
         } else if (district === 'industrial') {
-            score -= Math.abs(r - 5.0) * 1.2;
-            score += sameDistrictAdj * 3.5;
+            const targetIndR = Math.max(5.0, urbanR * 0.65);
+            score -= Math.abs(r - targetIndR) * 1.0;
+            score += sameDistrictAdj * 4.0;
             const nearRock = [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty), world.getTile(tx, ty + 1), world.getTile(tx, ty - 1)]
                 .some((t) => t && (t.type === TileType.MOUNTAIN || t.resource === 'iron' || t.resource === 'gold'));
-            if (nearRock) score += 4.0;
-            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 3.0;
+            if (nearRock) score += 4.5;
+            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 5.0; // Buffer industry away from homes!
         } else if (district === 'waterfront') {
-            score += sameDistrictAdj * 3.5 - r * 0.4;
+            score += sameDistrictAdj * 4.0 - r * 0.35;
         } else if (district === 'defense') {
-            score -= Math.abs(r - 7.0) * 1.2;
+            const targetDefR = Math.max(6.5, urbanR * 0.88);
+            score -= Math.abs(r - targetDefR) * 1.0;
             const isBorder = [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty), world.getTile(tx, ty + 1), world.getTile(tx, ty - 1)]
                 .some((t) => t && t.isLand() && t.zoneOwner !== this.id);
             if (isBorder) score += 6.0;
+            // Continuous straight Curtain Walls (+7.0 collinear wall chaining!) & Gatehouse Watchtowers flanking Boulevards
+            if (desired === BuildingType.WALL || desired === BuildingType.PRISM_WALL) {
+                const wallAdj = adj4.filter((b) => b && (b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL)).length;
+                if (wallAdj === 1) score += 7.0;
+            } else if (Math.abs(dx) === 1 || Math.abs(dy) === 1) {
+                score += 4.0; // Gatehouse tower/keep flanking the main boulevard gate!
+            }
         }
 
         // Race-specific architectural layout flavor
-        if (this.race === 'human' && (Math.abs(dx) % 2 === 0 || Math.abs(dy) % 2 === 0)) score += 1.6;
-        else if (this.race === 'elf' && [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty)].some((t) => t?.type === TileType.FOREST)) score += 2.0;
-        else if (this.race === 'dwarf' && world.getTile(tx, ty)?.type === TileType.MOUNTAIN) score += 2.4;
-        else if (this.race === 'orc' && Math.abs(r - 4.5) < 1.5) score += 1.5;
+        if (this.race === 'human' && roadAdjacent) score += 1.8;
+        else if (this.race === 'elf' && [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty)].some((t) => t?.type === TileType.FOREST)) score += 2.2;
+        else if (this.race === 'dwarf' && world.getTile(tx, ty)?.type === TileType.MOUNTAIN) score += 2.6;
+        else if (this.race === 'orc' && Math.abs(r - Math.max(4.5, urbanR * 0.45)) < 1.8) score += 1.6;
 
         return score;
     }
@@ -814,11 +865,12 @@ export class Village {
                 addJob('build', b.x + 0.5, b.y + 0.5, d === 'expand_realm' ? 94 : 74);
             }
         }
-        // 2. Urgent Wood Harvesting when lumber is low (prevents building stalls!)
+        // 2. Urgent Wood Harvesting scanning dynamically out to urbanRadius!
+        const scanR = Math.min(24, this.getUrbanRadius());
         if (this.resources.wood < 40) {
             let woodJobs = 0;
-            for (let dy = -12; dy <= 12 && woodJobs < 4; dy += 2) {
-                for (let dx = -12; dx <= 12 && woodJobs < 4; dx += 2) {
+            for (let dy = -scanR; dy <= scanR && woodJobs < 4; dy += 2) {
+                for (let dx = -scanR; dx <= scanR && woodJobs < 4; dx += 2) {
                     const t = world.getTile(this.centerX + dx, this.centerY + dy);
                     if (t && t.type === TileType.FOREST) {
                         addJob('chop_wood', t.x + 0.5, t.y + 0.5, this.resources.wood < 18 ? 96 : 82);

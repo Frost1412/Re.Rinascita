@@ -756,10 +756,10 @@ test('v19.0 Urban Planning (districts/rows/boulevard) & Deep Citizen AI (home/wo
     assert.strictEqual(v._getBuildingDistrict(BuildingType.KEEP), 'defense');
     assert.strictEqual(v._getBuildingDistrict(BuildingType.CATHEDRAL), 'civic');
 
-    // Residential row alignment: even Y row scores significantly higher than odd street-lane Y row
-    const evenScore = v._scoreUrbanTile(w, 23, 22, BuildingType.HOUSE, 'residential');
-    const oddScore = v._scoreUrbanTile(w, 23, 23, BuildingType.HOUSE, 'residential');
-    assert.ok(evenScore > oddScore + 5, 'Even residential row must beat odd street-lane row');
+    // Road-First City Block: parcel off planned lane (dx=2, dy=2) scores significantly higher than planned street lane (dx=3, dy=3)
+    const blockScore = v._scoreUrbanTile(w, 22, 22, BuildingType.HOUSE, 'residential');
+    const laneScore = v._scoreUrbanTile(w, 23, 23, BuildingType.HOUSE, 'residential');
+    assert.ok(blockScore > laneScore + 5, 'City-block parcel must beat planned street lane');
 
     // Family members automatically share the same fixed homeBuildingId & get workplace assigned
     const ai = new AISystem(w, new AudioEngine());
@@ -829,6 +829,32 @@ test('v20.0 Canal Excavation from enclosed lake, Relic Inheritance, Guilds & Tax
     ai.step(0.1);
     assert.ok(child.relic && child.relic.name === relicName, 'Deceased hero relic must pass to child heir');
     assert.ok(v.taxRate === 'low' || v.taxRate === 'normal' || v.taxRate === 'high');
+});
+
+test('v22.0 Frontier-Only Expansion, Dynamic Urban Radius & Road-First City Blocks', () => {
+    const w = new World(40, 40, 16);
+    for (let y = 0; y < 40; y++) {
+        for (let x = 0; x < 40; x++) {
+            w.getTile(x, y).type = TileType.GRASS;
+            w.getTile(x, y).zoneOwner = null;
+        }
+    }
+    const v = new Village('human', 20, 20, w);
+    v.population = 30;
+    v.techLevel = 4;
+    const beforeTiles = v.tiles.size;
+    v.tryExpand(w);
+    assert.ok(v.tiles.size >= beforeTiles + 5, 'Frontier-Only expansion must reliably claim outer tiles every call');
+
+    // Dynamic urban radius grows with buildings
+    const rSmall = v.getUrbanRadius();
+    for (let i = 0; i < 35; i++) v.buildings.push({ id: 2000 + i, type: BuildingType.HOUSE, x: 18, y: 18, constructed: true });
+    assert.ok(v.getUrbanRadius() > rSmall, 'Urban radius must expand dynamically as city grows');
+
+    // Planned road grid: Boulevards (dx=0/dy=0) & Ring Road 5 are reserved
+    assert.strictEqual(v._isPlannedRoad(0, 4, 15), true);
+    assert.strictEqual(v._isPlannedRoad(5, 2, 15), true);
+    assert.strictEqual(v._isPlannedRoad(2, 2, 15), false);
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
