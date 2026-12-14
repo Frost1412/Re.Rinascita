@@ -452,13 +452,13 @@ export class Entity {
 
     _applySeparation(dt, ai) {
         if (!ai || !ai._forEntitiesInRadius) return;
-        const minDist = this.race === RaceId.CRABZILLA ? 1.8 : 0.68;
+        const minDist = this.race === RaceId.CRABZILLA ? 2.2 : 0.92;
         let pushX = 0;
         let pushY = 0;
         let count = 0;
 
-        ai._forEntitiesInRadius(this.x, this.y, minDist + 0.12, (other) => {
-            if (count >= 5 || other.id === this.id || !other.isAlive()) return;
+        ai._forEntitiesInRadius(this.x, this.y, minDist + 0.16, (other) => {
+            if (count >= 6 || other.id === this.id || !other.isAlive()) return;
             const dx = this.x - other.x;
             const dy = this.y - other.y;
             const d = Math.hypot(dx, dy);
@@ -478,7 +478,7 @@ export class Entity {
 
         if (count > 0) {
             const len = Math.hypot(pushX, pushY) || 1;
-            const move = Math.min(0.32, 1.35 * dt);
+            const move = Math.min(0.42, 1.85 * dt);
             const nx = this.x + (pushX / len) * move;
             const ny = this.y + (pushY / len) * move;
             if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), this.canSail(ai))) {
@@ -486,6 +486,95 @@ export class Entity {
                 this.y = Math.max(0.25, Math.min(ai.world.height - 0.25, ny));
             }
         }
+    }
+
+    /** Returns true if >= limit other citizens are already standing near (gx, gy). */
+    _isSpotCrowded(ai, gx, gy, limit = 3) {
+        if (!ai || !ai._forEntitiesInRadius) return false;
+        let near = 0;
+        ai._forEntitiesInRadius(gx, gy, 1.8, (other) => {
+            if (other.id !== this.id && other.isAlive() && other.onVesselId == null) near++;
+        });
+        return near >= limit;
+    }
+
+    /** v23.0 Personal Free-Will Autonomy: lets citizens stroll, date spouses, hunt, visit culture sites or walk frontiers! */
+    _chooseFreeWillActivity(ai, village) {
+        const w = ai.world;
+        const urbanR = village.getUrbanRadius ? village.getUrbanRadius() : 14;
+        const p = this.personality;
+
+        // 1. Married couple family stroll together
+        if (this.spouseId !== null && Math.random() < 0.28) {
+            const spouse = ai.entityMap?.get(this.spouseId);
+            if (spouse && spouse.isAlive() && spouse.villageId === village.id && spouse.onVesselId == null) {
+                const ang = (this.id * 2.3999) % (Math.PI * 2);
+                const gx = Math.max(2, Math.min(w.width - 3, spouse.x + Math.cos(ang) * 1.3));
+                const gy = Math.max(2, Math.min(w.height - 3, spouse.y + Math.sin(ang) * 1.3));
+                if (isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false)) {
+                    this.path = [{ x: gx, y: gy }];
+                    this.memory.intent = 'family_walk';
+                    this.memory.intentReason = 'Strolling with spouse';
+                    this.stateTimer = 3.2 + Math.random() * 2.0;
+                    return true;
+                }
+            }
+        }
+
+        // 2. Brave / Berserker / Orc spontaneous outer-forest wild hunt
+        if ((p === 'brave' || p === 'berserker' || this.race === RaceId.ORC) && this.role !== 'leader' && Math.random() < 0.35) {
+            const prey = ai.entities.find((o) =>
+                o.isAlive() && (o.race === RaceId.BOAR || o.race === RaceId.DEER || o.race === RaceId.WOLF) &&
+                dist(o.x, o.y, village.centerX, village.centerY) < urbanR + 8
+            );
+            if (prey) {
+                this.path = [{ x: prey.x, y: prey.y }];
+                this.memory.intent = 'wild_hunt';
+                this.memory.intentReason = 'Hunting in outer woods';
+                this.stateTimer = 3.5 + Math.random() * 2.0;
+                return true;
+            }
+        }
+
+        // 3. Cultural / Scenic Building Visit (strictly skips crowded spots!)
+        const sights = village.buildings.filter((b) =>
+            b.constructed && !b.ruined && b.type !== BuildingType.TOWN_HALL &&
+            (b.type === BuildingType.OBSERVATORY || b.type === BuildingType.LIBRARY || b.type === BuildingType.CATHEDRAL ||
+             b.type === BuildingType.HARBOR || b.type === BuildingType.LIGHTHOUSE || b.type === BuildingType.MONUMENT ||
+             b.type === BuildingType.TAVERN || b.type === BuildingType.MARKET || b.type === BuildingType.BOTANICAL_GARDEN ||
+             b.type === BuildingType.AMPHITHEATER || b.type === BuildingType.BRIDGE)
+        );
+        if (sights.length > 0 && Math.random() < 0.42) {
+            const pick = sights[Math.floor(Math.random() * sights.length)];
+            const ang = (this.id * 1.61803) % (Math.PI * 2);
+            const gx = pick.x + 0.5 + Math.cos(ang) * 1.4;
+            const gy = pick.y + 0.5 + Math.sin(ang) * 1.4;
+            if (!this._isSpotCrowded(ai, gx, gy, 3) && isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false)) {
+                this.path = [{ x: gx, y: gy }];
+                this.memory.intent = 'cultural_visit';
+                this.memory.intentReason = `Visiting ${pick.type}`;
+                this.memory.morale = Math.min(100, (this.memory.morale ?? 70) + 4);
+                this.stateTimer = 3.2 + Math.random() * 2.2;
+                return true;
+            }
+        }
+
+        // 4. Scenic Nature / Frontier Stroll across the wider territory (6..urbanR tiles from center!)
+        const tileKeys = Array.from(village.tiles);
+        for (let attempt = 0; attempt < 10 && tileKeys.length > 0; attempt++) {
+            const [tx, ty] = tileKeys[Math.floor(Math.random() * tileKeys.length)].split(',').map(Number);
+            const t = w.getTile(tx, ty);
+            if (!t || !t.isLand() || t.type === TileType.LAVA || t.isBurning) continue;
+            const dCenter = dist(tx, ty, village.centerX, village.centerY);
+            if (dCenter < 5) continue; // Spread OUT of Town Hall core!
+            if (this._isSpotCrowded(ai, tx + 0.5, ty + 0.5, 2)) continue;
+            this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
+            this.memory.intent = (this.role === 'soldier' || this.role === 'scout') ? 'frontier_walk' : 'stroll_nature';
+            this.memory.intentReason = this.memory.intent === 'frontier_walk' ? 'Patrolling frontier' : 'Enjoying nature stroll';
+            this.stateTimer = 3.5 + Math.random() * 2.5;
+            return true;
+        }
+        return false;
     }
 
     // =========================================================================
@@ -540,10 +629,11 @@ export class Entity {
             this.memory.intent = 'heal';
             this.memory.intentReason = 'Retreating to heal';
         }
-        // Night Rest Rhythm: workers & off-shift citizens return to their assigned Home at dusk!
+        // Staggered Night Rest Rhythm: individuals head home at different hours only when actually tired (prevents mass stampede!)
         const nightFactor = ai.world?.getNightFactor?.() ?? 0;
+        const personalDusk = 0.65 + (this.id % 5) * 0.06;
         const isOffShift = this.role !== 'soldier' || (this.id % 2 === 0);
-        if (this.state !== EntityState.DEFEND && village && isOffShift && (nightFactor > 0.72 || (this.memory?.fatigue ?? 0) > 78)) {
+        if (this.state !== EntityState.DEFEND && village && isOffShift && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 45) || (this.memory?.fatigue ?? 0) > 84)) {
             this.state = EntityState.REST;
             this.memory.intent = 'sleep';
             this.memory.intentReason = 'Resting at home';
@@ -595,6 +685,11 @@ export class Entity {
                 this.stateTimer = 2.0 + Math.random() * 1.2;
                 return;
             }
+        }
+
+        // v23.0 Personal Free-Will Autonomy (~35% leisure chance when not in crisis/war so citizens roam freely!)
+        if (village.activeDecree !== 'crisis_defense' && !village.isAtWar() && Math.random() < 0.35) {
+            if (this._chooseFreeWillActivity(ai, village)) return;
         }
 
         // -0.5. Village Task Board Dispatch: claim an exclusive concrete job matching profession
@@ -687,8 +782,11 @@ export class Entity {
         if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.78 : this.role === 'leader' ? 0.48 : 0.14)) {
             if (this.role === 'soldier' && !this.isBannerBearer) {
                 const banner = ai.entities.find((o) => o.isAlive() && o.villageId === village.id && o.isBannerBearer);
-                if (banner && dist(this.x, this.y, banner.x, banner.y) > 3.2) {
-                    this.path = [{ x: banner.x, y: banner.y }];
+                if (banner && dist(this.x, this.y, banner.x, banner.y) > 3.6) {
+                    // Spread into a clean circular formation ring around the Banner Bearer (never 1-pixel clumping!)
+                    const ang = (this.id * 2.39996) % (Math.PI * 2);
+                    const ringR = 1.6 + (this.id % 3) * 0.45;
+                    this.path = [{ x: banner.x + Math.cos(ang) * ringR, y: banner.y + Math.sin(ang) * ringR }];
                     this.memory.intent = 'rally';
                     this.memory.intentReason = 'Rallying to Banner';
                     this.stateTimer = 2.2;
@@ -1069,20 +1167,21 @@ export class Entity {
             return;
         }
 
-        // Choose real destination: Hospital (injured) -> Tavern/Bakery (hungry) -> Assigned Home -> Town Hall!
+        // Choose real destination (preferring uncrowded spots & spread personal offset around building!)
         let dest = null;
         if (this.hp < this.maxHp * 0.65) {
             dest = village.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY));
         }
         if (!dest && this.hunger > 55) {
-            dest = village.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.TAVERN || b.type === BuildingType.BAKERY || b.type === BuildingType.GRANARY));
+            dest = village.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.TAVERN || b.type === BuildingType.BAKERY || b.type === BuildingType.GRANARY) && !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 4));
         }
         if (!dest && this.homeBuildingId !== null) {
             dest = village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined);
         }
-        const hx = dest ? dest.x + 0.5 : village.centerX + 0.5;
-        const hy = dest ? dest.y + 0.5 : village.centerY + 0.5;
-        if (dist(this.x, this.y, hx, hy) < 1.5) {
+        const restAng = (this.id * 2.39996) % (Math.PI * 2);
+        const hx = (dest ? dest.x + 0.5 : village.centerX + 0.5) + Math.cos(restAng) * 1.1;
+        const hy = (dest ? dest.y + 0.5 : village.centerY + 0.5) + Math.sin(restAng) * 1.1;
+        if (dist(this.x, this.y, hx, hy) < 1.8) {
             if (village.resources.food > 0) {
                 village.resources.food--;
                 this.hunger = Math.max(0, this.hunger - 55);

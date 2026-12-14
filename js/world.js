@@ -4,8 +4,8 @@
  * dirty-tile tracking for incremental rendering, and brush sculpting tools.
  */
 
-import { CONFIG, TileType } from './config.js?v=22.0';
-import { TerrainGenerator } from './terrainGenerator.js?v=22.0';
+import { CONFIG, TileType } from './config.js?v=23.0';
+import { TerrainGenerator } from './terrainGenerator.js?v=23.0';
 import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
 

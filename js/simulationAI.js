@@ -590,22 +590,32 @@ export class AISystem {
                 soldiers[0].isBannerBearer = true;
             }
 
-            // v19.0 Assign Fixed Homes (spouses & children share the same House!) & Fixed Workplaces
-            const houses = v.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.HOUSE || b.type === BuildingType.TOWN_HALL));
+            // v23.0 Assign Fixed Homes: move citizens OUT of Town Hall into newly built Houses (max 4 per House, keeping families together!)
+            const realHouses = v.buildings.filter((b) => b.constructed && !b.ruined && b.type === BuildingType.HOUSE);
+            const townHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+            const houses = realHouses.length > 0 ? realHouses : (townHall ? [townHall] : []);
             if (houses.length > 0) {
+                const occupancy = new Map();
+                for (const m of members) {
+                    if (m.homeBuildingId !== null) occupancy.set(m.homeBuildingId, (occupancy.get(m.homeBuildingId) || 0) + 1);
+                }
                 for (let mi = 0; mi < members.length; mi++) {
                     const m = members[mi];
-                    if (m.homeBuildingId === null || !houses.some((h) => h.id === m.homeBuildingId)) {
-                        // Share spouse's home if married, or parent's home if child!
+                    const stuckInHall = realHouses.length > 0 && townHall && m.homeBuildingId === townHall.id;
+                    const invalidHome = m.homeBuildingId === null || !houses.some((h) => h.id === m.homeBuildingId);
+                    if (invalidHome || stuckInHall) {
                         const spouse = m.spouseId !== null ? this.entityMap.get(m.spouseId) : null;
                         const parent = (m.parentIds?.length > 0) ? this.entityMap.get(m.parentIds[0]) : null;
-                        if (spouse && spouse.villageId === v.id && spouse.homeBuildingId !== null) {
+                        if (spouse && spouse.villageId === v.id && spouse.homeBuildingId !== null && (!realHouses.length || spouse.homeBuildingId !== townHall?.id)) {
                             m.homeBuildingId = spouse.homeBuildingId;
-                        } else if (parent && parent.villageId === v.id && parent.homeBuildingId !== null) {
+                        } else if (parent && parent.villageId === v.id && parent.homeBuildingId !== null && (!realHouses.length || parent.homeBuildingId !== townHall?.id)) {
                             m.homeBuildingId = parent.homeBuildingId;
                         } else {
-                            m.homeBuildingId = houses[mi % houses.length].id;
+                            // Pick the least-occupied House (spreads population evenly across all neighborhoods!)
+                            const bestHouse = houses.reduce((a, b) => ((occupancy.get(a.id) || 0) <= (occupancy.get(b.id) || 0) ? a : b));
+                            m.homeBuildingId = bestHouse.id;
                         }
+                        occupancy.set(m.homeBuildingId, (occupancy.get(m.homeBuildingId) || 0) + 1);
                     }
                     // Assign profession-matched workplace building
                     if (m.workBuildingId === null && m.role === 'worker' && !m.isChild?.()) {

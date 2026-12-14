@@ -857,5 +857,43 @@ test('v22.0 Frontier-Only Expansion, Dynamic Urban Radius & Road-First City Bloc
     assert.strictEqual(v._isPlannedRoad(2, 2, 15), false);
 });
 
+test('v23.0 Free-Will Autonomy, Anti-Clumping Crowd Cap & Re-homing out of Town Hall', () => {
+    const w = new World(40, 40, 16);
+    for (let y = 0; y < 40; y++) {
+        for (let x = 0; x < 40; x++) {
+            w.getTile(x, y).type = TileType.GRASS;
+            w.getTile(x, y).zoneOwner = null;
+        }
+    }
+    const ai = new AISystem(w, new AudioEngine());
+    const v = new Village('orc', 20, 20, w);
+    for (let y = 12; y <= 28; y++) for (let x = 12; x <= 28; x++) v.claimTile(w, x, y);
+    const hallId = v.buildings[0].id;
+    const hA = { id: 3001, type: BuildingType.HOUSE, x: 16, y: 16, constructed: true, ruined: false };
+    const hB = { id: 3002, type: BuildingType.HOUSE, x: 24, y: 24, constructed: true, ruined: false };
+    v.buildings.push(hA, hB);
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+
+    const citizens = [];
+    for (let i = 0; i < 6; i++) {
+        const c = new Entity('orc', 20, 20, v.id);
+        c.age = c.maxAge * 0.3;
+        c.homeBuildingId = hallId; // Originally stuck living in Town Hall!
+        citizens.push(c);
+        ai.entities.push(c);
+        ai.entityMap.set(c.id, c);
+    }
+
+    ai.step(0.1);
+    assert.ok(citizens.every((c) => c.homeBuildingId === hA.id || c.homeBuildingId === hB.id), 'Citizens must automatically relocate out of Town Hall into newly built Houses');
+    assert.strictEqual(citizens[0]._isSpotCrowded(ai, 20, 20, 3), true, 'Spot with 6 citizens must register as crowded');
+
+    // Free-will activity sends citizen outward into nature/frontier instead of staying at Town Hall
+    const acted = citizens[0]._chooseFreeWillActivity(ai, v);
+    assert.strictEqual(acted, true, 'Citizen should pick a personal free-will activity');
+    assert.ok(citizens[0].path.length > 0, 'Free-will activity must generate a real destination path');
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
