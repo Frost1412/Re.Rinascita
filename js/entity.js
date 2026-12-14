@@ -697,7 +697,7 @@ export class Entity {
             const prefMap = {
                 builder: ['build', 'rebuild_ruin'],
                 farmer: ['farm', 'forage_food'],
-                lumberjack: ['chop_wood', 'build'],
+                lumberjack: ['replant_tree', 'chop_wood', 'build'],
                 miner: ['mine_ore', 'chop_wood'],
                 fisher: ['fish', 'forage_food'],
                 herder: ['farm', 'forage_food'],
@@ -757,6 +757,26 @@ export class Entity {
                     this.memory.intentReason = `Decree: ${job.kind}`;
                     this.stateTimer = 3.0;
                     return;
+                }
+                if (job.kind === 'replant_tree') {
+                    const tx = Math.floor(job.x);
+                    const ty = Math.floor(job.y);
+                    const t = ai.world.getTile(tx, ty);
+                    if (t && t.type === TileType.GRASS && !t.cleared && !t.paved) {
+                        if (dist(this.x, this.y, job.x, job.y) <= 2.2) {
+                            t.type = TileType.FOREST;
+                            t.vegetation = 0.9;
+                            t.resourceAmount = 5;
+                            ai.world.markDirty(t);
+                            ai.vfx?.spawnBurst?.(job.x * ai.world.tileSize, job.y * ai.world.tileSize, 3, { color: '#74d680', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.55, gravity: -12 });
+                        } else {
+                            this.path = [{ x: job.x, y: job.y }];
+                        }
+                        this.memory.intent = 'replant';
+                        this.memory.intentReason = 'Replanting forest reserve';
+                        this.stateTimer = 2.6;
+                        return;
+                    }
                 }
                 if (job.kind === 'chop_wood' || job.kind === 'forage_food' || job.kind === 'mine_ore' || job.kind === 'farm' || job.kind === 'fish') {
                     this.state = EntityState.GATHER;

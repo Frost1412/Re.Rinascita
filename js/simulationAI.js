@@ -547,8 +547,8 @@ export class AISystem {
                 }
             }
 
-            // Civil War / Rebellion secession when stability collapses below 20
-            if (v.stability < 20 && members.length >= 8 && this.villages.length < 18 && Math.random() < dt * 0.04) {
+            // Civil War / Rebellion secession only when stability collapses critically (< 14) & world has room
+            if (v.stability < 14 && members.length >= 12 && this.villages.length < 12 && Math.random() < dt * 0.03) {
                 const rebelSpot = this.findNearestLandTile(v.centerX + (Math.random() < 0.5 ? 12 : -12), v.centerY + (Math.random() < 0.5 ? 10 : -10), 8);
                 if (rebelSpot && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
                     const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
@@ -569,8 +569,9 @@ export class AISystem {
                 }
             }
 
-            // Dynamic Military Mobilization: 25% peacetime guard -> 42% total-war army!
-            const soldierRatio = v.isAtWar() ? 0.42 : 0.25;
+            // Dynamic Military Mobilization: 25% peace -> 42% war -> 50% Blood Feud total war!
+            const inBloodFeud = v.bloodFeuds && v.bloodFeuds.size > 0 && v.isAtWar();
+            const soldierRatio = inBloodFeud ? 0.50 : (v.isAtWar() ? 0.42 : 0.25);
             const targetSoldiers = Math.max(1, Math.floor(members.length * soldierRatio));
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
@@ -789,8 +790,8 @@ export class AISystem {
                             rt.resourceAmount = 4;
                             this.world.markDirty(rt);
                         }
-                    } else if (v.race === RaceId.HUMAN && rt.type === TileType.GRASS && inOuterForestBelt && v.resources.wood < 26) {
-                        // Human Forestry: replant trees strictly in outer timber belt (never inside city streets!)
+                    } else if (rt.type === TileType.GRASS && inOuterForestBelt && (v.resources.wood < 26 || v.getForestReserveCount(this.world) < 14)) {
+                        // Sustainable Forestry: all empires replant trees in outer timber belt when reserve is low!
                         rt.type = TileType.FOREST;
                         rt.resourceAmount = 4;
                         this.world.markDirty(rt);
@@ -1433,7 +1434,7 @@ export class AISystem {
                 if (dFromHome < 14 || dFromHome > 54) continue;
                 let tooClose = false;
                 for (const other of this.villages) {
-                    if (dist(tx, ty, other.centerX, other.centerY) < 14) {
+                    if (dist(tx, ty, other.centerX, other.centerY) < 24) {
                         tooClose = true;
                         break;
                     }
@@ -1456,12 +1457,12 @@ export class AISystem {
         return best;
     }
 
-    /** Thriving kingdoms launch 10-crew Overseas Galleons OR 5-person Overland Pioneer Convoys to settle unclaimed frontiers! */
+    /** Thriving kingdoms launch 10-crew Overseas Galleons OR 5-person Overland Pioneer Convoys (consolidated Great Empires: max 14 cities, 4/empire!). */
     _tryOverseasColonization() {
-        if (!this.world.laws.expansion || this.villages.length >= 32) return;
+        if (!this.world.laws.expansion || this.villages.length >= 14) return;
         for (const v of this.villages) {
             const sameKingdomCount = this.villages.filter((o) => o.kingdomId === v.kingdomId).length;
-            if (sameKingdomCount >= 9) continue;
+            if (sameKingdomCount >= 4) continue;
             if (this.vessels.some((s) => s.villageId === v.id && s.kind === 'expedition')) continue;
             if (v.population < 8 || v.resources.food < 16 || v.resources.wood < 12) continue;
 
@@ -1602,25 +1603,31 @@ export class AISystem {
         for (const v of this.villages) {
             if (v.isAtWar()) {
                 v.warTimer = (v.warTimer || 0) + 10;
-                // War Exhaustion: conclude long wars cleanly so empires can rebuild
+                // War Exhaustion: NEVER auto-peace Blood-Feud or Blood-Hegemon empires unless collapsing (pop < 8)!
                 if (v.warTimer >= 100) {
                     for (const other of this.villages) {
-                        if (v.isAtWarWith(other.id)) {
-                            this._setKingdomRelation(v.kingdomId, other.kingdomId, 'peace');
-                            v.adjustTrust(other.kingdomId, 35);
-                            other.adjustTrust(v.kingdomId, 35);
-                            this.world.logEvent('peace', 'event.peace', `${v.kingdomName} ↔ ${other.kingdomName}`, v.centerX, v.centerY);
+                        if (!v.isAtWarWith(other.id)) continue;
+                        const isBloodFeud = v.bloodFeuds?.has(other.kingdomId) || other.bloodFeuds?.has(v.kingdomId);
+                        const refusesPeace = (isBloodFeud || v.doctrine === 'blood_hegemon' || other.doctrine === 'blood_hegemon') && v.population >= 8 && other.population >= 8;
+                        if (refusesPeace && Math.random() < 0.82) {
+                            this.world.logEvent('war', 'event.peaceRejected', `${v.kingdomName} ✕ ${other.kingdomName}`, v.centerX, v.centerY);
+                            v.warTimer = 50;
+                            continue;
                         }
+                        this._setKingdomRelation(v.kingdomId, other.kingdomId, 'peace');
+                        v.adjustTrust(other.kingdomId, 30);
+                        other.adjustTrust(v.kingdomId, 30);
+                        this.world.logEvent('peace', 'event.peace', `${v.kingdomName} ↔ ${other.kingdomName}`, v.centerX, v.centerY);
+                        v.warTimer = 0;
+                        v.warTargetVillageId = null;
                     }
-                    v.warTimer = 0;
-                    v.warTargetVillageId = null;
                 }
                 continue;
             }
             v.warTimer = 0;
 
-            if (v.techLevel < 3 || v.population < 22) continue;
-            if (!v.isBorderSaturated(this.world)) continue;
+            if (v.techLevel < 2 || v.population < 16) continue;
+            if (v.doctrine !== 'blood_hegemon' && !v.isBorderSaturated(this.world)) continue;
 
             // Find nearest foreign city-state/village
             let nearest = null;
@@ -1635,9 +1642,15 @@ export class AISystem {
             }
             if (!nearest) continue;
 
+            // Blood Hegemons actively erode trust with foreign neighbors
+            if (v.doctrine === 'blood_hegemon') {
+                v.adjustTrust(nearest.kingdomId, -10);
+                nearest.adjustTrust(v.kingdomId, -10);
+            }
+
             const tier = v.getRelationTier(nearest.kingdomId);
-            // Path A: Peaceful Confederation if deeply allied & >= 2.2x stronger!
-            if (tier === 'allied' && v.population >= Math.max(20, nearest.population * 2.2)) {
+            // Path A: Peaceful Confederation if deeply allied & >= 2.2x stronger (never for blood_hegemon!)
+            if (v.doctrine !== 'blood_hegemon' && tier === 'allied' && v.population >= Math.max(20, nearest.population * 2.2)) {
                 const oldName = nearest.kingdomName;
                 nearest.kingdomId = v.kingdomId;
                 nearest.kingdomName = v.kingdomName;
@@ -1647,12 +1660,17 @@ export class AISystem {
                 this.world.logEvent('crown', 'event.confederation', `${oldName} → ${v.kingdomName}`, nearest.centerX, nearest.centerY);
                 return;
             }
-            // Path B: Targeted Imperial War if rival or ambitious/high-warfare empire!
-            if ((tier === 'rival' || v.getTrust(nearest.kingdomId) <= -15) && Math.random() < 0.45) {
+            // Path B: Targeted Imperial War & Blood Feud!
+            const hostileTrigger = v.doctrine === 'blood_hegemon' || tier === 'rival' || v.getTrust(nearest.kingdomId) <= -15;
+            if (hostileTrigger && Math.random() < (v.doctrine === 'blood_hegemon' ? 0.72 : 0.45)) {
                 v.warTargetVillageId = nearest.id;
                 nearest.warTargetVillageId = v.id;
-                v.adjustTrust(nearest.kingdomId, -45);
-                nearest.adjustTrust(v.kingdomId, -45);
+                v.adjustTrust(nearest.kingdomId, -50);
+                nearest.adjustTrust(v.kingdomId, -50);
+                if (v.doctrine === 'blood_hegemon' || v.getTrust(nearest.kingdomId) <= -70 || (v.race === 'orc' && nearest.race === 'elf') || (v.race === 'elf' && nearest.race === 'orc')) {
+                    v.bloodFeuds.add(nearest.kingdomId);
+                    nearest.bloodFeuds.add(v.kingdomId);
+                }
                 this._setKingdomRelation(v.kingdomId, nearest.kingdomId, 'war');
                 this.audio?.playWarHorn?.();
                 this.world.logEvent('war', 'event.mobilize', `${v.kingdomName} → ${nearest.name}`, nearest.centerX, nearest.centerY);
@@ -1712,6 +1730,12 @@ export class AISystem {
                 const prevTier = a.getRelationTier(b.kingdomId);
 
                 if (Math.random() < successChance) {
+                    const isBloodFeud = a.bloodFeuds?.has(b.kingdomId) || b.bloodFeuds?.has(a.kingdomId);
+                    const refusesPeace = prevTier === 'war' && (isBloodFeud || a.doctrine === 'blood_hegemon' || b.doctrine === 'blood_hegemon') && a.population >= 8 && b.population >= 8;
+                    if (refusesPeace && Math.random() < 0.82) {
+                        this.world.logEvent('war', 'event.peaceRejected', `${a.kingdomName} ✕ ${b.kingdomName}`, a.centerX, a.centerY);
+                        continue;
+                    }
                     const delta = 12 + Math.floor(Math.random() * 14);
                     a.adjustTrust(b.kingdomId, delta);
                     b.adjustTrust(a.kingdomId, delta);

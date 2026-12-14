@@ -5,10 +5,10 @@
  * (VI / EN / IT), visual dot brush selector, Lo-Fi BGM & SFX, and Save/Load/Export.
  */
 
-import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=24.0';
-import { Engine } from './engine.js?v=24.0';
-import { SaveManager } from './saveManager.js?v=24.0';
-import { I18n } from './i18n.js?v=24.0';
+import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js?v=25.0';
+import { Engine } from './engine.js?v=25.0';
+import { SaveManager } from './saveManager.js?v=25.0';
+import { I18n } from './i18n.js?v=25.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
@@ -553,6 +553,7 @@ function init() {
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
                     <div class="insp-row"><span>${t('insp.decree')}</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)} · ${t('insp.tax')}: ${t(`tax.${village.taxRate || 'normal'}`)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.doctrine')}</span><strong>${t(`doctrine.${village.doctrine || 'expansionist'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.boats')}</span><strong>${village.hasBoats ? t('status.ready') : t('status.locked')}</strong></div>
                     ${(() => {
                         const missing = village.getMissingBuildingsForNextTier?.() || [];

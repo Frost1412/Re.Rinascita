@@ -918,6 +918,7 @@ test('v24.0 Urban Clearing & Road Paving, Confederation & Imperial Mobilization'
     const ai = new AISystem(w, new AudioEngine());
     for (let y = 0; y < 36; y++) for (let x = 0; x < 36; x++) w.getTile(x, y).zoneOwner = v.id;
     const minor = new Village('human', 26, 18, w);
+    v.doctrine = 'diplomatic';
     v.population = 32;
     minor.population = 10;
     v.adjustTrust(minor.kingdomId, 80);
@@ -926,6 +927,53 @@ test('v24.0 Urban Clearing & Road Paving, Confederation & Imperial Mobilization'
     ai.villageMap.set(minor.id, minor);
     ai._updateImperialGeopolitics();
     assert.strictEqual(minor.kingdomId, v.kingdomId, 'Saturated allied empire must peacefully confederate smaller allied city-state');
+});
+
+test('v25.0 Sustainable Forestry Conservation Lock, Consolidated Empires & Blood-Feud Peace Refusal', () => {
+    const w = new World(36, 36, 16);
+    for (let y = 0; y < 36; y++) {
+        for (let x = 0; x < 36; x++) {
+            const t = w.getTile(x, y);
+            t.type = TileType.GRASS;
+            t.zoneOwner = null;
+            t.paved = 0;
+            t.cleared = false;
+        }
+    }
+    const v = new Village('human', 18, 18, w);
+    for (let y = 12; y <= 24; y++) for (let x = 12; x <= 24; x++) v.claimTile(w, x, y);
+    // Only 4 forest tiles -> below Conservation Lock (< 14)!
+    for (let i = 0; i < 4; i++) w.getTile(13 + i, 13).type = TileType.FOREST;
+    assert.strictEqual(v.getForestReserveCount(w), 4);
+    v.resources.wood = 2;
+    v.refreshTaskBoard(w, []);
+    const hasReplant = v.taskBoard.some((j) => j.kind === 'replant_tree');
+    const hasChop = v.taskBoard.some((j) => j.kind === 'chop_wood');
+    assert.strictEqual(hasReplant, true, 'Conservation lock (< 14 forest) must issue replant_tree jobs');
+    assert.strictEqual(hasChop, false, 'Conservation lock (< 14 forest) must halt chop_wood jobs');
+
+    // Blood Hegemon / Blood Feud refuses auto-peace at warTimer >= 100
+    const ai = new AISystem(w, new AudioEngine());
+    const empA = new Village('orc', 10, 18, w);
+    const empB = new Village('elf', 28, 18, w);
+    empA.doctrine = 'blood_hegemon';
+    empA.population = 20;
+    empB.population = 20;
+    empA.bloodFeuds.add(empB.kingdomId);
+    empA.setRelation(empB.id, 'war');
+    empB.setRelation(empA.id, 'war');
+    empA.warTimer = 100;
+    ai.villages.push(empA, empB);
+    ai.villageMap.set(empA.id, empA);
+    ai.villageMap.set(empB.id, empB);
+    const origRand = Math.random;
+    Math.random = () => 0.1; // < 0.82 -> refuse peace!
+    try {
+        ai._updateImperialGeopolitics();
+    } finally {
+        Math.random = origRand;
+    }
+    assert.strictEqual(empA.isAtWarWith(empB.id), true, 'Blood-Feud empire must reject peace treaty while strong (pop >= 8)');
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

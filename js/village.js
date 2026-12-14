@@ -97,6 +97,8 @@ export class Village {
         /** v11.0 Living Civilization Brain: King Decree & Concrete Task Board */
         this.activeDecree = 'expand_realm';
         this.taxRate = 'normal'; // 'low' | 'normal' | 'high'
+        this.doctrine = raceId === 'orc' ? 'blood_hegemon' : (raceId === 'elf' ? 'diplomatic' : (Math.random() < 0.45 ? 'blood_hegemon' : 'expansionist'));
+        this.bloodFeuds = new Set(); // kingdomIds locked in mortal war (refuse peace treaties!)
         this.warTargetVillageId = null;
         this.warTimer = 0;
         this.decreeTimer = 0;
@@ -201,13 +203,23 @@ export class Village {
         return true;
     }
 
-    /** v24.0 Urban Clearing & Grand Road Paving: clears obstructing trees inside urban core & paves planned boulevards/rings! */
+    /** Counts living forest tiles inside this village's territory for sustainable conservation checks. */
+    getForestReserveCount(world) {
+        let count = 0;
+        for (const key of this.tiles) {
+            const [tx, ty] = key.split(',').map(Number);
+            if (world.getTile(tx, ty)?.type === TileType.FOREST) count++;
+        }
+        return count;
+    }
+
+    /** v25.0 Sustainable Road Clearing: ONLY clears trees blocking planned roads (preserves parks & forest greenbelts!). */
     _maintainUrbanRoadsAndClearing(world) {
         const urbanR = this.getUrbanRadius();
         const paveTier = this.techLevel >= 5 ? 3 : (this.techLevel >= 3 ? 2 : 1);
         let clearedCount = 0;
         let pavedCount = 0;
-        const maxWork = Math.min(12, 3 + this.techLevel * 2);
+        const maxWork = Math.min(10, 3 + this.techLevel * 2);
 
         for (const key of this.tiles) {
             if (clearedCount + pavedCount >= maxWork) break;
@@ -220,11 +232,8 @@ export class Village {
             if (!t || !t.isLand() || t.type === TileType.LAVA || t.type === TileType.MOUNTAIN) continue;
             if (this.getBuildingAt(tx, ty)) continue;
 
-            const isRoad = this._isPlannedRoad(dx, dy, urbanR);
-            const inCore = cheb <= Math.round(urbanR * 0.65);
-
-            // 1. Always clear & pave planned Grand Boulevards, Ring Roads & Block Lanes!
-            if (isRoad) {
+            // ONLY clear & pave actual planned roads (Grand Boulevards, Ring Roads, Block Lanes) — never strip-mine forests!
+            if (this._isPlannedRoad(dx, dy, urbanR)) {
                 if (t.type === TileType.FOREST) {
                     t.type = TileType.GRASS;
                     t.vegetation = 0.25;
@@ -237,17 +246,6 @@ export class Village {
                     t.cleared = true;
                     t.paved = paveTier;
                     pavedCount++;
-                    world.markDirty(t);
-                }
-            } else if (inCore && t.type === TileType.FOREST) {
-                // 2. Clear dense interior forest in urban core (Elves preserve ~20% scenic park trees!)
-                const keepElfPark = this.race === 'elf' && ((tx * 7 + ty * 13) % 5 === 0);
-                if (!keepElfPark) {
-                    t.type = TileType.GRASS;
-                    t.vegetation = 0.25;
-                    t.cleared = true;
-                    this.resources.wood += 2;
-                    clearedCount++;
                     world.markDirty(t);
                 }
             }
@@ -939,9 +937,21 @@ export class Village {
                 addJob('build', b.x + 0.5, b.y + 0.5, d === 'expand_realm' ? 94 : 74);
             }
         }
-        // 2. Urgent Wood Harvesting scanning dynamically out to urbanRadius!
+        // 2. Sustainable Forestry: if forest reserve < 14 trees, STOP cutting & issue replant_tree jobs!
         const scanR = Math.min(24, this.getUrbanRadius());
-        if (this.resources.wood < 40) {
+        const forestReserve = this.getForestReserveCount(world);
+        if (forestReserve < 14) {
+            let plantJobs = 0;
+            for (const key of this.tiles) {
+                if (plantJobs >= 3) break;
+                const [tx, ty] = key.split(',').map(Number);
+                const t = world.getTile(tx, ty);
+                if (!t || t.type !== TileType.GRASS || t.cleared || t.paved || this.getBuildingAt(tx, ty)) continue;
+                if (Math.hypot(tx - this.centerX, ty - this.centerY) < Math.max(4, scanR * 0.5)) continue;
+                addJob('replant_tree', tx + 0.5, ty + 0.5, 92);
+                plantJobs++;
+            }
+        } else if (this.resources.wood < 40) {
             let woodJobs = 0;
             for (let dy = -scanR; dy <= scanR && woodJobs < 4; dy += 2) {
                 for (let dx = -scanR; dx <= scanR && woodJobs < 4; dx += 2) {
