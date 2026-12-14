@@ -778,12 +778,12 @@ export class Entity {
             return;
         }
 
-        // 1. War response: Squad Rally around Banner Bearer before advancing together!
-        if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.78 : this.role === 'leader' ? 0.48 : 0.14)) {
-            if (this.role === 'soldier' && !this.isBannerBearer) {
+        // 1. War response: 70% of soldiers march on designated warTargetVillageId; 30% guard home walls!
+        if (village.isAtWar() && Math.random() < (this.role === 'soldier' ? 0.80 : this.role === 'leader' ? 0.48 : 0.14)) {
+            const isExpeditionSoldier = this.role === 'soldier' && (this.id % 10 >= 3);
+            if (isExpeditionSoldier && !this.isBannerBearer) {
                 const banner = ai.entities.find((o) => o.isAlive() && o.villageId === village.id && o.isBannerBearer);
                 if (banner && dist(this.x, this.y, banner.x, banner.y) > 3.6) {
-                    // Spread into a clean circular formation ring around the Banner Bearer (never 1-pixel clumping!)
                     const ang = (this.id * 2.39996) % (Math.PI * 2);
                     const ringR = 1.6 + (this.id % 3) * 0.45;
                     this.path = [{ x: banner.x + Math.cos(ang) * ringR, y: banner.y + Math.sin(ang) * ringR }];
@@ -799,6 +799,16 @@ export class Entity {
                 this.target = { kind: 'entity', entityId: enemy.id, x: enemy.x, y: enemy.y };
                 this.stateTimer = 6;
                 return;
+            }
+            if (isExpeditionSoldier && village.warTargetVillageId !== null) {
+                const targetCity = ai.getVillage(village.warTargetVillageId);
+                if (targetCity && targetCity.kingdomId !== village.kingdomId) {
+                    this.path = [{ x: targetCity.centerX + 0.5, y: targetCity.centerY + 0.5 }];
+                    this.memory.intent = 'march';
+                    this.memory.intentReason = `Marching on ${targetCity.name}`;
+                    this.stateTimer = 3.5;
+                    return;
+                }
             }
         }
 

@@ -569,7 +569,9 @@ export class AISystem {
                 }
             }
 
-            const targetSoldiers = Math.max(1, Math.floor(members.length * 0.25));
+            // Dynamic Military Mobilization: 25% peacetime guard -> 42% total-war army!
+            const soldierRatio = v.isAtWar() ? 0.42 : 0.25;
+            const targetSoldiers = Math.max(1, Math.floor(members.length * soldierRatio));
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
                 if (soldierCount >= targetSoldiers) break;
@@ -671,6 +673,11 @@ export class AISystem {
                     v.kingdomName = captor.kingdomName;
                     v.color = captor.color;
                     v.isCapital = false;
+                    // Spoils of conquest for victorious empire!
+                    captor.resources.gold += 25;
+                    captor.resources.stone += 20;
+                    captor.stability = Math.min(100, (captor.stability ?? 75) + 10);
+                    if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
                     // Sync diplomacy with captor's entire kingdom (never self-war!)
                     for (const other of this.villages) {
                         if (other.id === v.id) continue;
@@ -762,14 +769,16 @@ export class AISystem {
                 const pickKey = tileKeys[Math.floor(Math.random() * tileKeys.length)];
                 const [kx, ky] = pickKey.split(',').map(Number);
                 const rt = this.world.getTile(kx, ky);
-                if (rt && !rt.isBurning && !v.getBuildingAt(kx, ky)) {
+                if (rt && !rt.isBurning && !rt.cleared && !rt.paved && !v.getBuildingAt(kx, ky)) {
+                    const distFromCenter = Math.hypot(kx - v.centerX, ky - v.centerY);
+                    const inOuterForestBelt = distFromCenter > (v.getUrbanRadius ? v.getUrbanRadius() * 0.72 : 8);
                     if (v.race === RaceId.ELF) {
-                        // Elf Grove Singing: heal ASH -> GRASS -> FOREST & regrow herbs/berries!
+                        // Elf Grove Singing: heal ASH -> GRASS, replant FOREST only in outer forestry belt!
                         if (rt.type === TileType.ASH) {
                             rt.type = TileType.GRASS;
                             rt.vegetation = 0.5;
                             this.world.markDirty(rt);
-                        } else if (rt.type === TileType.GRASS && v.resources.wood < 45) {
+                        } else if (rt.type === TileType.GRASS && inOuterForestBelt && v.resources.wood < 45) {
                             rt.type = TileType.FOREST;
                             rt.resourceAmount = 5;
                             this.world.markDirty(rt);
@@ -780,8 +789,8 @@ export class AISystem {
                             rt.resourceAmount = 4;
                             this.world.markDirty(rt);
                         }
-                    } else if (v.race === RaceId.HUMAN && rt.type === TileType.GRASS && v.resources.wood < 26) {
-                        // Human Forestry: replant trees when timber runs low
+                    } else if (v.race === RaceId.HUMAN && rt.type === TileType.GRASS && inOuterForestBelt && v.resources.wood < 26) {
+                        // Human Forestry: replant trees strictly in outer timber belt (never inside city streets!)
                         rt.type = TileType.FOREST;
                         rt.resourceAmount = 4;
                         this.world.markDirty(rt);
@@ -882,6 +891,7 @@ export class AISystem {
         if (this.diplomacyTimer >= 10.0) {
             this.diplomacyTimer = 0;
             this._updateDiplomacy();
+            this._updateImperialGeopolitics();
         }
         this.familyTimer += dt;
         if (this.familyTimer >= 3.5) {
@@ -1584,6 +1594,71 @@ export class AISystem {
             return true;
         }
         return false;
+    }
+
+    /** v24.0 Imperial Geopolitics: saturated empires pursue Peaceful Confederation OR Targeted Imperial Conquest! */
+    _updateImperialGeopolitics() {
+        if (!this.world.laws.diplomacy || this.villages.length < 2) return;
+        for (const v of this.villages) {
+            if (v.isAtWar()) {
+                v.warTimer = (v.warTimer || 0) + 10;
+                // War Exhaustion: conclude long wars cleanly so empires can rebuild
+                if (v.warTimer >= 100) {
+                    for (const other of this.villages) {
+                        if (v.isAtWarWith(other.id)) {
+                            this._setKingdomRelation(v.kingdomId, other.kingdomId, 'peace');
+                            v.adjustTrust(other.kingdomId, 35);
+                            other.adjustTrust(v.kingdomId, 35);
+                            this.world.logEvent('peace', 'event.peace', `${v.kingdomName} ↔ ${other.kingdomName}`, v.centerX, v.centerY);
+                        }
+                    }
+                    v.warTimer = 0;
+                    v.warTargetVillageId = null;
+                }
+                continue;
+            }
+            v.warTimer = 0;
+
+            if (v.techLevel < 3 || v.population < 22) continue;
+            if (!v.isBorderSaturated(this.world)) continue;
+
+            // Find nearest foreign city-state/village
+            let nearest = null;
+            let bestDist = Infinity;
+            for (const o of this.villages) {
+                if (o.kingdomId === v.kingdomId) continue;
+                const d = dist(v.centerX, v.centerY, o.centerX, o.centerY);
+                if (d < bestDist) {
+                    bestDist = d;
+                    nearest = o;
+                }
+            }
+            if (!nearest) continue;
+
+            const tier = v.getRelationTier(nearest.kingdomId);
+            // Path A: Peaceful Confederation if deeply allied & >= 2.2x stronger!
+            if (tier === 'allied' && v.population >= Math.max(20, nearest.population * 2.2)) {
+                const oldName = nearest.kingdomName;
+                nearest.kingdomId = v.kingdomId;
+                nearest.kingdomName = v.kingdomName;
+                nearest.color = v.color;
+                nearest.isCapital = false;
+                this._setKingdomRelation(v.kingdomId, nearest.kingdomId, 'peace');
+                this.world.logEvent('crown', 'event.confederation', `${oldName} → ${v.kingdomName}`, nearest.centerX, nearest.centerY);
+                return;
+            }
+            // Path B: Targeted Imperial War if rival or ambitious/high-warfare empire!
+            if ((tier === 'rival' || v.getTrust(nearest.kingdomId) <= -15) && Math.random() < 0.45) {
+                v.warTargetVillageId = nearest.id;
+                nearest.warTargetVillageId = v.id;
+                v.adjustTrust(nearest.kingdomId, -45);
+                nearest.adjustTrust(v.kingdomId, -45);
+                this._setKingdomRelation(v.kingdomId, nearest.kingdomId, 'war');
+                this.audio?.playWarHorn?.();
+                this.world.logEvent('war', 'event.mobilize', `${v.kingdomName} → ${nearest.name}`, nearest.centerX, nearest.centerY);
+                return;
+            }
+        }
     }
 
     _updateDiplomacy() {

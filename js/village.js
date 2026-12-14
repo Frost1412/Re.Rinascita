@@ -97,6 +97,8 @@ export class Village {
         /** v11.0 Living Civilization Brain: King Decree & Concrete Task Board */
         this.activeDecree = 'expand_realm';
         this.taxRate = 'normal'; // 'low' | 'normal' | 'high'
+        this.warTargetVillageId = null;
+        this.warTimer = 0;
         this.decreeTimer = 0;
         this.taskBoard = []; // [{ id, kind, x, y, priority, assigneeId }]
         this.taskTimer = 0;
@@ -179,6 +181,78 @@ export class Village {
                 claimed++;
             }
         }
+        this._maintainUrbanRoadsAndClearing(world);
+    }
+
+    /** Returns true if unclaimed land frontier around this village is nearly exhausted (< 10 tiles). */
+    isBorderSaturated(world) {
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        let open = 0;
+        for (const key of this.tiles) {
+            const [sx, sy] = key.split(',').map(Number);
+            for (const [dx, dy] of dirs) {
+                const nt = world.getTile(sx + dx, sy + dy);
+                if (nt && nt.isLand() && nt.type !== TileType.LAVA && nt.zoneOwner === null) {
+                    open++;
+                    if (open >= 10) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** v24.0 Urban Clearing & Grand Road Paving: clears obstructing trees inside urban core & paves planned boulevards/rings! */
+    _maintainUrbanRoadsAndClearing(world) {
+        const urbanR = this.getUrbanRadius();
+        const paveTier = this.techLevel >= 5 ? 3 : (this.techLevel >= 3 ? 2 : 1);
+        let clearedCount = 0;
+        let pavedCount = 0;
+        const maxWork = Math.min(12, 3 + this.techLevel * 2);
+
+        for (const key of this.tiles) {
+            if (clearedCount + pavedCount >= maxWork) break;
+            const [tx, ty] = key.split(',').map(Number);
+            const dx = tx - this.centerX;
+            const dy = ty - this.centerY;
+            const cheb = Math.max(Math.abs(dx), Math.abs(dy));
+            if (cheb > urbanR) continue;
+            const t = world.getTile(tx, ty);
+            if (!t || !t.isLand() || t.type === TileType.LAVA || t.type === TileType.MOUNTAIN) continue;
+            if (this.getBuildingAt(tx, ty)) continue;
+
+            const isRoad = this._isPlannedRoad(dx, dy, urbanR);
+            const inCore = cheb <= Math.round(urbanR * 0.65);
+
+            // 1. Always clear & pave planned Grand Boulevards, Ring Roads & Block Lanes!
+            if (isRoad) {
+                if (t.type === TileType.FOREST) {
+                    t.type = TileType.GRASS;
+                    t.vegetation = 0.25;
+                    t.cleared = true;
+                    this.resources.wood += 2;
+                    clearedCount++;
+                    world.markDirty(t);
+                }
+                if ((t.paved || 0) < paveTier) {
+                    t.cleared = true;
+                    t.paved = paveTier;
+                    pavedCount++;
+                    world.markDirty(t);
+                }
+            } else if (inCore && t.type === TileType.FOREST) {
+                // 2. Clear dense interior forest in urban core (Elves preserve ~20% scenic park trees!)
+                const keepElfPark = this.race === 'elf' && ((tx * 7 + ty * 13) % 5 === 0);
+                if (!keepElfPark) {
+                    t.type = TileType.GRASS;
+                    t.vegetation = 0.25;
+                    t.cleared = true;
+                    this.resources.wood += 2;
+                    clearedCount++;
+                    world.markDirty(t);
+                }
+            }
+        }
+        return clearedCount + pavedCount;
     }
 
     get techNode() {

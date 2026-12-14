@@ -257,11 +257,11 @@ export class SimulationRules {
                 continue;
             }
 
-            // Grass matures and grows into Forest
+            // Grass matures and grows into Forest (NEVER regrow inside cleared urban cores, paved roads or claimed city plots!)
             if (tile.type === TileType.GRASS) {
                 if (tile.moisture > 0.48 && tile.temperature > 0.24) {
                     tile.vegetation = Math.min(1, tile.vegetation + 0.035);
-                    if (tile.vegetation > 0.88 && (hasAdjacentForest || Math.random() < 0.12)) {
+                    if (!tile.cleared && !tile.paved && tile.zoneOwner === null && tile.vegetation > 0.88 && (hasAdjacentForest || Math.random() < 0.12)) {
                         tile.type = TileType.FOREST;
                         tile.vegetation = 0.92;
                         world.markDirty(tile);

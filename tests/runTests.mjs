@@ -895,5 +895,38 @@ test('v23.0 Free-Will Autonomy, Anti-Clumping Crowd Cap & Re-homing out of Town 
     assert.ok(citizens[0].path.length > 0, 'Free-will activity must generate a real destination path');
 });
 
+test('v24.0 Urban Clearing & Road Paving, Confederation & Imperial Mobilization', () => {
+    const w = new World(36, 36, 16);
+    for (let y = 0; y < 36; y++) {
+        for (let x = 0; x < 36; x++) {
+            const t = w.getTile(x, y);
+            t.type = TileType.FOREST;
+            t.zoneOwner = null;
+            t.paved = 0;
+            t.cleared = false;
+        }
+    }
+    const v = new Village('human', 18, 18, w);
+    v.techLevel = 3;
+    for (let y = 14; y <= 22; y++) for (let x = 14; x <= 22; x++) v.claimTile(w, x, y);
+    const startWood = v.resources.wood;
+    const worked = v._maintainUrbanRoadsAndClearing(w);
+    assert.ok(worked > 0, 'Urban clearing must clear obstructing trees & pave planned roads');
+    assert.ok(v.resources.wood > startWood, 'Clearing urban forest must add timber to village wood');
+
+    // Peaceful confederation when saturated empire is allied & >= 2.2x stronger than neighbor
+    const ai = new AISystem(w, new AudioEngine());
+    for (let y = 0; y < 36; y++) for (let x = 0; x < 36; x++) w.getTile(x, y).zoneOwner = v.id;
+    const minor = new Village('human', 26, 18, w);
+    v.population = 32;
+    minor.population = 10;
+    v.adjustTrust(minor.kingdomId, 80);
+    ai.villages.push(v, minor);
+    ai.villageMap.set(v.id, v);
+    ai.villageMap.set(minor.id, minor);
+    ai._updateImperialGeopolitics();
+    assert.strictEqual(minor.kingdomId, v.kingdomId, 'Saturated allied empire must peacefully confederate smaller allied city-state');
+});
+
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
