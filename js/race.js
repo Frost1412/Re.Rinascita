@@ -62,7 +62,7 @@ export const TRAIT_DEFS = Object.freeze({
     fireproof: { id: 'fireproof', icon: '🔥', fireImmune: true },
     veteran: { id: 'veteran', icon: '🎖', hpMult: 1.25, dmgMult: 1.25 },
     immortal: { id: 'immortal', icon: '∞', immortal: true, hpMult: 1.2 },
-    blessed: { id: 'blessed', icon: '✦', hpMult: 1.35, dmgMult: 1.3, speedMult: 1.15, regenRate: 3.0 },
+    blessed: { id: 'blessed', icon: '✦', hpMult: 1.35, dmgMult: 1.3, speedMult: 1.15, regenRate: 3.5 },
 });
 
 export const ALL_EDITABLE_TRAITS = Object.freeze(['strong', 'giant', 'fast', 'wise', 'regen', 'fireproof', 'veteran', 'immortal', 'blessed']);
@@ -697,4 +697,110 @@ export function raceBehavior(raceId) {
     b = Object.freeze(merged);
     BEHAVIOR_CACHE.set(raceId, b);
     return b;
+}
+
+/**
+ * Civilised race identity (A5): what each culture values, read by the planners.
+ * - homeland:   town-centre terrain score (homelandScore): `centre` weights for the centre tile,
+ *               `around` weights per tile within HOMELAND_RADIUS (summed, capped at `aroundCap`),
+ *               `coast` bonus when water is near, `farmland` minimum of grass/forest tiles around,
+ *               `woodland` minimum of forest tiles around (a town with no trees starves for wood).
+ * - expandRank: frontier tile preference when the border grows (lower = claimed first; default 2).
+ * - jobBias:    task-board claim bonus per job kind (village.claimJob).
+ * - professions: weighted pool new workers are drawn from (by id).
+ * - earlyBuildings: signature buildings unlocked before their usual era (building -> min tier).
+ * - forestKeeper: fells no living tree it can avoid (placement, roads, harvest down to a stump).
+ * - miningCulture: works its mines for ore all the time, not only for the next era gate.
+ * - raids:      sends small raid parties for loot between (and instead of only) full war waves.
+ * - tradeFirst: caravans to any peaceful neighbour, walls when threatened, allies before war.
+ */
+export const RACE_CULTURE = Object.freeze({
+    [RaceId.HUMAN]: Object.freeze({
+        homeland: { centre: { grass: 4, sand: 2, forest: 1 }, around: { grass: 0.12, sand: 0.04, mountain: -0.12 }, aroundCap: 8, coast: 3, farmland: 14, woodland: 12 },
+        expandRank: { grass: 0, sand: 0, forest: 1, snow: 2, ash: 2, mountain: 3 },
+        jobBias: { farm: 14, fish: 8, forage_food: 6, tend_corral: 6, build: 4 },
+        professions: ['farmer', 'farmer', 'builder', 'farmer', 'fisher', 'lumberjack', 'miner', 'scholar', 'healer'],
+        earlyBuildings: { windmill: 2, market: 2 },
+        tradeFirst: true,
+    }),
+    [RaceId.ELF]: Object.freeze({
+        homeland: { centre: { grass: 3, forest: 2 }, around: { forest: 0.4, grass: 0.05 }, aroundCap: 10, coast: 0, farmland: 12 },
+        expandRank: { forest: 0, grass: 0, sand: 2, snow: 2, ash: 3, mountain: 3 }, // woods and the glades in them
+        jobBias: { replant_tree: 18, study: 8, heal: 6, chop_wood: -22, hunt_game: -8 },
+        professions: ['scholar', 'lumberjack', 'farmer', 'healer', 'scholar', 'fisher', 'builder', 'farmer'],
+        earlyBuildings: { nursery: 3 },
+        forestKeeper: true,
+    }),
+    [RaceId.DWARF]: Object.freeze({
+        homeland: { centre: { mountain: 6, grass: 1, snow: 1 }, around: { mountain: 0.5 }, aroundCap: 10, coast: 0, farmland: 14, woodland: 12 },
+        expandRank: { mountain: 0, grass: 1, snow: 1, forest: 1, sand: 2, ash: 2 },
+        jobBias: { mine_ore: 18, quarry: 16, smith: 16, build: 4 },
+        professions: ['miner', 'miner', 'builder', 'farmer', 'miner', 'lumberjack', 'farmer', 'scholar', 'healer'],
+        earlyBuildings: { mine: 1, quarry: 1, smithy: 2 },
+        miningCulture: true,
+    }),
+    [RaceId.ORC]: Object.freeze({
+        homeland: { centre: { grass: 3, ash: 3, sand: 2 }, around: { grass: 0.08, ash: 0.3, sand: 0.04 }, aroundCap: 8, coast: 0, farmland: 12, woodland: 8 },
+        expandRank: { grass: 0, ash: 0, sand: 1, forest: 1, snow: 2, mountain: 2 },
+        jobBias: { hunt_game: 14, patrol: 10, tend_corral: 6 },
+        professions: ['builder', 'farmer', 'herder', 'lumberjack', 'herder', 'miner', 'fisher', 'healer'],
+        earlyBuildings: { barracks: 1 },
+        raids: true,
+    }),
+});
+
+/** Culture block of a race (null for creatures). */
+export function raceCulture(raceId) {
+    return RACE_CULTURE[raceId] || null;
+}
+
+/** Tiles (Chebyshev radius) a town-centre site is judged over. */
+export const HOMELAND_RADIUS = 4;
+
+/**
+ * How well (x, y) suits `raceId` as a town centre (higher is better; 0 when the race has no
+ * homeland preference). Centre tile, surrounding terrain mix, coast, and enough farmland nearby.
+ */
+export function homelandScore(raceId, world, x, y) {
+    const h = RACE_CULTURE[raceId]?.homeland;
+    const c = world.getTile(x, y);
+    if (!h || !c) return 0;
+    let s = h.centre[c.type] ?? 0;
+    let around = 0;
+    let farmland = 0;
+    let woods = 0;
+    let water = 0;
+    for (let dy = -HOMELAND_RADIUS; dy <= HOMELAND_RADIUS; dy++) {
+        for (let dx = -HOMELAND_RADIUS; dx <= HOMELAND_RADIUS; dx++) {
+            const t = world.getTile(x + dx, y + dy);
+            if (!t) continue;
+            if (t.isWater()) {
+                water++;
+                continue;
+            }
+            around += h.around[t.type] ?? 0;
+            if (t.type === TileType.GRASS || t.type === TileType.FOREST) farmland++;
+            if (t.type === TileType.FOREST) woods++;
+        }
+    }
+    s += Math.max(-h.aroundCap, Math.min(h.aroundCap, around));
+    if (h.coast && water > 0 && water < 30) s += h.coast;
+    if (farmland < h.farmland) s -= (h.farmland - farmland) * 0.6;
+    if (h.woodland && woods < h.woodland) s -= (h.woodland - woods) * 0.4;
+    return s;
+}
+
+/**
+ * Founding doctrine of a new realm from the race's `aggression`: warlike races (>= 0.6) are blood
+ * hegemons, gentle ones (<= 0.25) diplomats; in between a share of aggression / 2 turns hegemon and
+ * the rest split expansionist / diplomatic (humans lean diplomatic, dwarves a little more expansive).
+ * Trade-first cultures (humans) never found a hegemony: their share goes to expansionists.
+ */
+export function pickDoctrine(raceId) {
+    const agg = RACES[raceId]?.aggression ?? 0.4;
+    if (agg >= 0.6) return 'blood_hegemon';
+    if (agg <= 0.25) return 'diplomatic';
+    const r = simRandom();
+    if (r < agg * 0.5) return RACE_CULTURE[raceId]?.tradeFirst ? 'expansionist' : 'blood_hegemon';
+    return r < agg * 1.6 ? 'expansionist' : 'diplomatic';
 }

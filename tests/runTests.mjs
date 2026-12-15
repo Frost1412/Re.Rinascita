@@ -1020,6 +1020,9 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
     ai.villages.push(orcCity, humanCity);
     ai.villageMap.set(orcCity.id, orcCity);
     ai.villageMap.set(humanCity.id, humanCity);
+    // A5 peace-buying and refugee exodus are covered in npcAiA5.mjs; this siege is fought to the end.
+    ai._tryBuyPeace = () => false;
+    humanCity.exodusDone = true;
 
     // Spawn 16 Orc soldiers (including Siege & Vanguard) + 12 Human citizens (3 soldiers + 9 workers)
     for (let i = 0; i < 16; i++) {
@@ -1153,10 +1156,13 @@ test('v27.0 Split Wildlife Budget, Eternal Corral Ranching, Real Hunting & Wildl
     ai._updateCorralRanching(); // Restocks 2 starter stock
     const initialHerd = ai.entities.filter((e) => e.isAlive() && e.corralId === corral.id);
     assert.strictEqual(initialHerd.length, 2, 'Empty corral must restock 2 breeding stock');
-    for (let cycle = 0; cycle < 8; cycle++) {
-        for (const a of ai.entities) if (a.corralId === corral.id) a.age = a.maxAge * 0.7;
-        ai._updateCorralRanching();
-    }
+    // Pinned rolls: breeding is a 55% chance per cycle, and 8 straight misses (~0.2%) made this flaky.
+    withRandom([0.3], () => {
+        for (let cycle = 0; cycle < 8; cycle++) {
+            for (const a of ai.entities) if (a.corralId === corral.id) a.age = a.maxAge * 0.7;
+            ai._updateCorralRanching();
+        }
+    });
     const finalHerd = ai.entities.filter((e) => e.isAlive() && e.corralId === corral.id);
     assert.ok(v.resources.meat > 0, `Corral ranching must harvest meat sustainably (got ${v.resources.meat})`);
     assert.ok(finalHerd.length >= 2, `Corral must always retain >= 2 breeding stock (got ${finalHerd.length})`);
@@ -1213,6 +1219,7 @@ test('v28.0 Mandatory Town Hall Demolition, Direct Land Annexation, Tribe A Buil
     const ai = new AISystem(w, new AudioEngine());
     const orc = new Village('orc', 10, 20, w);
     const human = new Village('human', 26, 20, w); // dist = 16 <= 28 -> Direct Land Annexation!
+    human.exodusDone = true; // A5: the last human town's refugees have already left (exodus tested in npcAiA5.mjs)
     orc.setRelation(human.id, 'war');
     human.setRelation(orc.id, 'war');
     ai.villages.push(orc, human);
@@ -3242,6 +3249,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./npcAiA2.mjs')).default(test);
 (await import('./npcAiA3.mjs')).default(test);
 (await import('./npcAiA4.mjs')).default(test);
+(await import('./npcAiA5.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

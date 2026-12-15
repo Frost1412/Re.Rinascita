@@ -4,7 +4,7 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId, MEAT_FAUNA_RACES, WILD_BREEDING_RACES, habitatCrossesDeepWater, raceBehavior } from './race.js';
+import { RACES, RaceId, MEAT_FAUNA_RACES, WILD_BREEDING_RACES, habitatCrossesDeepWater, raceBehavior, raceCulture, homelandScore, PERSONALITY_DEFS } from './race.js';
 const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
 import { Building, BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, occupyFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
 import { Village } from './village.js';
@@ -19,6 +19,11 @@ import {
     chooseMonsterDoctrine,
     chooseOffensiveTactic,
     recordTacticOutcome,
+    DEFENSIVE_DOCTRINES,
+    RAID_TACTIC,
+    RAID_MIN_PARTY,
+    RAID_MAX_PARTY,
+    RAID_LOOT_PER_RAIDER,
     MONSTER_MAX_DRAFT,
     routeCrossesDeepWater,
 } from './warfare.js';
@@ -46,6 +51,39 @@ const WILD_CYCLE_SECONDS = 12;
 export const SLIME_MAX_SPLITS = 2;
 /** HP per second a burning footprint tile takes off its building. */
 export const FIRE_BUILDING_DPS = 3;
+/** Raid parties (race culture `raids`): reach, plunder rate per raider per second, time at the target. */
+export const RAID_RANGE = 52;
+/** A stateless people needs this many adults to found a new homeland; at most this many go. */
+export const DIASPORA_MIN_ADULTS = 3;
+export const DIASPORA_MAX_SETTLERS = 14;
+/** Grown-ups a fleeing last town needs to found a refuge (see _tryExodus); its children grow up there. */
+export const EXODUS_MIN_ADULTS = 1;
+/** A last town overrun down to this many people sends its refugees away. */
+export const EXODUS_POP = 8;
+/**
+ * Buying peace from a bigger enemy kingdom. Trade-first realms (humans) offer tribute once a war has
+ * run TRIBUTE_AFTER_SECONDS (war timer) at the base price; any other realm that is not a blood
+ * hegemon later and dearer (diplomats 30 s / x1.5, expansionists 50 s / x1.75).
+ */
+export const TRIBUTE_AFTER_SECONDS = 10;
+export const TRIBUTE_TERMS = Object.freeze({
+    diplomatic: Object.freeze({ after: 30, priceMult: 1.5 }),
+    expansionist: Object.freeze({ after: 50, priceMult: 1.75 }),
+});
+/** Tribute price: base plus this much per head of the paying kingdom (gold first, then spare food). */
+export const TRIBUTE_BASE = 10;
+export const TRIBUTE_PER_OWN_HEAD = 1.2;
+/** What a tribute is paid in, in order. */
+export const TRIBUTE_GOODS = Object.freeze(['gold', 'iron', 'food', 'stone']);
+/** Ticks a bought truce holds: neither side may declare war on the other meanwhile. */
+export const TRUCE_TICKS = 2000;
+/** Imperial war odds against a target whose alliance (allies, or a trader's pact partners) outnumbers the aggressor. */
+export const ALLIANCE_DETERRENCE = 0.4;
+export const RAID_PLUNDER_RATE = 1.2;
+export const RAID_PLUNDER_SECONDS = 20;
+/** Ticks between two raids of a village, and how long a raided market's caravans stay home. */
+export const RAID_COOLDOWN_TICKS = 600;
+export const RAID_CARAVAN_TICKS = 600;
 
 export class AISystem {
     /**
@@ -209,11 +247,123 @@ export class AISystem {
             }
         }
         const attacker = this.villageMap.get(camp.villageId);
-        if (attacker) {
+        if (attacker && camp.isRaid) {
+            // Raid parties keep no wave-tactic memory. Survivors carry their loot home whether they
+            // walked back or the war ended under them (peace, the target fell); a routed party drops it.
+            if (outcome !== 'loss' && camp.memberIds.some((id) => this.entityMap.get(id)?.isAlive())) this._deliverRaidLoot(attacker, camp);
+        } else if (attacker) {
             recordTacticOutcome(attacker, camp.tacticId, outcome);
             if (attacker.activeTactic === camp.tacticId) attacker.activeTactic = null;
         }
         this.campaigns.delete(campaignId);
+    }
+
+    /**
+     * A raid party home with its loot: the stores take it in, the warriors earn renown (XP, morale)
+     * and the raiding culture's spirits lift (stability).
+     */
+    _deliverRaidLoot(attacker, camp) {
+        let total = 0;
+        for (const [k, n] of Object.entries(camp.loot || {})) {
+            if (n <= 0) continue;
+            attacker.resources[k] = (attacker.resources[k] || 0) + n;
+            total += n;
+        }
+        attacker.raidLoot = (attacker.raidLoot || 0) + total;
+        attacker.raidsHome = (attacker.raidsHome || 0) + 1;
+        attacker.stability = Math.min(100, (attacker.stability ?? 75) + (total > 0 ? 3 : 1));
+        for (const mid of camp.memberIds) {
+            const e = this.entityMap.get(mid);
+            if (!e) continue;
+            e.gainXp(total > 0 ? 10 : 3);
+            if (e.memory) e.memory.morale = Math.min(100, (e.memory.morale ?? 70) + 8);
+        }
+        if (total > 0) this.world.logEvent('war', 'event.raidHome', `${attacker.name} (+${Math.round(total)})`, attacker.centerX, attacker.centerY);
+    }
+
+    /**
+     * Weakest enemy outpost for a raid: villages at war with `v` within RAID_RANGE tiles, scored by
+     * garrison (population, towers), capital status and distance; markets (caravan goods) attract.
+     */
+    _pickRaidTarget(v) {
+        // Raiders leave the town a war wave is marching on to the wave and hit the outposts around it.
+        const waveTargets = new Set();
+        for (const c of this.campaigns.values()) if (c.villageId === v.id && !c.isRaid) waveTargets.add(c.targetVillageId);
+        let best = null;
+        let bestScore = Infinity;
+        for (const o of this.villages) {
+            if (o.kingdomId === v.kingdomId || !v.isAtWarWith(o.id) || waveTargets.has(o.id)) continue;
+            const d = dist(v.centerX, v.centerY, o.centerX, o.centerY);
+            if (d > RAID_RANGE) continue;
+            const towers = o.countActive(BuildingType.WATCHTOWER) + o.countActive(BuildingType.TURRET);
+            const score = o.population + towers * 6 + (o.isCapital ? 8 : 0) + d * 0.35 - (o.countActive(BuildingType.MARKET) > 0 ? 6 : 0);
+            if (score < bestScore) {
+                bestScore = score;
+                best = o;
+            }
+        }
+        return best;
+    }
+
+    /** Raid upkeep every warfare update: loot while at the target, then carry it home. */
+    _advanceRaid(cid, camp, attacker, target, dt) {
+        if (camp.phase === 'staging') {
+            let staged = 0;
+            for (const mid of camp.memberIds) {
+                const e = this.entityMap.get(mid);
+                if (e && dist(e.x, e.y, camp.stageX, camp.stageY) <= 6) staged++;
+            }
+            if (camp.timer >= 3.5 || staged >= Math.ceil(camp.memberIds.length * 0.6)) {
+                camp.phase = 'marching';
+                camp.timer = 0;
+            }
+            return;
+        }
+        let near = 0;
+        let sx = 0;
+        let sy = 0;
+        for (const mid of camp.memberIds) {
+            const e = this.entityMap.get(mid);
+            if (!e) continue;
+            sx += e.x;
+            sy += e.y;
+            if (dist(e.x, e.y, target.centerX + 0.5, target.centerY + 0.5) <= 10) near++;
+        }
+        if (camp.memberIds.length > 0) {
+            camp.anchorX = sx / camp.memberIds.length;
+            camp.anchorY = sy / camp.memberIds.length;
+        }
+        if (camp.phase === 'marching') {
+            if (near > 0) {
+                camp.phase = 'raiding';
+                camp.timer = 0;
+            }
+        } else if (camp.phase === 'raiding') {
+            // Plunder the stores (caravan goods first where a market trades), up to what they can carry.
+            const carried = Object.values(camp.loot).reduce((a, b) => a + b, 0);
+            let room = camp.lootCap - carried;
+            let take = near * RAID_PLUNDER_RATE * dt;
+            const hasMarket = target.countActive(BuildingType.MARKET) > 0;
+            const order = hasMarket ? ['gold', 'food', 'wood', 'stone'] : ['food', 'gold', 'wood', 'stone'];
+            for (const k of order) {
+                if (take <= 0 || room <= 0) break;
+                const n = Math.min(take, room, Math.max(0, (target.resources[k] || 0) - 2));
+                if (n <= 0) continue;
+                target.resources[k] -= n;
+                camp.loot[k] = (camp.loot[k] || 0) + n;
+                take -= n;
+                room -= n;
+            }
+            if (hasMarket && near > 0) target.caravanRaidedUntil = this.aiTick + RAID_CARAVAN_TICKS;
+            if (room <= 0.5 || camp.timer >= RAID_PLUNDER_SECONDS) {
+                camp.phase = 'returning';
+                camp.timer = 0;
+            }
+        } else if (camp.phase === 'returning') {
+            if (dist(camp.anchorX, camp.anchorY, attacker.centerX + 0.5, attacker.centerY + 0.5) <= 7 || camp.timer >= 45) {
+                this._disbandCampaign(cid, 'raid_home');
+            }
+        }
     }
 
     /** Finds the nearest walkable land tile centre around (x, y) for unloading passengers. */
@@ -620,6 +770,26 @@ export class AISystem {
         const fireImmune = def?.fireImmune ?? false;
         const favored = def?.favoredBiomes || [TileType.GRASS];
 
+        // Civilised races: the best-scoring homeland (homelandScore: forest for elves, mountains
+        // for dwarves, open plains and coast for humans, grass / ash for orcs) of 120 samples.
+        if (raceCulture(raceId)) {
+            let best = null;
+            let bestScore = -Infinity;
+            for (let i = 0; i < 120; i++) {
+                const tx = 6 + Math.floor(simRandom() * (w - 12));
+                const ty = 6 + Math.floor(simRandom() * (h - 12));
+                const tile = this.world.getTile(tx, ty);
+                if (!tile || !tile.isLand() || !isTileWalkable(this.world, tx, ty, fireImmune)) continue;
+                if (this.entities.some((e) => e.race !== raceId && dist(e.x, e.y, tx, ty) < 18)) continue;
+                const sc = homelandScore(raceId, this.world, tx, ty);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    best = { x: tx, y: ty };
+                }
+            }
+            if (best) return best;
+        }
+
         // Pass 1: strongly prefer each race's ideal homeland biome (e.g., Elves->Forest, Dwarves->Mountain, Humans->Grass, Orcs->Sand/Ash)
         for (let i = 0; i < 180; i++) {
             const tx = 6 + Math.floor(simRandom() * (w - 12));
@@ -987,8 +1157,9 @@ export class AISystem {
                 v.refreshTaskBoard(this.world, this);
             }
 
-            // Assign stable professions matching citizen personality
-            const profPool = ['builder', 'lumberjack', 'miner', 'farmer', 'fisher', 'scholar', 'healer'];
+            // Assign stable professions matching citizen personality, else from the race's culture
+            // pool (human farmers, dwarven miners, elven scholars and foresters, orc herders).
+            const profPool = raceCulture(v.race)?.professions || ['builder', 'lumberjack', 'miner', 'farmer', 'fisher', 'scholar', 'healer'];
             for (let mi = 0; mi < members.length; mi++) {
                 const m = members[mi];
                 if (m.role !== 'worker') continue;
@@ -1024,8 +1195,14 @@ export class AISystem {
                 v.refreshRulerStatus(v.leaderRating);
 
                 // Royal Assassination / Coup when stability is critically low & ruler is weak!
-                const hasAmbitious = members.some((m) => m.id !== curLeader?.id && m.personality === 'ambitious');
-                const coupChance = (v.race === RaceId.ORC ? 0.18 : 0.08) * (hasAmbitious ? 2.0 : 1.0);
+                // Coups: the race's temper (aggression) and the most ambitious challenger's coupMult.
+                let coupMult = 1;
+                for (const m of members) {
+                    if (m.id === curLeader?.id) continue;
+                    const cm = m.personality ? PERSONALITY_DEFS[m.personality]?.coupMult : null;
+                    if (cm && cm > coupMult) coupMult = cm;
+                }
+                const coupChance = 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult;
                 if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
                     const challengers = members.filter((m) => m.id !== curLeader.id && !m.isChild());
                     challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
@@ -1047,9 +1224,9 @@ export class AISystem {
                         v.refreshRulerStatus(usurper.getLeaderScore());
                     }
                 }
-                if (curLeader && curLeader.personality === 'charismatic') {
-                    v.stability = Math.min(100, v.stability + 1.5);
-                }
+                // A charismatic ruler (stabilityBonus) steadies the realm.
+                const stab = curLeader?.personality ? PERSONALITY_DEFS[curLeader.personality]?.stabilityBonus : 0;
+                if (stab) v.stability = Math.min(100, v.stability + stab);
             }
 
             // Civil War / Rebellion secession only when stability collapses critically (< 14) & world has room
@@ -1082,7 +1259,10 @@ export class AISystem {
 
             // Dynamic Military Mobilization: 25% peace -> 42% war -> 50% Blood Feud total war!
             const inBloodFeud = v.bloodFeuds && v.bloodFeuds.size > 0 && v.isAtWar();
-            const soldierRatio = inBloodFeud ? 0.50 : (v.isAtWar() ? 0.42 : 0.25);
+            // Martial cultures (aggression) keep a bigger standing army in peace (orc 0.3, elf 0.2);
+            // at war every people mobilises alike.
+            const agg = RACES[v.race]?.aggression ?? 0.35;
+            const soldierRatio = inBloodFeud ? 0.50 : (v.isAtWar() ? 0.42 : 0.15 + agg * 0.2);
             const targetSoldiers = Math.max(1, Math.floor(members.length * soldierRatio));
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
@@ -1328,8 +1508,8 @@ export class AISystem {
             const youngHamlet = v.population < 10;
             const survey = (v.resources.stone < 8 || v.resources.wood < 18) ? v.getResourceSurvey(this.world, this.aiTick * 0.05) : null;
             const mines = v.countActive(BuildingType.MINE);
-            if (mines > 0 && simRandom() < dt * 0.45) {
-                v.resources.stone += 1;
+            if (mines > 0) {
+                v.runMines(this.world, dt, this.aiTick * 0.05); // stone, plus ore where a mine sits on veins
             } else if (v.resources.stone < 8 && (youngHamlet || survey.rock.length === 0) && simRandom() < dt * 0.32) {
                 v.resources.stone += 1; // Local cobblestone scavenging so flat-land villages never stall!
             }
@@ -1349,6 +1529,18 @@ export class AISystem {
             const woodMakers = v.countActive(BuildingType.WOOD_HUT) + v.countActive(BuildingType.NURSERY) + v.countActive(BuildingType.BOTANICAL_GARDEN);
             if ((woodMakers > 0 || (v.resources.wood < 18 && (youngHamlet || survey.forest.length === 0))) && simRandom() < dt * (0.22 + woodMakers * 0.25)) {
                 v.resources.wood += 2;
+            }
+
+            // Forest keepers (elves) tend the groves they harvest: the nearest worked trees grow back.
+            if (raceCulture(v.race)?.forestKeeper && simRandom() < dt * 0.7) {
+                const grove = v.getResourceSurvey(this.world, this.aiTick * 0.05).forest;
+                for (const g of grove) {
+                    const gt = this.world.getTile(g.x, g.y);
+                    if (gt && gt.type === TileType.FOREST && (gt.resourceAmount ?? 4) < 5) {
+                        gt.resourceAmount = (gt.resourceAmount ?? 4) + 1;
+                        break;
+                    }
+                }
             }
 
             // Race-Unique Renewable Ecosystem Balance:
@@ -1454,7 +1646,7 @@ export class AISystem {
                                 kind
                             );
                             const camp = this.getCampaign(enemy.campaignId);
-                            const docBonus = v.activeDefense === 'fortress_stand' ? 1.18 : 1.0;
+                            const docBonus = v.activeDefense ? (DEFENSIVE_DOCTRINES[v.activeDefense]?.towerBonus ?? 1) : 1;
                             const dmg = def.attackDamage * (v.techLevel >= 6 ? 1.35 : 1) * docBonus;
                             enemy.takeDamage(dmg, { fromTower: true, tacticTowerResist: camp?.tactic?.towerResist || 0 });
                             b.attackCooldown = b.type === BuildingType.TURRET ? 1.15 : 1.4;
@@ -1513,6 +1705,7 @@ export class AISystem {
         if (this.colonizeTimer >= 12.0) {
             this.colonizeTimer = 0;
             this._tryOverseasColonization();
+            this._tryDiasporaHomeland();
             this._spawnAmbientOceanPredators();
             this._updateWildlifeEcosystem();
             this._updateCorralRanching();
@@ -1640,10 +1833,14 @@ export class AISystem {
                 }
             }
 
-            // 3. Overland Market Caravan trade between peaceful neighboring cities
-            if (v.countActive(BuildingType.MARKET) > 0 && simRandom() < 0.35) {
+            // 3. Overland Market Caravan trade between peaceful neighboring cities. Trade-first
+            // cultures (humans) send caravans to any peaceful neighbour, market or not, and farther.
+            // A town whose caravans were just raided waits for the roads to be safe again.
+            const tradeFirst = Boolean(raceCulture(v.race)?.tradeFirst);
+            if (v.countActive(BuildingType.MARKET) > 0 && (v.caravanRaidedUntil ?? 0) <= this.aiTick && simRandom() < (tradeFirst ? 0.6 : 0.35)) {
                 const partner = this.villages.find((o) =>
-                    o.id !== v.id && !v.isAtWarWith(o.id) && o.countActive(BuildingType.MARKET) > 0 && dist(v.centerX, v.centerY, o.centerX, o.centerY) < 38
+                    o.id !== v.id && !v.isAtWarWith(o.id) && (tradeFirst || o.countActive(BuildingType.MARKET) > 0) &&
+                    (o.caravanRaidedUntil ?? 0) <= this.aiTick && dist(v.centerX, v.centerY, o.centerX, o.centerY) < (tradeFirst ? 48 : 38)
                 );
                 if (partner) {
                     v.resources.gold += 3;
@@ -2372,8 +2569,9 @@ export class AISystem {
         // Check clusters of 3+ remaining unhomed citizens of same race far from existing villages
         const stillFree = unhomed.filter((e) => e.villageId === null);
         for (const leader of stillFree) {
-            const tx = Math.floor(leader.x);
-            const ty = Math.floor(leader.y);
+            const site = this._bestHomelandNear(leader.race, Math.floor(leader.x), Math.floor(leader.y), 3);
+            const tx = site.x;
+            const ty = site.y;
             const tile = this.world.getTile(tx, ty);
             if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.zoneOwner !== null) continue;
 
@@ -2401,16 +2599,45 @@ export class AISystem {
         }
     }
 
-    /** Finds nearest unclaimed habitable land spot across water or open frontier (14..52 tiles). */
+    /**
+     * Best town-centre tile for `raceId` within `r` tiles of (x, y) by homelandScore (unclaimed,
+     * walkable land); (x, y) itself when nothing scores higher.
+     */
+    _bestHomelandNear(raceId, x, y, r) {
+        let best = { x, y };
+        if (!raceCulture(raceId)) return best;
+        let bestScore = homelandScore(raceId, this.world, x, y);
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (!dx && !dy) continue;
+                const t = this.world.getTile(x + dx, y + dy);
+                if (!t || !t.isLand() || t.type === TileType.LAVA || t.zoneOwner !== null || t.blocked) continue;
+                const sc = homelandScore(raceId, this.world, x + dx, y + dy) - Math.hypot(dx, dy) * 0.3;
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    best = { x: x + dx, y: y + dy };
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Finds an unclaimed habitable land spot across water or open frontier (14..54 tiles) for a
+     * colony: near (distance) and suited to the race (homelandScore), coast a little preferred.
+     * Mountain sites are open to races whose homeland is the mountains (dwarves).
+     */
     _findColonizationTarget(v) {
         const w = this.world;
         let best = null;
         let bestDist = Infinity;
+        const mountainFolk = (raceCulture(v.race)?.homeland?.centre?.mountain ?? 0) > 0;
         for (let ty = 4; ty < w.height - 4; ty += 3) {
             for (let tx = 4; tx < w.width - 4; tx += 3) {
                 const tile = w.getTile(tx, ty);
                 if (!tile || !tile.isLand()) continue;
-                if (tile.type === TileType.LAVA || tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW) continue;
+                if (tile.type === TileType.LAVA || tile.type === TileType.SNOW) continue;
+                if (tile.type === TileType.MOUNTAIN && !mountainFolk) continue;
                 if (tile.zoneOwner !== null) continue;
                 const dFromHome = dist(tx, ty, v.centerX, v.centerY);
                 if (dFromHome < 14 || dFromHome > 54) continue;
@@ -2429,7 +2656,7 @@ export class AISystem {
                     w.getTile(tx, ty + 1)?.isWater() ||
                     w.getTile(tx, ty - 1)?.isWater()
                 ) ? -4 : 0;
-                const score = dFromHome + coastBonus;
+                const score = dFromHome + coastBonus - homelandScore(v.race, w, tx, ty) * 1.5;
                 if (score < bestDist) {
                     bestDist = score;
                     best = { x: tx, y: ty };
@@ -2501,6 +2728,123 @@ export class AISystem {
         }
     }
 
+    /**
+     * A people without a town of its own (every village of its race conquered or lost) but with at
+     * least DIASPORA_MIN_ADULTS adults living on, scattered in foreign towns or homeless, sets out
+     * to found a new homeland on the land its culture favours (homelandScore), well away from every
+     * other realm: one exodus per cycle, at most DIASPORA_MAX_SETTLERS people.
+     */
+    _tryDiasporaHomeland() {
+        if (this.villages.length >= 18) return null;
+        for (const race of [RaceId.HUMAN, RaceId.ELF, RaceId.DWARF, RaceId.ORC]) {
+            if (this.villages.some((v) => v.race === race)) continue;
+            const people = this.entities.filter((e) => e.isAlive() && e.race === race && e.onVesselId == null && e.role !== 'leader');
+            const home = this._foundHomeland(race, people, DIASPORA_MIN_ADULTS);
+            if (home) return home;
+        }
+        return null;
+    }
+
+    /**
+     * Refugees: when a town of a civilised people none of whose towns stands safe (the last, or all
+     * under attack) is overrun by `invaderCount` invaders (capture
+     * under way, its hall below half, or down to EXODUS_POP people and outnumbered) its children, elders and half its working
+     * adults (workers first, at least EXODUS_MIN_ADULTS) flee once and found a homeland elsewhere, so the people outlive the town. Called while
+     * invaders are in town. Returns the new village or null.
+     */
+    _tryExodus(v, invaderCount = 0) {
+        if (v.exodusDone || !raceCulture(v.race)) return null;
+        const hall = v.getTownHall?.();
+        const overrun = (v.captureProgress || 0) > 0 || (hall && hall.hp < hall.maxHp * 0.5) ||
+            (v.population <= EXODUS_POP && invaderCount >= v.population);
+        if (!overrun) return null;
+        // Only where no town of the people stands safe (every other one is itself under attack).
+        if (this.villages.some((o) => o !== v && o.race === v.race && !o.activeDefense)) return null;
+        const members = this.entities.filter((e) => e.isAlive() && e.villageId === v.id && e.race === v.race && e.onVesselId == null);
+        // Half the grown-ups (at least EXODUS_MIN_ADULTS) go with them: workers first, then soldiers as
+        // escort, the ruler only when no one else is left to lead them.
+        const rank = (e) => (e.role === 'worker' ? 0 : (e.role === 'leader' ? 2 : 1));
+        const grown = members.filter((e) => !e.isChild() && !e.isElder())
+            .sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+        const flee = [
+            ...members.filter((e) => e.isChild() || e.isElder()),
+            ...grown.slice(0, Math.max(EXODUS_MIN_ADULTS, Math.ceil(grown.length / 2))),
+        ];
+        v.exodusDone = true;
+        const home = this._foundHomeland(v.race, flee, EXODUS_MIN_ADULTS);
+        if (home) this.world.logEvent('🚩', 'event.exodus', `${v.name} → ${home.name}`, home.centerX, home.centerY);
+        return home;
+    }
+
+    /**
+     * Founds a new village of `race` for `people` (adults first, at most DIASPORA_MAX_SETTLERS; at
+     * least `minAdults` grown-ups) on the best unclaimed homeland site >= 20 tiles from every town,
+     * near the people's centroid; at peace with everyone. Returns it or null.
+     */
+    _foundHomeland(race, people, minAdults) {
+        if (this.villages.length >= 18) return null;
+        const adults = people.filter((e) => !e.isChild());
+        if (adults.length < minAdults) return null;
+        let cx = 0;
+        let cy = 0;
+        for (const e of adults) {
+            cx += e.x;
+            cy += e.y;
+        }
+        cx /= adults.length;
+        cy /= adults.length;
+        const w = this.world;
+        let best = null;
+        let bestScore = -Infinity;
+        for (let i = 0; i < 160; i++) {
+            const tx = 6 + Math.floor(simRandom() * (w.width - 12));
+            const ty = 6 + Math.floor(simRandom() * (w.height - 12));
+            const t = w.getTile(tx, ty);
+            if (!t || !t.isLand() || t.type === TileType.LAVA || t.zoneOwner !== null || t.blocked) continue;
+            if (this.villages.some((v) => dist(v.centerX, v.centerY, tx, ty) < 20)) continue;
+            const sc = homelandScore(race, w, tx, ty) - dist(tx, ty, cx, cy) * 0.05;
+            if (sc > bestScore) {
+                bestScore = sc;
+                best = { x: tx, y: ty };
+            }
+        }
+        if (!best) return null;
+        const home = new Village(race, best.x, best.y, w);
+        this._ensureUniqueVillageName(home);
+        for (const other of this.villages) {
+            home.setRelation(other.id, 'peace');
+            other.setRelation(home.id, 'peace');
+        }
+        this.villages.push(home);
+        this.villageMap.set(home.id, home);
+        // Adults first (they lead the exodus), then the children who come with them.
+        const settlers = [...adults, ...people.filter((e) => e.isChild())].slice(0, DIASPORA_MAX_SETTLERS);
+        for (const e of settlers) {
+            const camp = e.campaignId != null ? this.campaigns.get(e.campaignId) : null;
+            if (camp) camp.memberIds = camp.memberIds.filter((id) => id !== e.id);
+            if (e.role === 'leader') {
+                const old = this.villageMap.get(e.villageId);
+                if (old && old.leaderId === e.id) old.leaderId = null;
+                e.role = 'worker';
+            }
+            e.campaignId = null;
+            e.villageId = home.id;
+            e.homeBuildingId = null;
+            e.workBuildingId = null;
+            e.isMilitia = false;
+            e.target = null;
+            e.state = EntityState.IDLE;
+            if (e.role === 'soldier' || e.role === 'scout') e.role = 'worker';
+            e.x = best.x + 0.5 + (simRandom() - 0.5) * 1.6;
+            e.y = best.y + 0.5 + (simRandom() - 0.5) * 1.6;
+            e.path = [];
+        }
+        home.electNewLeader(settlers.filter((e) => !e.isChild()), w, false);
+        this.audio?.playVillageFounded?.();
+        w.logEvent('🚩', 'event.homeland', `${home.name} (${race})`, best.x, best.y);
+        return home;
+    }
+
     _settleExpedition(ship, homeVillage) {
         const tgt = ship.targetLand || { x: Math.floor(ship.tx), y: Math.floor(ship.ty) };
         const w = this.world;
@@ -2515,6 +2859,16 @@ export class AISystem {
         colony.isCapital = false;
         colony.hasBoats = homeVillage.hasBoats;
         colony.techLevel = Math.max(1, homeVillage.techLevel - 1);
+        // A colony carries its mother city's doctrine and culture: grudges and friendships (trust,
+        // blood feuds), dynasty, tax custom and its war council's tactic memory.
+        colony.doctrine = homeVillage.doctrine;
+        colony.trust = new Map(homeVillage.trust);
+        colony.bloodFeuds = new Set(homeVillage.bloodFeuds);
+        colony.dynastyName = homeVillage.dynastyName;
+        colony.taxRate = homeVillage.taxRate;
+        if (Array.isArray(homeVillage.tacticHistory)) colony.tacticHistory = [...homeVillage.tacticHistory];
+        if (homeVillage.tacticRecord) colony.tacticRecord = JSON.parse(JSON.stringify(homeVillage.tacticRecord));
+        colony.lastTacticId = homeVillage.lastTacticId ?? null;
 
         // Inherit diplomacy of parent kingdom (never self-war!)
         for (const other of this.villages) {
@@ -2611,6 +2965,11 @@ export class AISystem {
         for (const v of this.villages) {
             if (v.isAtWar()) {
                 v.warTimer = (v.warTimer || 0) + 10;
+                // A realm facing a bigger enemy buys peace: trade-first realms (humans) early and at
+                // the base price, other non-hegemons later and dearer.
+                const trader = Boolean(raceCulture(v.race)?.tradeFirst);
+                const terms = trader ? { after: TRIBUTE_AFTER_SECONDS, priceMult: 1 } : TRIBUTE_TERMS[v.doctrine];
+                if (terms && v.warTimer >= terms.after && this._tryBuyPeace(v, terms.priceMult)) continue;
                 // War Exhaustion: NEVER auto-peace Blood-Feud or Blood-Hegemon empires unless collapsing (pop < 8)!
                 if (v.warTimer >= 100) {
                     for (const other of this.villages) {
@@ -2669,9 +3028,13 @@ export class AISystem {
                 this.world.logEvent('crown', 'event.confederation', `${oldName} → ${v.kingdomName}`, nearest.centerX, nearest.centerY);
                 return;
             }
-            // Path B: Targeted Imperial War & Blood Feud!
-            const hostileTrigger = v.doctrine === 'blood_hegemon' || tier === 'rival' || v.getTrust(nearest.kingdomId) <= -15;
-            if (hostileTrigger && simRandom() < (v.doctrine === 'blood_hegemon' ? 0.72 : 0.45)) {
+            // Path B: Targeted Imperial War & Blood Feud! Diplomats and trade-first realms only march
+            // on a declared rival; the odds scale with the race's aggression and a pacifist ruler's warChanceMult.
+            const truce = (v.truces?.get(nearest.kingdomId) ?? -1) > this.aiTick;
+            const dovish = v.doctrine === 'diplomatic' || Boolean(raceCulture(v.race)?.tradeFirst);
+            const hostileTrigger = !truce && (v.doctrine === 'blood_hegemon' || tier === 'rival' || (!dovish && v.getTrust(nearest.kingdomId) <= -15));
+            const baseWar = v.doctrine === 'blood_hegemon' ? 0.72 : (v.doctrine === 'diplomatic' ? 0.22 : 0.45);
+            if (hostileTrigger && simRandom() < baseWar * (0.5 + (RACES[v.race]?.aggression ?? 0.35)) * this._warChanceMult(v) * this._allianceDeterrence(v, nearest)) {
                 v.warTargetVillageId = nearest.id;
                 nearest.warTargetVillageId = v.id;
                 v.adjustTrust(nearest.kingdomId, -50);
@@ -2686,6 +3049,93 @@ export class AISystem {
                 return;
             }
         }
+    }
+
+    /** Total population of a kingdom's villages. */
+    _kingdomPopulation(kingdomId) {
+        let n = 0;
+        for (const o of this.villages) if (o.kingdomId === kingdomId) n += o.population;
+        return n;
+    }
+
+    /** True when `o` stands with `v` against an aggressor: allied, or trade partners where either is a trade-first realm. */
+    _isCoalitionPartner(v, o) {
+        const tier = v.getRelationTier(o.kingdomId);
+        if (tier === 'allied') return true;
+        return tier === 'trade_pact' && Boolean(raceCulture(v.race)?.tradeFirst || raceCulture(o.race)?.tradeFirst);
+    }
+
+    /**
+     * Alliances deter: when the target's kingdom plus its coalition partners (allies; trade-pact
+     * partners where a trade-first realm is involved, so human trade networks shelter their partners)
+     * outnumber the aggressor's kingdom, the war odds drop to ALLIANCE_DETERRENCE.
+     */
+    _allianceDeterrence(aggressor, target) {
+        let coalition = this._kingdomPopulation(target.kingdomId);
+        const seen = new Set([aggressor.kingdomId, target.kingdomId]);
+        for (const o of this.villages) {
+            if (seen.has(o.kingdomId)) continue;
+            seen.add(o.kingdomId);
+            if (o.isAtWarWith(target.id)) continue;
+            if (this._isCoalitionPartner(target, o)) coalition += this._kingdomPopulation(o.kingdomId);
+        }
+        return coalition >= this._kingdomPopulation(aggressor.kingdomId) ? ALLIANCE_DETERRENCE : 1;
+    }
+
+    /**
+     * A village at war offers each enemy kingdom that outnumbers its own tribute (TRIBUTE_GOODS it
+     * can spare; `priceMult` times the base price) for peace and a truce. Hegemons and blood feuds
+     * take it less often. True when peace was bought.
+     */
+    _tryBuyPeace(v, priceMult = 1) {
+        const r = v.resources;
+        const ownPop = this._kingdomPopulation(v.kingdomId);
+        for (const other of this.villages) {
+            if (other.kingdomId === v.kingdomId || !v.isAtWarWith(other.id)) continue;
+            if (this._kingdomPopulation(other.kingdomId) < ownPop) continue;
+            const price = Math.round((TRIBUTE_BASE + ownPop * TRIBUTE_PER_OWN_HEAD) * priceMult);
+            // Paid in gold, then iron, then the food it can spare (3 per head kept), then stone.
+            const spare = { gold: r.gold || 0, iron: r.iron || 0, food: Math.max(0, (r.food || 0) - v.population * 3), stone: r.stone || 0 };
+            const pay = {};
+            let left = price;
+            for (const k of TRIBUTE_GOODS) {
+                const n = Math.min(spare[k], left);
+                if (n > 0) pay[k] = n;
+                left -= n;
+            }
+            if (left > 0) continue;
+            const feud = v.bloodFeuds?.has(other.kingdomId) || other.bloodFeuds?.has(v.kingdomId);
+            const accept = feud ? 0.25 : (other.doctrine === 'blood_hegemon' ? 0.35 : 0.7);
+            if (simRandom() >= accept) continue;
+            for (const [k, n] of Object.entries(pay)) {
+                r[k] -= n;
+                other.resources[k] = (other.resources[k] || 0) + n;
+            }
+            this._signTruce(v.kingdomId, other.kingdomId, this.aiTick + TRUCE_TICKS);
+            v.warTimer = 0;
+            this.world.logEvent('☮', 'event.tribute', `${v.kingdomName} → ${other.kingdomName} (${price})`, v.centerX, v.centerY);
+            return true;
+        }
+        return false;
+    }
+
+    /** Sets peace and a truce until `until` (ticks) between two kingdoms; grudges are reset to at least neutral. */
+    _signTruce(kA, kB, until) {
+        this._setKingdomRelation(kA, kB, 'peace');
+        for (const a of this.villages) {
+            if (a.kingdomId !== kA && a.kingdomId !== kB) continue;
+            const foe = a.kingdomId === kA ? kB : kA;
+            (a.truces ||= new Map()).set(foe, until);
+            if (a.getTrust(foe) < 0) a.adjustTrust(foe, -a.getTrust(foe));
+            const tgt = a.warTargetVillageId != null ? this.villageMap.get(a.warTargetVillageId) : null;
+            if (tgt && tgt.kingdomId === foe) a.warTargetVillageId = null;
+        }
+    }
+
+    /** War appetite of a village's ruler: a pacifist's warChanceMult (else 1). */
+    _warChanceMult(v) {
+        const leader = v.leaderId != null ? this.entityMap.get(v.leaderId) : null;
+        return (leader?.personality ? PERSONALITY_DEFS[leader.personality]?.warChanceMult : null) ?? 1;
     }
 
     _updateDiplomacy() {
@@ -2735,7 +3185,10 @@ export class AISystem {
 
                 // Envoy negotiation roll shaped by ruler diplomacy & lore doctrines
                 const dipScore = ((a.leaderRating ?? 5) + (b.leaderRating ?? 5)) * 1.5;
-                const successChance = Math.max(0.18, Math.min(0.85, 0.48 + (dipScore + loreBonus) * 0.008 - (aggMult - 1) * 0.15));
+                // Temper of the two races (aggression) and diplomats at the table shift the envoy roll.
+                const raceTemper = ((RACES[a.race]?.aggression ?? 0.35) + (RACES[b.race]?.aggression ?? 0.35) - 0.6) * 0.2;
+                const envoys = (a.doctrine === 'diplomatic' ? 0.05 : 0) + (b.doctrine === 'diplomatic' ? 0.05 : 0);
+                const successChance = Math.max(0.18, Math.min(0.85, 0.48 + (dipScore + loreBonus) * 0.008 - (aggMult - 1) * 0.15 - raceTemper + envoys));
                 const prevTier = a.getRelationTier(b.kingdomId);
 
                 if (simRandom() < successChance) {
@@ -2775,11 +3228,15 @@ export class AISystem {
                         this._executeSpecialtyBarter(a, b);
                     }
                 } else {
-                    const drop = -(12 + Math.floor(simRandom() * 16));
+                    // Pacifist rulers let grievances slide (warChanceMult).
+                    const drop = -Math.round((12 + Math.floor(simRandom() * 16)) * (this._warChanceMult(a) + this._warChanceMult(b)) * 0.5);
                     a.adjustTrust(b.kingdomId, drop);
                     b.adjustTrust(a.kingdomId, drop);
                     const tier = a.getRelationTier(b.kingdomId);
-                    if (tier === 'war' && prevTier !== 'war') {
+                    const truce = (a.truces?.get(b.kingdomId) ?? -1) > this.aiTick || (b.truces?.get(a.kingdomId) ?? -1) > this.aiTick;
+                    // A coalition behind the weaker side keeps a feud cold (ALLIANCE_DETERRENCE odds of war).
+                    if (tier === 'war' && prevTier !== 'war' && !truce &&
+                        simRandom() < Math.min(this._allianceDeterrence(a, b), this._allianceDeterrence(b, a))) {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
                         this.audio?.playWarHorn?.();
                         this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
@@ -3376,6 +3833,7 @@ export class AISystem {
             }
 
             if (invaders.length > 0) {
+                this._tryExodus(v, invaders.length);
                 const doc = chooseDefensiveDoctrine(v, invaders, defenders, this);
                 const prevDoc = v.activeDefense;
                 v.activeDefense = doc.id;
@@ -3402,7 +3860,7 @@ export class AISystem {
                 // Allied Reinforcement: alert nearest sister/allied city to send a Relief Force!
                 if (doc.id === 'allied_reinforcement') {
                     const helper = this.villages
-                        .filter((o) => o.id !== v.id && (o.kingdomId === v.kingdomId || v.getRelationTier(o.kingdomId) === 'allied') && o.population >= 8)
+                        .filter((o) => o.id !== v.id && o.population >= 8 && (o.kingdomId === v.kingdomId || this._isCoalitionPartner(v, o)))
                         .sort((a, b) => dist(a.centerX, a.centerY, v.centerX, v.centerY) - dist(b.centerX, b.centerY, v.centerX, v.centerY))[0];
                     if (helper) {
                         helper.reliefTargetVillageId = v.id;
@@ -3449,7 +3907,8 @@ export class AISystem {
             camp.phaseTime = (camp.phaseTime || 0) + dt;
             const capturing = camp.phase === 'assaulting' && (target.captureProgress || 0) >= 5;
             if ((camp.phaseTime > 60 && !capturing) || camp.phaseTime > 120) {
-                this._disbandCampaign(cid, 'loss');
+                // A raid party that is already heading home still brings what it carries.
+                this._disbandCampaign(cid, camp.isRaid && camp.phase === 'returning' ? 'raid_home' : 'loss');
                 continue;
             }
 
@@ -3463,6 +3922,10 @@ export class AISystem {
             // If campaign wiped out (< 2 soldiers left after launch), disband & adapt tactic for next wave!
             if (camp.phase !== 'staging' && camp.memberIds.length < 2) {
                 this._disbandCampaign(cid, 'loss');
+                continue;
+            }
+            if (camp.isRaid) {
+                this._advanceRaid(cid, camp, attacker, target, dt);
                 continue;
             }
 
@@ -3549,8 +4012,17 @@ export class AISystem {
                 v.activeTactic = null;
                 continue;
             }
-            const hasCampaign = Array.from(this.campaigns.values()).some((c) => c.villageId === v.id);
-            if (hasCampaign) continue;
+            let hasCampaign = false;
+            let hasRaid = false;
+            for (const c of this.campaigns.values()) {
+                if (c.villageId !== v.id) continue;
+                if (c.isRaid) hasRaid = true;
+                else hasCampaign = true;
+            }
+            if (hasCampaign) {
+                if (!hasRaid) this._tryLaunchRaid(v, byVillage.get(v.id) || [], 0);
+                continue;
+            }
 
             // Pick target enemy city (prefer designated warTargetVillageId or nearest enemy)
             let target = v.warTargetVillageId !== null ? this.villageMap.get(v.warTargetVillageId) : null;
@@ -3571,8 +4043,12 @@ export class AISystem {
                 m.campaignId == null && m.onVesselId == null && m.routedTimer <= 0
             );
             // Wait until a real decisive army wave is mobilized (never trickle-feed 2-3 soldiers into towers!)
+            // Raiding cultures (orcs) send a small raid party for loot in the meantime.
             const minWave = Math.min(12, Math.max(5, Math.floor(target.population * 0.28)));
-            if (available.length < minWave) continue;
+            if (available.length < minWave) {
+                if (!hasRaid) this._tryLaunchRaid(v, members, 0);
+                continue;
+            }
 
             const tactic = chooseOffensiveTactic(v, target, this, v.lastTacticId);
             const crossesSea = routeCrossesDeepWater(this.world, v.centerX, v.centerY, target.centerX, target.centerY);
@@ -3594,6 +4070,35 @@ export class AISystem {
             v.activeTactic = tactic.id;
             this.world.logEvent('war', 'event.tacticLaunch', `${v.kingdomName} → ${target.name} (${tactic.id})`, v.centerX, v.centerY);
         }
+    }
+
+    /**
+     * Sends a raid party (RAID_MIN_PARTY..RAID_MAX_PARTY free soldiers, keeping `keep` at home) from a
+     * raiding culture at war against the weakest enemy outpost in reach; one raid at a time per
+     * village, RAID_COOLDOWN_TICKS between them.
+     */
+    _tryLaunchRaid(v, members, keep = 0) {
+        if (!raceCulture(v.race)?.raids || (v.raidCooldownUntil ?? 0) > this.aiTick) return null;
+        const free = members.filter((m) => m.role === 'soldier' && m.campaignId == null && m.onVesselId == null &&
+            m.routedTimer <= 0 && !m.isChild() && m.hp >= m.maxHp * 0.6);
+        if (free.length - keep < RAID_MIN_PARTY) return null;
+        const target = this._pickRaidTarget(v);
+        if (!target) return null;
+        const camp = new ArmyGroup(v, target, RAID_TACTIC, false);
+        camp.isRaid = true;
+        camp.loot = { food: 0, gold: 0, wood: 0, stone: 0 };
+        const party = free.slice(0, Math.min(RAID_MAX_PARTY, free.length - keep));
+        for (let idx = 0; idx < party.length; idx++) {
+            party[idx].campaignId = camp.id;
+            party[idx].formationSlot = idx;
+            camp.memberIds.push(party[idx].id);
+        }
+        camp.commanderId = party[0].id;
+        camp.lootCap = party.length * RAID_LOOT_PER_RAIDER;
+        this.campaigns.set(camp.id, camp);
+        v.raidCooldownUntil = this.aiTick + RAID_COOLDOWN_TICKS;
+        this.world.logEvent('war', 'event.raidLaunch', `${v.name} → ${target.name}`, v.centerX, v.centerY);
+        return camp;
     }
 
     /** Plague contact spread within `radius`; healers tending the sick (herbal masks) resist 75% of exposures. */

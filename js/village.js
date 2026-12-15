@@ -4,7 +4,7 @@
  */
 
 import { TileType } from './config.js';
-import { RACES } from './race.js';
+import { RACES, RACE_CULTURE, PERSONALITY_DEFS, pickDoctrine } from './race.js';
 import {
     Building, BUILDING_DEFS, BUILDING_ERA_RULES, BuildingType, isBuildingAllowedInTier,
     footprintOfType, getFootprint, footprintContains, buildingDoorTile, buildingDoorPoint,
@@ -37,6 +37,12 @@ const SURVEY_RADIUS = 26;
 const SURVEY_SECONDS = 10;
 /** Job claims lose this much score per tile between the worker and the job. */
 export const JOB_DISTANCE_WEIGHT = 1.2;
+/** Iron above the next era gate's need before a smith may work it into goods. */
+export const SMITH_MIN_SPARE_IRON = 4;
+/** Claim bonus for jobs a personality favours (guardian / paranoid patrol, greedy rare ore). */
+const PERSONALITY_JOB_BONUS = 16;
+/** Plans a building type sits out after no legal site was found for it (the territory may grow meanwhile). */
+const NO_SITE_RETRY_PLANS = 6;
 /** Buildings the era-gate stone / wood reserve never blocks while the village is at war. */
 const DEFENSIVE_BUILDINGS = new Set([BuildingType.WATCHTOWER, BuildingType.WALL, BuildingType.TURRET, BuildingType.BARRACKS, BuildingType.KEEP, BuildingType.PRISM_WALL]);
 
@@ -108,6 +114,7 @@ export class Village {
         this.growthTimer = 0;
         this.planTimer = 0;
         this.festivalSeason = -1; // Start tick of the season instance this village last celebrated
+        this.treeDebt = 0; // Forest keepers: trees felled for buildings and not yet replanted
 
         // Society, Dynasty, Kingdom & Royal Succession tracking
         const DYNASTY_POOL = {
@@ -142,7 +149,7 @@ export class Village {
         /** v11.0 Living Civilization Brain: King Decree & Concrete Task Board */
         this.activeDecree = 'expand_realm';
         this.taxRate = 'normal'; // 'low' | 'normal' | 'high'
-        this.doctrine = raceId === 'orc' ? 'blood_hegemon' : (raceId === 'elf' ? 'diplomatic' : (simRandom() < 0.45 ? 'blood_hegemon' : 'expansionist'));
+        this.doctrine = pickDoctrine(raceId); // from the race's aggression (orc hegemon, elf diplomat)
         this.bloodFeuds = new Set(); // kingdomIds locked in mortal war (refuse peace treaties!)
         this.warTargetVillageId = null;
         this.warTimer = 0;
@@ -262,11 +269,13 @@ export class Village {
         }
         if (frontier.length === 0) return;
 
-        // Prefer fertile plains/forests/beaches over harsh peaks when expanding naturally
-        frontier.sort((a, b) => {
-            const rank = (t) => (t.type === TileType.GRASS || t.type === TileType.FOREST) ? 0 : (t.type === TileType.SAND ? 1 : 2);
-            return rank(a) - rank(b) + (simRandom() - 0.5) * 0.6;
-        });
+        // Each culture claims the land it values first (dwarves the peaks, elves the woods, humans
+        // open plains and shores, orcs the grass and ash); default: plains/forests, beaches, peaks.
+        const pref = RACE_CULTURE[this.race]?.expandRank;
+        const rank = pref
+            ? (t) => pref[t.type] ?? 2
+            : (t) => (t.type === TileType.GRASS || t.type === TileType.FOREST) ? 0 : (t.type === TileType.SAND ? 1 : 2);
+        frontier.sort((a, b) => rank(a) - rank(b) + (simRandom() - 0.5) * 0.6);
 
         const quota = Math.min(15, Math.max(3, Math.floor((Math.floor(this.population / 10) + this.techLevel) * 1.5)));
         let claimed = 0;
@@ -326,7 +335,9 @@ export class Village {
             if (t.buildingId != null) continue; // world tile index (kept in sync by AISystem.step / placement)
 
             // ONLY clear & pave actual planned roads (Grand Boulevards, Ring Roads, Block Lanes) — never strip-mine forests!
+            // Forest keepers (elves) leave the trees standing: their lanes wind through the wood unpaved.
             if (this._isPlannedRoad(dx, dy, urbanR)) {
+                if (t.type === TileType.FOREST && RACE_CULTURE[this.race]?.forestKeeper) continue;
                 if (t.type === TileType.FOREST) {
                     t.type = TileType.GRASS;
                     t.vegetation = 0.25;
@@ -449,18 +460,22 @@ export class Village {
 
     /**
      * Resource survey around the centre (refreshed every SURVEY_SECONDS of village time): the nearest
-     * ore nodes of each kind, mountain rock to quarry and standing forest, each nearest-first.
+     * ore nodes of each kind, mountain rock to quarry and standing forest, each nearest-first
+     * (`wildForest`: forest beyond the village's own territory).
      */
     getResourceSurvey(world, now = 0) {
         if (this._survey && now - this._survey.at < SURVEY_SECONDS) return this._survey;
-        const out = { at: now, iron: [], gold: [], crystal: [], rock: [], forest: [] };
+        const out = { at: now, iron: [], gold: [], crystal: [], rock: [], forest: [], wildForest: [] };
         for (let i = 0; i < RING_OFFSETS.length; i++) {
             const o = RING_OFFSETS[i];
             const t = world.getTile(this.centerX + o.dx, this.centerY + o.dy);
             if (!t || t.blocked || t.isBurning) continue;
             if (t.resource && out[t.resource] && out[t.resource].length < 6) out[t.resource].push({ x: t.x, y: t.y });
             else if (t.type === TileType.MOUNTAIN && !t.resource && out.rock.length < 6) out.rock.push({ x: t.x, y: t.y });
-            else if (t.type === TileType.FOREST && out.forest.length < 8) out.forest.push({ x: t.x, y: t.y });
+            else if (t.type === TileType.FOREST) {
+                if (out.forest.length < 8) out.forest.push({ x: t.x, y: t.y });
+                if (t.zoneOwner !== this.id && out.wildForest.length < 6) out.wildForest.push({ x: t.x, y: t.y });
+            }
         }
         this._survey = out;
         return out;
@@ -690,6 +705,29 @@ export class Village {
         return missing;
     }
 
+    /**
+     * True if the village may raise `type` now: its era allows it, or it is one of the race's
+     * signature buildings (RACE_CULTURE.earlyBuildings) unlocked an era or two early, e.g. human
+     * windmills and markets, dwarven mines and smithies.
+     */
+    allowsBuilding(type) {
+        if (isBuildingAllowedInTier(type, this.techLevel)) return true;
+        const early = RACE_CULTURE[this.race]?.earlyBuildings?.[type];
+        if (early == null || this.techLevel < early) return false;
+        const rule = BUILDING_ERA_RULES[type];
+        return !rule || rule.maxTier === null || this.techLevel <= rule.maxTier;
+    }
+
+    /**
+     * True while the realm has reason to fortify: at war, under attack, or a rival / blood feud on
+     * the books (the prepare_war decree).
+     */
+    feelsThreatened() {
+        if (this.isAtWar() || this.activeDefense || this.bloodFeuds?.size > 0) return true;
+        for (const tr of this.trust.values()) if (tr <= -25) return true;
+        return false;
+    }
+
     /** Chooses and places a new building blueprint using race-specific architecture style. */
     tryPlanBuilding(world) {
         const pendingCount = this.buildings.filter((b) => !b.constructed && !b.ruined).length;
@@ -718,6 +756,10 @@ export class Village {
         const nurseries = this.countBuildings(BuildingType.NURSERY);
         const turrets = this.countBuildings(BuildingType.TURRET);
         const style = RACES[this.race]?.buildStyle || 'balanced';
+        const culture = RACE_CULTURE[this.race] || null;
+        const granaries = this.countBuildings(BuildingType.GRANARY);
+        const woodHuts = this.countBuildings(BuildingType.WOOD_HUT);
+        const smithies = this.countBuildings(BuildingType.SMITHY);
 
         // Stock reserved for the next era gate (its resources plus the gate buildings still to pay
         // for): other buildings may only spend what lies above it, so stone is not frittered away on
@@ -725,8 +767,12 @@ export class Village {
         const gate = this.getGateNeeds();
         const eraMissing = gate.missing;
         const atWar = this.isAtWar();
+        // Types that found no legal site recently are skipped for a few plans, so a farm that cannot go
+        // on a mountain town's rock does not block every other building forever.
+        const planSeq = (this._planSeq = (this._planSeq || 0) + 1);
         const canBuildNow = (bt, essential = false) => {
-            if (!isBuildingAllowedInTier(bt, this.techLevel)) return false;
+            if (!this.allowsBuilding(bt)) return false;
+            if (this._noSiteUntil && (this._noSiteUntil[bt] || 0) > planSeq) return false;
             const d = BUILDING_DEFS[bt];
             if (!d || this.resources.wood < d.cost.wood || this.resources.stone < d.cost.stone) return false;
             if (essential || eraMissing.includes(bt)) return true;
@@ -741,8 +787,8 @@ export class Village {
         // 1. Essential housing & food first so population keeps growing cleanly
         if (this.population >= this.maxPop - 1 && houses < Math.max(4, Math.ceil(this.population / 2.5)) && canBuildNow(BuildingType.HOUSE, true)) {
             desired = BuildingType.HOUSE;
-        } else if (farms < Math.max(1, Math.floor(this.population / 5)) && canBuildNow(BuildingType.FARM, true)) {
-            desired = BuildingType.FARM;
+        } else if (farms < Math.max(1, Math.floor(this.population / (culture?.tradeFirst ? 4 : 5))) && canBuildNow(BuildingType.FARM, true)) {
+            desired = BuildingType.FARM; // trade-first (human) towns keep a bigger farm base: food security
         }
 
         // 2. Era-advancement required buildings (NEVER blocked by higher-tier race buildings!)
@@ -768,10 +814,28 @@ export class Village {
                 desired = BuildingType.CORRAL;
             } else if (this.techLevel <= 2 && corrals === 0 && hunterPosts < 1 && this.population >= 4 && canBuildNow(BuildingType.HUNTER_POST)) {
                 desired = BuildingType.HUNTER_POST;
-            } else if (this.race === 'human' && windmills < 1 && canBuildNow(BuildingType.WINDMILL)) {
+            } else if (this.race === 'human' && windmills < Math.max(1, Math.floor(this.population / 16)) && canBuildNow(BuildingType.WINDMILL)) {
                 desired = BuildingType.WINDMILL;
+            } else if (culture?.tradeFirst && granaries < 1 && this.population >= 6 && canBuildNow(BuildingType.GRANARY)) {
+                desired = BuildingType.GRANARY; // food security: a store against famine and siege
+            } else if (culture?.tradeFirst && markets < 1 && this.population >= 6 && canBuildNow(BuildingType.MARKET)) {
+                desired = BuildingType.MARKET; // trade first: caravans to every peaceful neighbour
+            } else if (culture?.tradeFirst && this.feelsThreatened() && walls < Math.min(6, 2 + this.techLevel) && canBuildNow(BuildingType.WALL)) {
+                desired = BuildingType.WALL; // threatened traders wall their town in
+            } else if (culture?.tradeFirst && this.feelsThreatened() && towers < 2 && canBuildNow(BuildingType.WATCHTOWER)) {
+                desired = BuildingType.WATCHTOWER;
+            } else if (this.race === 'elf' && woodHuts < 1 && this.population >= 4 && canBuildNow(BuildingType.WOOD_HUT)) {
+                desired = BuildingType.WOOD_HUT; // deadwood and windfall gatherers instead of the axe
             } else if (this.race === 'elf' && nurseries < 1 && canBuildNow(BuildingType.NURSERY)) {
                 desired = BuildingType.NURSERY;
+            } else if (culture?.miningCulture && mines < Math.max(1, Math.min(3, Math.floor(this.population / 6))) && this.population >= 4 && canBuildNow(BuildingType.MINE)) {
+                desired = BuildingType.MINE; // dwarves sink shafts from the first age
+            } else if (culture?.miningCulture && smithies < 1 && this.population >= 8 && canBuildNow(BuildingType.SMITHY)) {
+                desired = BuildingType.SMITHY;
+            } else if (culture?.miningCulture && this.feelsThreatened() && towers < 3 && canBuildNow(BuildingType.WATCHTOWER)) {
+                desired = BuildingType.WATCHTOWER; // threatened holds raise stone towers from their quarries
+            } else if (culture?.miningCulture && this.feelsThreatened() && walls < Math.min(4, 1 + this.techLevel) && canBuildNow(BuildingType.WALL)) {
+                desired = BuildingType.WALL;
             } else if (this.race === 'dwarf' && turrets < 1 && canBuildNow(BuildingType.TURRET)) {
                 desired = BuildingType.TURRET;
             } else if (turrets < 2 && canBuildNow(BuildingType.TURRET)) {
@@ -791,7 +855,8 @@ export class Village {
             } else if (isCoastal && harbors < 1 && this.techLevel >= 2 && this.population >= 5) {
                 desired = BuildingType.HARBOR;
             } else if (style === 'nature') {
-                if (farms < Math.max(2, Math.floor(this.population / 3))) desired = BuildingType.FARM;
+                // Forest keepers live on the wood's gifts (forage, game, nurseries) more than on cleared fields.
+                if (farms < Math.max(2, Math.floor(this.population / (culture?.forestKeeper ? 5 : 3)))) desired = BuildingType.FARM;
                 else if (this.population >= this.maxPop - 1 && houses < 9) desired = BuildingType.HOUSE;
                 else if (temples < 1 && this.population >= 4) desired = BuildingType.TEMPLE;
                 else if (academies < 1 && this.techLevel >= 3) desired = BuildingType.ACADEMY;
@@ -860,7 +925,7 @@ export class Village {
             // v18.0: Unlock ALL 90 era-eligible functional buildings so AI naturally constructs T1-T6 diversity!
             const eligible = Object.values(BuildingType).filter((bt) => {
                 if (bt === BuildingType.BRIDGE || bt === BuildingType.TOWN_HALL) return false;
-                if (!isBuildingAllowedInTier(bt, this.techLevel)) return false;
+                if (!this.allowsBuilding(bt)) return false;
                 if ((bt === BuildingType.HARBOR || bt === BuildingType.FISHING_HUT || bt === BuildingType.SHIPYARD || bt === BuildingType.DOCKYARD || bt === BuildingType.GRAND_PIER) && !this._hasCoastTile(world)) return false;
                 if (!canBuildNow(bt)) return false;
                 return this.countBuildings(bt) < (bt === BuildingType.HOUSE ? 8 : 1);
@@ -874,7 +939,7 @@ export class Village {
 
         if (!desired) return;
         // Enforce era-exclusive minTier / maxTier building eligibility!
-        if (!isBuildingAllowedInTier(desired, this.techLevel)) {
+        if (!this.allowsBuilding(desired)) {
             const rule = BUILDING_ERA_RULES[desired];
             if (rule?.upgradesTo && isBuildingAllowedInTier(rule.upgradesTo, this.techLevel)) {
                 desired = rule.upgradesTo;
@@ -901,45 +966,145 @@ export class Village {
         const placeOpts = { occ, district, urbanR };
         let bestTile = null;
         let bestScore = -Infinity;
-        const maxTry = Math.min(candidates.length, 128);
-        for (let attempt = 0; attempt < maxTry; attempt++) {
-            const [tx, ty] = candidates[Math.floor(simRandom() * candidates.length)].split(',').map(Number);
-            if (!this.canPlaceFootprint(world, desired, tx, ty, placeOpts)) continue;
-            const score = this._scoreUrbanTile(world, tx, ty, desired, district, urbanR, occ);
-            if (score > bestScore) {
-                bestScore = score;
-                bestTile = { x: tx, y: ty };
-            }
-        }
-        if (bestTile) {
-            this.resources.wood -= def.cost.wood;
-            this.resources.stone -= def.cost.stone;
-            const fp = footprintOfType(desired);
-            const paveTier = this.techLevel >= 5 ? 3 : this.techLevel >= 3 ? 2 : 1;
-            // Step 1 & 2: Clear every footprint tile & lay a paved foundation before constructing
-            for (let dy = 0; dy < fp.h; dy++) {
-                for (let dx = 0; dx < fp.w; dx++) {
-                    const bt = world.getTile(bestTile.x + dx, bestTile.y + dy);
-                    if (!bt) continue;
-                    bt.cleared = true;
-                    if (bt.type === TileType.FOREST) {
-                        bt.type = TileType.GRASS;
-                        this.resources.wood += 2;
-                    }
-                    if (bt.isLand()) bt.paved = Math.max(bt.paved || 0, paveTier);
-                    world.markDirty(bt);
+        const keeper = Boolean(culture?.forestKeeper);
+        const searchSites = (pool) => {
+            const maxTry = Math.min(pool.length, 128);
+            for (let attempt = 0; attempt < maxTry; attempt++) {
+                const [tx, ty] = pool[Math.floor(simRandom() * pool.length)].split(',').map(Number);
+                if (!this.canPlaceFootprint(world, desired, tx, ty, placeOpts)) continue;
+                const score = this._scoreUrbanTile(world, tx, ty, desired, district, urbanR, occ);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestTile = { x: tx, y: ty };
                 }
             }
-            const bp = new Building(desired, bestTile.x, bestTile.y, this.id, false);
-            const door = buildingDoorTile(bp);
-            // Paved street from the door's front step back to the Town Hall
-            this.pavePathToTownHall(door.x, fp.w * fp.h > 1 ? door.y + 1 : door.y, world, paveTier);
-            this.buildings.push(bp);
-            occupyFootprint(world, bp);
-            if (desired === BuildingType.HARBOR || desired === BuildingType.FISHING_HUT) {
-                this.hasBoats = true;
+        };
+        searchSites(candidates);
+        // The core is all rock / built up (a mountain hold's farms), or a forest keeper found only
+        // wooded sites in it: look over the whole territory.
+        if (candidates !== allTiles && (!bestTile || (keeper && this._forestUnder(world, desired, bestTile.x, bestTile.y) > 0))) searchSites(allTiles);
+        // Forest keepers fell trees only for homes, fields and what the next era needs; anything
+        // else waits for a glade.
+        if (bestTile && keeper && desired !== BuildingType.HOUSE && desired !== BuildingType.FARM && !eraMissing.includes(desired) && this._forestUnder(world, desired, bestTile.x, bestTile.y) > 0) bestTile = null;
+        if (!bestTile) {
+            (this._noSiteUntil ||= {})[desired] = planSeq + NO_SITE_RETRY_PLANS;
+            return;
+        }
+        this.resources.wood -= def.cost.wood;
+        this.resources.stone -= def.cost.stone;
+        const fp = footprintOfType(desired);
+        const paveTier = this.techLevel >= 5 ? 3 : this.techLevel >= 3 ? 2 : 1;
+        // Step 1 & 2: Clear every footprint tile & lay a paved foundation before constructing
+        for (let dy = 0; dy < fp.h; dy++) {
+            for (let dx = 0; dx < fp.w; dx++) {
+                const bt = world.getTile(bestTile.x + dx, bestTile.y + dy);
+                if (!bt) continue;
+                bt.cleared = true;
+                if (bt.type === TileType.FOREST) {
+                    bt.type = TileType.GRASS;
+                    this.resources.wood += 2;
+                    if (keeper) this.treeDebt = (this.treeDebt || 0) + 1; // a tree felled is a tree owed
+                }
+                if (bt.isLand()) bt.paved = Math.max(bt.paved || 0, paveTier);
+                world.markDirty(bt);
             }
         }
+        const bp = new Building(desired, bestTile.x, bestTile.y, this.id, false);
+        const door = buildingDoorTile(bp);
+        // Paved street from the door's front step back to the Town Hall
+        this.pavePathToTownHall(door.x, fp.w * fp.h > 1 ? door.y + 1 : door.y, world, paveTier);
+        this.buildings.push(bp);
+        occupyFootprint(world, bp);
+        if (desired === BuildingType.HARBOR || desired === BuildingType.FISHING_HUT) {
+            this.hasBoats = true;
+        }
+    }
+
+    /** Ore deposit tiles and bare mountain rock within two tiles of a w x h footprint at (ax, ay). */
+    _countVeins(world, ax, ay, w, h) {
+        let ore = 0;
+        let rock = 0;
+        for (let y = ay - 2; y < ay + h + 2; y++) {
+            for (let x = ax - 2; x < ax + w + 2; x++) {
+                const t = world.getTile(x, y);
+                if (!t) continue;
+                if (t.resource === 'iron' || t.resource === 'gold' || t.resource === 'crystal') ore++;
+                else if (t.type === TileType.MOUNTAIN) rock++;
+            }
+        }
+        return { ore, rock };
+    }
+
+    /**
+     * Ore veins a mine works: the iron / gold / crystal deposit tiles within two tiles of its
+     * footprint (cached ~10 s of village time), nearest first.
+     */
+    mineVeins(world, mine, now = 0) {
+        const c = mine._veins;
+        if (c && now - c.at < SURVEY_SECONDS) return c;
+        const f = getFootprint(mine);
+        const out = { at: now, tiles: [], kinds: {} };
+        for (let y = mine.y - 2; y < mine.y + f.h + 2; y++) {
+            for (let x = mine.x - 2; x < mine.x + f.w + 2; x++) {
+                const t = world.getTile(x, y);
+                if (!t || !(t.resource === 'iron' || t.resource === 'gold' || t.resource === 'crystal')) continue;
+                out.tiles.push(t);
+                out.kinds[t.resource] = (out.kinds[t.resource] || 0) + 1;
+            }
+        }
+        mine._veins = out;
+        return out;
+    }
+
+    /** The ore kind a mine should be worked for: what its veins hold that the village has least of. */
+    mineVeinKind(world, mine, now = 0) {
+        const v = this.mineVeins(world, mine, now);
+        let best = null;
+        for (const k of ORE_KINDS) {
+            if (!v.kinds[k]) continue;
+            if (!best || (this.resources[k] || 0) < (this.resources[best] || 0)) best = k;
+        }
+        return best;
+    }
+
+    /**
+     * Takes one unit of `kind` out of a mine's veins: every third unit wears the deposit down
+     * (world.consumeResource), so a vein lasts a while but does run dry. False if no such vein.
+     */
+    drawFromVein(world, mine, kind, now = 0) {
+        const v = this.mineVeins(world, mine, now);
+        const tile = v.tiles.find((t) => t.resource === kind);
+        if (!tile) return false;
+        mine.veinWork = (mine.veinWork || 0) + 1;
+        if (mine.veinWork % 3 === 0) {
+            world.consumeResource(tile);
+            if (tile.resource !== kind) mine._veins = null;
+        }
+        return true;
+    }
+
+    /**
+     * Passive output of the village's mines each tick: stone from the shafts and, where a mine
+     * sits on ore, iron / gold / crystal out of its veins. Rates scale with the race's gatherSpeed
+     * (dwarves dig fastest). Returns what was produced.
+     */
+    runMines(world, dt, now = 0) {
+        const out = { stone: 0, iron: 0, gold: 0, crystal: 0 };
+        let mines = 0;
+        const rate = RACES[this.race]?.gatherSpeed ?? 1;
+        for (const b of this.buildings) {
+            if (b.type !== BuildingType.MINE || !b.constructed || b.ruined) continue;
+            mines++;
+            const veins = this.mineVeins(world, b, now);
+            if (veins.tiles.length === 0) continue;
+            if (simRandom() < dt * 0.05 * rate * Math.min(3, veins.tiles.length)) {
+                const kind = this.mineVeinKind(world, b, now);
+                if (kind && this.drawFromVein(world, b, kind, now)) out[kind]++;
+            }
+        }
+        if (mines > 0 && simRandom() < dt * 0.45 * Math.min(1.5, rate)) out.stone++;
+        for (const k of Object.keys(out)) this.resources[k] = (this.resources[k] || 0) + out[k];
+        return out;
     }
 
     _getBuildingDistrict(type) {
@@ -1097,13 +1262,34 @@ export class Village {
             }
         }
 
+        // Mines go where the ore is: deposits within two tiles of the footprint, then bare rock.
+        if (desired === BuildingType.MINE || desired === BuildingType.QUARRY) {
+            const veins = this._countVeins(world, tx, ty, f.w, f.h);
+            const k = RACE_CULTURE[this.race]?.miningCulture ? 1.5 : 1;
+            score += k * (Math.min(15, veins.ore * 5) + Math.min(6, veins.rock * 0.8));
+        }
+
         // Race-specific architectural layout flavor
         if (this.race === 'human' && roadAdjacent) score += 1.8;
-        else if (this.race === 'elf' && ring1.some((t) => t.type === TileType.FOREST && t.y >= ty && t.y < ty + f.h)) score += 2.2;
-        else if (this.race === 'dwarf' && world.getTile(tx, ty)?.type === TileType.MOUNTAIN) score += 2.6;
+        else if (RACE_CULTURE[this.race]?.forestKeeper) {
+            // Elves build in the glades between the trees, never on them.
+            const forestUnder = this._forestUnder(world, desired, tx, ty);
+            score -= forestUnder * 7;
+            if (forestUnder === 0 && ring1.some((t) => t.type === TileType.FOREST)) score += 2.2;
+        } else if (this.race === 'dwarf' && world.getTile(tx, ty)?.type === TileType.MOUNTAIN) score += 2.6;
         else if (this.race === 'orc' && Math.abs(r - Math.max(6.0, urbanR * 0.45)) < 1.8) score += 1.6;
 
         return score;
+    }
+
+    /** Forest tiles under a `type` footprint anchored at (tx, ty). */
+    _forestUnder(world, type, tx, ty) {
+        const f = footprintOfType(type);
+        let n = 0;
+        for (let oy = 0; oy < f.h; oy++) {
+            for (let ox = 0; ox < f.w; ox++) if (world.getTile(tx + ox, ty + oy)?.type === TileType.FOREST) n++;
+        }
+        return n;
     }
 
     /** 5-Tier diplomacy helpers keyed by other kingdomId. */
@@ -1304,7 +1490,23 @@ export class Village {
         const scanR = Math.min(24, this.getUrbanRadius());
         const forestReserve = this.getForestReserveCount(world);
         const gate = this.getGateNeeds(sim ? sim.aiTick : null);
-        if (forestReserve < 14) {
+        const culture = RACE_CULTURE[this.race] || null;
+        const keeper = Boolean(culture?.forestKeeper);
+        // Forest keepers (elves) hold a bigger reserve and keep planting while they harvest: their
+        // woodcutters only take from trees with wood to spare (resourceAmount >= 2), never fell one.
+        if (keeper && (this.resources.wood < 40 || gate.short.wood)) {
+            const survey = this.getResourceSurvey(world, now);
+            const woodPrio = this.resources.wood < 18 || gate.short.wood ? 96 : 82;
+            let n = 0;
+            for (const t of survey.forest) {
+                if (n >= 4) break;
+                if ((world.getTile(t.x, t.y)?.resourceAmount ?? 0) < 2) continue;
+                addJob('chop_wood', t.x + 0.5, t.y + 0.5, woodPrio);
+                n++;
+            }
+        }
+        // Keepers also pay back every tree their buildings displaced (treeDebt).
+        if (forestReserve < (keeper ? 28 : 14) || (keeper && this.treeDebt > 0)) {
             let plantJobs = 0;
             for (const key of this.tiles) {
                 if (plantJobs >= 3) break;
@@ -1315,7 +1517,26 @@ export class Village {
                 addJob('replant_tree', tx + 0.5, ty + 0.5, 92);
                 plantJobs++;
             }
-        } else if (this.resources.wood < 40 || gate.short.wood) {
+            // The village's own woods are protected, but a town short of wood still fells beyond its border.
+            if (!keeper && (this.resources.wood < 18 || gate.short.wood)) {
+                const survey = this.getResourceSurvey(world, now);
+                for (const t of survey.wildForest.slice(0, 3)) addJob('chop_wood', t.x + 0.5, t.y + 0.5, 84);
+            }
+            // A keeper whose own land is all wood already pays its tree debt on the open grass
+            // nearest the town (unclaimed or its own), nearest first.
+            if (keeper && plantJobs === 0 && this.treeDebt > 0) {
+                const minR = Math.max(4, scanR * 0.5);
+                for (const o of RING_OFFSETS) {
+                    if (plantJobs >= 2) break;
+                    if (o.d < minR) continue;
+                    const t = world.getTile(this.centerX + o.dx, this.centerY + o.dy);
+                    if (!t || t.type !== TileType.GRASS || t.cleared || t.paved || t.buildingId != null) continue;
+                    if (t.zoneOwner != null && t.zoneOwner !== this.id) continue;
+                    addJob('replant_tree', t.x + 0.5, t.y + 0.5, 62);
+                    plantJobs++;
+                }
+            }
+        } else if (!keeper && (this.resources.wood < 40 || gate.short.wood)) {
             // Nearest standing trees first (ring scan from the centre).
             const survey = this.getResourceSurvey(world, now);
             const woodPrio = this.resources.wood < 18 || gate.short.wood ? 96 : 82;
@@ -1384,6 +1605,34 @@ export class Village {
             }
             for (const rock of survey.rock.slice(0, 2)) addJob('quarry', rock.x + 0.5, rock.y + 0.5, prio, null, null, { resourceType: 'stone' });
         }
+        // Mining cultures (dwarves) work every mine shaft for its veins (or stone) all the time and
+        // dig the surveyed deposits even when no era gate asks for them.
+        if (culture?.miningCulture) {
+            let shafts = 0;
+            for (const b of this.buildings) {
+                if (shafts >= 2) break;
+                if (b.type !== BuildingType.MINE || !b.constructed || b.ruined) continue;
+                const kind = this.mineVeinKind(world, b, now);
+                const bd = buildingDoorPoint(b);
+                if (kind) addJob('mine_ore', bd.x, bd.y, 74, b.id, null, { resourceType: kind });
+                else addJob('quarry', bd.x, bd.y, 66, b.id, null, { resourceType: 'stone' });
+                shafts++;
+            }
+            for (const kind of ORE_KINDS) {
+                if (gate.short[kind] || (this.resources[kind] || 0) >= 60) continue;
+                const node = survey[kind][0];
+                if (node) addJob('mine_ore', node.x + 0.5, node.y + 0.5, 62, null, null, { resourceType: kind });
+            }
+        }
+        // Smithing: spare iron (above the next gate's need) is worked into goods at a smithy / foundry.
+        const spareIron = (this.resources.iron || 0) - (TECH_GATE_REQUIREMENTS[this.techLevel + 1]?.iron || 0);
+        if (spareIron >= SMITH_MIN_SPARE_IRON) {
+            const forge = this.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.SMITHY || b.type === BuildingType.FOUNDRY || b.type === BuildingType.IRONWORKS));
+            if (forge) {
+                const fd = buildingDoorPoint(forge);
+                addJob('smith', fd.x, fd.y, 58, forge.id);
+            }
+        }
         // Known Scout ore nodes (throttled when iron & gold are already abundant so workers don't hoard 3000 iron!)
         if (this.resources.iron < 110 || this.resources.gold < 70 || this.resources.crystal < 25) {
             for (const n of this.knownNodes.slice(0, 4)) {
@@ -1434,11 +1683,18 @@ export class Village {
         let best = null;
         let bestScore = -Infinity;
         const prefs = Array.isArray(preferredKinds) ? preferredKinds : [];
+        const bias = RACE_CULTURE[entity.race]?.jobBias || null;
+        const pDef = entity.personality ? PERSONALITY_DEFS[entity.personality] : null;
         for (let i = 0; i < this.taskBoard.length; i++) {
             const j = this.taskBoard[i];
             if (j.assigneeId !== null && j.assigneeId !== entity.id) continue;
             if (entity._isSkippedTarget && entity._isSkippedTarget(`t:${Math.floor(j.x)},${Math.floor(j.y)}`)) continue;
-            const bonus = prefs.includes(j.kind) ? 35 : 0;
+            let bonus = prefs.includes(j.kind) ? 35 : 0;
+            // Culture (race jobBias) and personality: guardians / the paranoid walk the posts, the
+            // greedy go after rare ore.
+            if (bias) bonus += bias[j.kind] ?? 0;
+            if (pDef?.preferPatrol && j.kind === 'patrol') bonus += PERSONALITY_JOB_BONUS;
+            if (pDef?.preferRare && j.kind === 'mine_ore' && (j.resourceType === 'gold' || j.resourceType === 'crystal')) bonus += PERSONALITY_JOB_BONUS;
             const travel = Number.isFinite(entity.x) ? Math.min(60, Math.hypot(j.x - entity.x, j.y - entity.y)) : 0;
             // A patrol post is a place to walk to: the one already underfoot is not worth claiming.
             if (j.kind === 'patrol' && travel < 4) continue;

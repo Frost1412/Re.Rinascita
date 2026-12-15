@@ -226,6 +226,22 @@ export const OFFENSIVE_TACTICS = Object.freeze({
     },
 });
 
+/**
+ * Raid party tactic (race culture `raids`, i.e. orcs): 3-5 fast warriors strike an enemy outpost's
+ * farms, granary, market and storehouses for loot and carry it home, between (and besides) the full
+ * waves. Not part of any race's wave repertoire, so it never touches the wave tactic memory.
+ */
+export const RAID_TACTIC = Object.freeze({
+    id: 'orc_raid', race: RaceId.ORC, formation: 'wedge', raid: true,
+    dmgMult: 1.1, speedMult: 1.3, siegeMult: 1.2,
+    focusBuildings: ['market', 'granary', 'storage_pit', 'farm', 'windmill', 'corral', 'house'],
+    minTier: 1,
+});
+/** Raid party size and how much each raider can carry home. */
+export const RAID_MIN_PARTY = 3;
+export const RAID_MAX_PARTY = 5;
+export const RAID_LOOT_PER_RAIDER = 12;
+
 export const RACE_TACTIC_IDS = Object.freeze({
     [RaceId.HUMAN]: ['human_phalanx', 'human_pincer', 'human_siege_barrage', 'human_royal_crusade', 'human_amphibious'],
     [RaceId.ELF]:   ['elf_silver_volley', 'elf_shadow_ambush', 'elf_starlight_snipe', 'elf_crescent', 'elf_verdant_storm'],
@@ -244,8 +260,6 @@ export const DEFENSIVE_DOCTRINES = Object.freeze({
     dispersed_evacuation: { id: 'dispersed_evacuation', evadeDist: 9,     maxPerShelter: 3,      sallyRange: 8 },
     allied_reinforcement: { id: 'allied_reinforcement', reliefRatio: 0.42,                       sallyRange: 12 },
 });
-
-export const ALL_DEFENSIVE_DOCTRINE_IDS = Object.freeze(Object.keys(DEFENSIVE_DOCTRINES));
 
 /**
  * Computes soldier HP, Damage, and Armor bonuses unlocked by a village's military buildings & tech era.
@@ -407,13 +421,21 @@ export function chooseDefensiveDoctrine(village, attackers, defenders, ai) {
         b.constructed && !b.ruined && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET)
     ).length;
     const hasAllies = ai.villages.some((o) =>
-        o.id !== village.id && (o.kingdomId === village.kingdomId || village.getRelationTier(o.kingdomId) === 'allied') && o.population >= 8
+        o.id !== village.id && o.population >= 8 && (o.kingdomId === village.kingdomId ||
+            (ai._isCoalitionPartner ? ai._isCoalitionPartner(village, o) : village.getRelationTier(o.kingdomId) === 'allied'))
     );
 
+    // Hopelessly outnumbered with nothing to hold: scatter the people into the shelters and let the
+    // garrison guard them rather than throwing everyone at the horde (unless allies can come).
+    if (!hasAllies && attackers.length >= 6 && ratio < 0.3 && towers === 0 && (village.captureProgress || 0) < 22) {
+        return DEFENSIVE_DOCTRINES.dispersed_evacuation;
+    }
     if (hallHpRatio < 0.65 || (village.captureProgress || 0) >= 22) {
         return DEFENSIVE_DOCTRINES.militia_levy;
     }
-    if (hasAllies && ratio < 0.85 && simRandom() < 0.55) {
+    // Trade-first cultures (humans) lean on their alliances before anything else.
+    const allyCall = village.race === RaceId.HUMAN ? 0.85 : 0.55;
+    if (hasAllies && ratio < 0.85 && simRandom() < allyCall) {
         return DEFENSIVE_DOCTRINES.allied_reinforcement;
     }
     if (village.race === RaceId.ORC && ratio >= 0.7) {
@@ -580,6 +602,8 @@ export class ArmyGroup {
         for (const b of live) {
             let score = 0;
             const idx = order.indexOf(b.type);
+            // Raiders want the stores, not the walls: only the plunder targets are worth their time.
+            if (this.tactic.raid && idx < 0) continue;
             if (idx >= 0) score += (order.length - idx) * 18;
             if (b.type === BuildingType.TOWN_HALL) {
                 score += liveTowers === 0 ? 90 : 36; // Focus down Town Hall immediately once towers fall!

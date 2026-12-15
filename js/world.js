@@ -490,7 +490,7 @@ export class World {
      */
     logEvent(icon, textKey, payload = '', x = null, y = null) {
         const year = Math.floor(this.tickCount / 120) + 1;
-        const routineKeys = new Set(['event.replant', 'event.groveSinging', 'event.trade', 'event.festival', 'event.breeding', 'event.oreVein', 'event.ranchHarvest', 'event.huntSuccess', 'event.aidShipment', 'event.alliedBuild']);
+        const routineKeys = new Set(['event.replant', 'event.groveSinging', 'event.trade', 'event.festival', 'event.breeding', 'event.oreVein', 'event.ranchHarvest', 'event.huntSuccess', 'event.aidShipment', 'event.alliedBuild', 'event.raidLaunch', 'event.raidHome']);
         const entry = { year, icon, textKey, payload, x: typeof x === 'number' ? Math.round(x) : null, y: typeof y === 'number' ? Math.round(y) : null };
         if (routineKeys.has(textKey)) {
             const top = this.activityEvents[0];

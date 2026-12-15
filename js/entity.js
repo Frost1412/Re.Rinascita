@@ -10,10 +10,10 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace, HABITAT, raceBodyRadius, DEFAULT_BODY_RADIUS, raceBehavior } from './race.js';
+import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace, HABITAT, raceBodyRadius, DEFAULT_BODY_RADIUS, raceBehavior, raceCulture } from './race.js';
 import { BuildingType, restoreLegacyFootprint, buildingAtTile, buildingApproachPoint, buildingCenter, buildingDoorPoint, buildingRingPoint, distToBuilding } from './building.js';
 import { dist, findPath, isTileWalkable, isTerrainWalkable, SWIM_ONLY } from './pathfinding.js';
-import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses } from './warfare.js';
+import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_DOCTRINES } from './warfare.js';
 import { simRandom, nextSimId } from './simContext.js';
 
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
@@ -53,6 +53,9 @@ export const HUNT_GIVE_UP_SECONDS = 40;
 export const HUNTER_NOTICE_FRACTION = 0.6;
 /** Research per second a student adds at a knowledge site (x skill / personality / site multipliers). */
 export const STUDY_RATE = 0.45;
+/** Seconds of a smithing session and of work per iron bar turned into a worked good (gold). */
+export const SMITH_SESSION_SECONDS = 8;
+export const SMITH_SECONDS_PER_BAR = 2.5;
 /** HP per second a healer restores to a patient (x healMult). */
 export const HEAL_RATE = 10;
 /** Seconds of tending (/ healMult) per attempt to cure an infection. */
@@ -349,7 +352,8 @@ export class Entity {
             if (this.unitClass === CombatClass.CAVALRY && this.chargeReady) {
                 tacMult *= 1.45;
             }
-            if (village?.activeDefense === 'counter_sally') tacMult *= 1.14;
+            // Defensive doctrine in force at home (counter sally / militia levy hit harder).
+            if (village?.activeDefense) tacMult *= DEFENSIVE_DOCTRINES[village.activeDefense]?.dmgBonus ?? 1;
         } else if (this.isMilitia) {
             milMult = 1.22;
         }
@@ -373,8 +377,7 @@ export class Entity {
                     if (t && t.type === TileType.FOREST) tacSpd *= 1.25;
                 }
             }
-            if (village?.activeDefense === 'guerrilla_harass') tacSpd *= 1.18;
-            else if (village?.activeDefense === 'counter_sally') tacSpd *= 1.12;
+            if (village?.activeDefense) tacSpd *= DEFENSIVE_DOCTRINES[village.activeDefense]?.speedBonus ?? 1;
         }
         const slowMod = (this.slowTimer > 0 && !camp?.tactic?.slowImmune) ? 0.58 : 1.0;
         const routMod = this.routedTimer > 0 ? 1.25 : 1.0;
@@ -593,8 +596,9 @@ export class Entity {
             }
         }
 
-        // Passive regeneration trait (normal or blessed aura)
-        const regen = this.traits.includes('blessed') ? 3.5 : this.traits.includes('regen') ? 2.2 : 0;
+        // Passive regeneration: the strongest regenRate among the traits (regen, blessed aura)
+        let regen = 0;
+        for (let i = 0; i < this.traits.length; i++) regen = Math.max(regen, TRAIT_DEFS[this.traits[i]]?.regenRate ?? 0);
         if (regen > 0 && this.hp < this.maxHp) {
             this.hp = Math.min(this.maxHp, this.hp + regen * dt);
         }
@@ -872,10 +876,12 @@ export class Entity {
 
         // 4. Scenic Nature / Frontier Stroll across the wider territory (6..urbanR tiles from center!)
         const tileKeys = Array.from(village.tiles);
+        // Explorers (wanderRadius) head out to the far edges of the territory.
+        const strollMinR = (p && PERSONALITY_DEFS[p]?.wanderRadius) || 5;
         const isStrollSpot = (tx, ty) => {
             const t = w.getTile(tx, ty);
             if (!t || !t.isLand() || t.type === TileType.LAVA || t.isBurning) return false;
-            if (dist(tx, ty, village.centerX, village.centerY) < 5) return false; // Spread OUT of Town Hall core!
+            if (dist(tx, ty, village.centerX, village.centerY) < strollMinR) return false; // Spread OUT of Town Hall core!
             return !this._isSpotCrowded(ai, tx + 0.5, ty + 0.5, 2);
         };
         let spot = null;
@@ -1350,6 +1356,17 @@ export class Entity {
         return (pDef?.gatherMult ?? 1) * (this.traits.includes('wise') ? (TRAIT_DEFS.wise?.workMult ?? 1.3) : 1);
     }
 
+    /**
+     * Construction multiplier: personality buildMult (diligent / lazy), the wise trait and the
+     * ruler's era modifier (golden age builds faster, a crisis slower).
+     */
+    _buildMult(village) {
+        const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+        const wise = this.traits.includes('wise') ? (TRAIT_DEFS.wise?.workMult ?? 1.3) : 1;
+        const ruler = village?.getRulerModifiers ? village.getRulerModifiers().buildMult : 1;
+        return (pDef?.buildMult ?? 1) * wise * ruler;
+    }
+
     /** Most urgent patient of this village within `r` tiles: infected first, then the most wounded (< 60% HP). */
     _findPatient(ai, r = 9) {
         let best = null;
@@ -1373,6 +1390,9 @@ export class Entity {
         if (job.kind === 'study') {
             sess.length = 5;
             this.memory.intentReason = 'Studying';
+        } else if (job.kind === 'smith') {
+            sess.length = SMITH_SESSION_SECONDS;
+            this.memory.intentReason = 'Smithing';
         } else if (job.kind === 'heal') {
             this.memory.intentReason = 'Healing the sick';
         } else {
@@ -1408,6 +1428,7 @@ export class Entity {
             if (sess.kind === 'study') going = this._sessionStudy(dt, ai, village, sess);
             else if (sess.kind === 'heal') going = this._sessionHeal(dt, ai, village, sess);
             else if (sess.kind === 'firefight') going = this._sessionFirefight(dt, ai, village, sess);
+            else if (sess.kind === 'smith') going = this._sessionSmith(dt, ai, village, sess);
         }
         if (!going) {
             this.memory.session = null;
@@ -1435,6 +1456,39 @@ export class Entity {
                 sess.length += 4;
                 return true;
             }
+            this.gainSkillXp(4);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Smithing at a smithy / foundry: every SMITH_SECONDS_PER_BAR of work turns one bar of spare
+     * iron into a worked good (gold) and adds a little craft knowledge. Ends when the iron runs low.
+     */
+    _sessionSmith(dt, ai, village, sess) {
+        const forge = village.buildings.find((b) => b.id === sess.buildingId && b.constructed && !b.ruined);
+        if (!forge) return false;
+        if (distToBuilding(this.x, this.y, forge) > 1.8) {
+            if (sess.time > 18) return false;
+            const sp = this._buildingStandPoint(ai, forge);
+            this._moveToward(dt, ai, sp.x, sp.y);
+            return true;
+        }
+        // Never smith the iron the next era gate is still short of.
+        if ((village.resources.iron || 0) < 1 || village.getGateNeeds?.(ai.aiTick).short.iron) return false;
+        const m = this._gatherMult() * (this.raceDef.gatherSpeed || 1) * (1 + 0.1 * ((this.skillLevel ?? 1) - 1));
+        sess.work += dt * m;
+        sess.atForge = (sess.atForge ?? 0) + dt;
+        village.addTech(STUDY_RATE * 0.5 * dt, ai.world);
+        this.gainXp(dt);
+        if (sess.work >= SMITH_SECONDS_PER_BAR) {
+            sess.work -= SMITH_SECONDS_PER_BAR;
+            sess.bars = (sess.bars ?? 0) + 1;
+            village.resources.iron -= 1;
+            village.resources.gold = (village.resources.gold || 0) + 1;
+        }
+        if (sess.atForge >= sess.length) {
             this.gainSkillXp(4);
             return false;
         }
@@ -1589,11 +1643,18 @@ export class Entity {
                 }
             }
             const threat = ai.findNearestEnemyFor(this, 16);
-            const shelters = village.buildings.filter((b) =>
+            // Dispersed evacuation spreads people thinner (maxPerShelter) and away from the threat (evadeDist).
+            const evac = village.activeDefense === 'dispersed_evacuation' ? DEFENSIVE_DOCTRINES.dispersed_evacuation : null;
+            const perShelter = evac?.maxPerShelter ?? 3;
+            let shelters = village.buildings.filter((b) =>
                 b.constructed && !b.ruined &&
                 (b.type === BuildingType.HOUSE || b.type === BuildingType.TEMPLE || b.type === BuildingType.KEEP) &&
-                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
+                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, perShelter)
             );
+            if (evac && threat) {
+                const far = shelters.filter((b) => dist(buildingCenter(b).x, buildingCenter(b).y, threat.x, threat.y) >= evac.evadeDist);
+                if (far.length > 0) shelters = far;
+            }
             let pick = null;
             if (shelters.length > 0) {
                 if (threat) {
@@ -1631,7 +1692,7 @@ export class Entity {
                 builder: ['build', 'rebuild_ruin', 'firefight'],
                 farmer: ['farm', 'forage_food'],
                 lumberjack: ['replant_tree', 'chop_wood', 'hunt_game', 'build'],
-                miner: ['mine_ore', 'quarry', 'chop_wood'],
+                miner: ['mine_ore', 'quarry', 'smith', 'chop_wood'],
                 fisher: ['fish', 'forage_food'],
                 herder: ['tend_corral', 'hunt_game', 'farm', 'forage_food'],
                 scholar: ['study'],
@@ -1686,7 +1747,7 @@ export class Entity {
                     this.stateTimer = 2.8;
                     return;
                 }
-                if (job.kind === 'study' || job.kind === 'heal' || job.kind === 'firefight') {
+                if (job.kind === 'study' || job.kind === 'heal' || job.kind === 'firefight' || job.kind === 'smith') {
                     this._startSession(dt, ai, village, job);
                     return;
                 }
@@ -1699,6 +1760,7 @@ export class Entity {
                             t.type = TileType.FOREST;
                             t.vegetation = 0.9;
                             t.resourceAmount = 5;
+                            if (village.treeDebt > 0) village.treeDebt--;
                             ai.world.markDirty(t);
                             ai.vfx?.spawnBurst?.(job.x * ai.world.tileSize, job.y * ai.world.tileSize, 3, { color: '#74d680', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.55, gravity: -12 });
                         } else {
@@ -1774,6 +1836,14 @@ export class Entity {
                     this.stateTimer = 1.8;
                     return;
                 }
+                if (activeCampaign.phase === 'returning') {
+                    // Raid party heading home with the loot.
+                    this._navigateTo(ai, village.centerX + 0.5, village.centerY + 1.5, 160);
+                    this.memory.intent = 'raid_return';
+                    this.memory.intentReason = 'Carrying raid loot home';
+                    this.stateTimer = 2.0;
+                    return;
+                }
                 if (activeCampaign.phase === 'naval') {
                     // Board assigned Warship for amphibious invasion!
                     const ship = ai.vessels.find((s) => s.id === activeCampaign.vesselId);
@@ -1787,7 +1857,7 @@ export class Entity {
                 }
                 // Marching or Assaulting: acquire enemy unit OR priority enemy building!
                 const distToCity = dist(this.x, this.y, targetCity.centerX + 0.5, targetCity.centerY + 0.5);
-                if (distToCity <= 14 || activeCampaign.phase === 'assaulting') {
+                if (distToCity <= 14 || activeCampaign.phase === 'assaulting' || activeCampaign.phase === 'raiding') {
                     // Snipe Leader / Hunt Backline / Siege Priority Target!
                     let enemy = null;
                     if (activeCampaign.tactic?.snipeLeader) {
@@ -1880,7 +1950,8 @@ export class Entity {
         if (isCombatUnit && (village.activeDefense || village.reliefTargetVillageId !== null || village.isAtWar())) {
             const defDoc = village.activeDefense;
             const reliefCity = village.reliefTargetVillageId !== null ? ai.getVillage(village.reliefTargetVillageId) : null;
-            if (reliefCity && reliefCity.id !== village.id && this.id % 5 < 2) {
+            // A reliefRatio share of the garrison marches to the ally's aid.
+            if (reliefCity && reliefCity.id !== village.id && (this.id % 50) < DEFENSIVE_DOCTRINES.allied_reinforcement.reliefRatio * 50) {
                 const invader = ai._findEnemyNearPoint(reliefCity.centerX + 0.5, reliefCity.centerY + 0.5, reliefCity, 14);
                 if (invader) {
                     this.state = EntityState.DEFEND;
@@ -1908,7 +1979,7 @@ export class Entity {
                 return;
             }
             if (defDoc) {
-                const sallyR = defDoc === 'counter_sally' ? 18 : (defDoc === 'guerrilla_harass' ? 14 : 10);
+                const sallyR = DEFENSIVE_DOCTRINES[defDoc]?.sallyRange ?? 10;
                 // Against monsters, only the ones the village rallied against (not wildlife passing by).
                 const monsters = village.monsterThreatIds;
                 const invader = ai._findEnemyNearPoint(village.centerX + 0.5, village.centerY + 0.5, village, sallyR,
@@ -1953,7 +2024,18 @@ export class Entity {
                 } else {
                     const diligentBonus = (this.personality === 'diligent' || this.personality === 'ambitious') ? 6 : 4;
                     this.gainSkillXp(diligentBonus);
-                    if (this.personality === 'scholar' || this.personality === 'wise') {
+                    // Miners at their mine go down the shaft (its veins, else stone) and haul it home.
+                    if (this.profession === 'miner' && (work.type === BuildingType.MINE || work.type === BuildingType.QUARRY)) {
+                        const vein = work.type === BuildingType.MINE ? village.mineVeinKind(ai.world, work, ai.aiTick * 0.05) : null;
+                        this.state = EntityState.GATHER;
+                        this.memory.intent = vein ? 'mine_ore' : 'quarry';
+                        this.memory.intentReason = vein ? `Mining ${vein}` : 'Quarrying';
+                        this.target = { kind: 'resource', ...buildingDoorPoint(work), resourceType: vein || 'stone', mineId: work.id };
+                        this.stateTimer = 0.9;
+                        return;
+                    }
+                    // Scholars and the wise (trait) put in research at their workplace.
+                    if (this.personality === 'scholar' || this.traits.includes('wise')) {
                         village.addTech(1.5, ai.world);
                     }
                 }
@@ -1980,7 +2062,8 @@ export class Entity {
             const posts = village.buildings.filter((b) =>
                 b.constructed && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.BARRACKS || b.type === BuildingType.HARBOR)
             );
-            if (posts.length > 0 && simRandom() < 0.72) {
+            const patrolChance = (this.personality && PERSONALITY_DEFS[this.personality]?.preferPatrol) ? 0.92 : 0.72;
+            if (posts.length > 0 && simRandom() < patrolChance) {
                 const post = posts[Math.floor(simRandom() * posts.length)];
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
                 const beat = buildingRingPoint(post, ang, 0.5);
@@ -2061,8 +2144,9 @@ export class Entity {
             return;
         }
 
-        // Dispersed stroll across the village radius (never clumping at center)
-        this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, 6.5);
+        // Dispersed stroll across the village radius (never clumping at center); explorers roam wider.
+        const roam = (this.personality && PERSONALITY_DEFS[this.personality]?.wanderRadius) || 6.5;
+        this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, roam);
         this.stateTimer = 1.6 + simRandom() * 2.0;
     }
 
@@ -2278,16 +2362,32 @@ export class Entity {
                     rt = 'stone';
                     this.target.resourceType = 'stone';
                 }
+                // Forest keepers (elves) leave a tree with one harvest left to recover: look elsewhere.
+                if (!atMine && rt === 'wood' && hTile?.type === TileType.FOREST && (hTile.resourceAmount ?? 4) <= 1 && raceCulture(this.race)?.forestKeeper) {
+                    this.memory.skipTargets.set(`t:${hTile.x},${hTile.y}`, 20);
+                    this.target = null;
+                    this.stateTimer = 0.3;
+                    return;
+                }
                 // Race gatherSpeed (dwarves: faster miners, ore included), era tools and work ethic.
                 const techGather = village.techNode?.gatherMult ?? 1;
                 const rate = this.raceDef.gatherSpeed * techGather * this._gatherMult();
                 const amt = Math.max(1, Math.round(2 * rate));
                 if (atMine) {
-                    // Working a mine shaft: rock with veins of iron.
-                    if (rt === 'iron') this.inventory.iron += Math.max(1, Math.round(rate));
+                    // Working a mine shaft: its ore veins (iron / gold / crystal deposits by the mine),
+                    // otherwise rock with the odd seam of iron.
+                    const mine = village.buildings.find((b) => b.id === this.target.mineId);
+                    const now = ai.aiTick * 0.05;
+                    const isOre = rt === 'iron' || rt === 'gold' || rt === 'crystal';
+                    if (isOre && mine && village.drawFromVein?.(ai.world, mine, rt, now)) this.inventory[rt] += Math.max(1, Math.round(rate));
+                    else if (rt === 'iron') this.inventory.iron += Math.max(1, Math.round(rate));
                     else {
                         this.inventory.stone += amt;
-                        if (simRandom() < 0.3 * rate) this.inventory.iron += 1;
+                        if (simRandom() < 0.3 * rate) {
+                            const vein = mine ? village.mineVeinKind?.(ai.world, mine, now) : null;
+                            if (vein && village.drawFromVein(ai.world, mine, vein, now)) this.inventory[vein] += 1;
+                            else this.inventory.iron += 1;
+                        }
                     }
                 } else if (rt === 'wood') this.inventory.wood += amt;
                 else if (rt === 'stone') this.inventory.stone += amt;
@@ -2349,7 +2449,7 @@ export class Entity {
 
         const dSite = distToBuilding(this.x, this.y, blueprint);
         if (dSite < 1.35) {
-            const finished = blueprint.addWork(dt * 12);
+            const finished = blueprint.addWork(dt * 12 * this._buildMult(village));
             if (finished) {
                 targetVillage.recalcMaxPop();
                 targetVillage.addTech(12, ai.world);
@@ -2558,6 +2658,13 @@ export class Entity {
             : null;
         const atkRange = this.getAttackRange(ai);
         const atkCd = clsDef?.cooldown ?? 0.85;
+        // A raid party heading home breaks off the plunder (it still fights back when attacked).
+        if (camp?.isRaid && camp.phase === 'returning' && this.target?.kind === 'building') {
+            this.target = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0;
+            return;
+        }
 
         // Battlemage AoE Heal Pulse for injured comrades nearby!
         if (this.unitClass === CombatClass.BATTLEMAGE && this.healPulseCooldown <= 0 && village) {
@@ -3544,6 +3651,8 @@ export class Entity {
         const needFood = village.resources.food < Math.max(20, village.population * 3.5);
         const needWood = village.resources.wood < 32 || Boolean(gate.short.wood);
         const needStone = village.resources.stone < 24 || Boolean(gate.short.stone);
+        const keeper = Boolean(raceCulture(this.race)?.forestKeeper);
+        const greedy = Boolean(this.personality && PERSONALITY_DEFS[this.personality]?.preferRare);
 
         // Check Farm buildings first ONLY when food is genuinely low
         if (needFood) {
@@ -3599,6 +3708,8 @@ export class Entity {
                     value = needFood ? 36 : 4;
                 }
             } else if (t.type === TileType.FOREST) {
+                // Forest keepers (elves) let a tree with one harvest left recover.
+                if (keeper && (t.resourceAmount ?? 4) <= 1) continue;
                 resType = 'wood';
                 value = needWood ? 36 : 10;
             } else if (t.type === TileType.MOUNTAIN) {
@@ -3610,6 +3721,7 @@ export class Entity {
             }
 
             if (resType) {
+                if (greedy && (resType === 'gold' || resType === 'crystal' || resType === 'iron')) value += 14; // greedy: rare ore
                 const score = value - d * 0.85;
                 if (score > bestScore) {
                     bestScore = score;

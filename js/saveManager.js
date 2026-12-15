@@ -205,6 +205,7 @@ export class SaveManager {
             activeDefense: v.activeDefense ?? null,
             lastTacticId: v.lastTacticId ?? null,
             festivalSeason: v.festivalSeason ?? -1,
+            treeDebt: v.treeDebt || 0,
             timers: {
                 expansion: v.expansionTimer ?? 0,
                 growth: v.growthTimer ?? 0,
@@ -633,6 +634,7 @@ export class SaveManager {
             v.lastTacticId = str(sv, 'lastTacticId', ctx, null);
             v.activeTactic = null; // tied to a campaign; campaigns are not persisted
             v.festivalSeason = num(sv, 'festivalSeason', ctx, -1);
+            v.treeDebt = Math.max(0, num(sv, 'treeDebt', ctx, 0));
             const tm = isObj(sv.timers) ? sv.timers : {};
             v.expansionTimer = num(tm, 'expansion', `${ctx}.timers`, 0);
             v.growthTimer = num(tm, 'growth', `${ctx}.timers`, 0);
