@@ -10,6 +10,9 @@ import { RaceId } from './race.js';
 import { dist } from './pathfinding.js';
 import { simRandom } from './simContext.js';
 
+/** Simulated seconds between casting Meteor and its impact (matches the VFX fall time at 1x). */
+export const METEOR_FALL_SECONDS = 0.9;
+
 const TRIGGER_COOLDOWN_MS = Object.freeze({
     lightning: 180,
     meteor: 260,
@@ -302,8 +305,10 @@ export class GodPowers {
 
     _meteor(cx, cy, wx, wy) {
         this.audio?.playFire();
-        this.vfx.spawnMeteor(wx, wy, () => {
-            this.audio?.playExplosion(1.6);
+        // The falling meteor is purely visual; the impact runs on the simulation clock after the
+        // ~0.9 s fall, so it also happens headless or when rendering is skipped.
+        this.vfx?.spawnMeteor?.(wx, wy, () => this.audio?.playExplosion(1.6));
+        this.ai.scheduleSimEvent(METEOR_FALL_SECONDS, () => {
             const w = this.world;
             for (let dy = -4; dy <= 4; dy++) {
                 for (let dx = -4; dx <= 4; dx++) {
@@ -419,10 +424,11 @@ export class GodPowers {
     }
 
     _crabzilla(cx, cy, wx, wy) {
-        const prevMax = this.ai.maxEntities;
-        this.ai.maxEntities = Math.max(prevMax, this.ai.entities.length + 1);
+        // Crabzilla is a wildlife-budget creature: lift that cap (not the citizens') for this one spawn.
+        const prevMax = this.ai.maxWildlifeEntities;
+        this.ai.maxWildlifeEntities = Math.max(prevMax, this.ai.entities.length + 1);
         this.ai.spawnEntity(RaceId.CRABZILLA, cx + 0.5, cy + 0.5);
-        this.ai.maxEntities = prevMax;
+        this.ai.maxWildlifeEntities = prevMax;
 
         this.vfx.spawnExplosion(wx, wy, 1.5);
         this.vfx.addShake(15);

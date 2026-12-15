@@ -10,9 +10,9 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace } from './race.js';
+import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace, HABITAT, raceBodyRadius, DEFAULT_BODY_RADIUS } from './race.js';
 import { BuildingType, restoreLegacyFootprint, buildingAtTile, buildingApproachPoint, buildingCenter, buildingDoorPoint, buildingRingPoint, distToBuilding } from './building.js';
-import { dist, findPath, isTileWalkable, isTerrainWalkable } from './pathfinding.js';
+import { dist, findPath, isTileWalkable, isTerrainWalkable, SWIM_ONLY } from './pathfinding.js';
 import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses } from './warfare.js';
 import { simRandom, nextSimId } from './simContext.js';
 
@@ -22,6 +22,21 @@ export const CRITICAL_HUNGER = 85;
 const NO_PROGRESS_REPLAN = 3;
 /** Seconds without progress after which a resting citizen eats / sleeps where it stands. */
 const REST_STALL_SECONDS = 6;
+/**
+ * Wild creatures age in calendar years: one year per TICKS_PER_YEAR (120) ticks of 0.05 s, i.e.
+ * 1/6 year per simulated second. (Citizens keep their historical 0.25 years per second.)
+ */
+const CREATURE_AGE_PER_SECOND = 1 / 6;
+/** Separation gap added on top of both body radii (0.52 + 2 x 0.2 = the historical 0.92 tiles). */
+const SEPARATION_GAP = 0.52;
+/** Amphibious creatures wander within this many tiles of the shore line. */
+export const SHORE_LEASH = 3;
+/** Seconds a creature may chase a target without closing in or landing a hit before giving up. */
+export const CREATURE_GIVE_UP_SECONDS = 3;
+/** Seconds a creature may chase one target without landing a hit before giving up anyway. */
+export const CREATURE_CHASE_MAX_SECONDS = 20;
+/** Seconds a given-up target stays blacklisted. */
+export const CREATURE_BLACKLIST_SECONDS = 10;
 
 export const EntityState = Object.freeze({
     IDLE: 'idle',
@@ -119,6 +134,12 @@ export class Entity {
 
         this.state = EntityState.IDLE;
         this.target = null; // { kind, x, y, entityId?, resourceType?, buildingId? }
+        /** Creature's current prey / foe (exempt from separation while fighting it). */
+        this.combatTargetId = null;
+        /** Slime split generation: 0 = original / bred, each split adds 1 (no split at 2). */
+        this.slimeGen = 0;
+        /** Seconds before this wild animal can breed again. */
+        this.breedCooldown = 0;
         this.villageId = villageId;
 
         this.inventory = {
@@ -483,7 +504,7 @@ export class Entity {
         const def = this.raceDef;
 
         if (world.laws.aging && !this.traits.includes('immortal')) {
-            this.age += dt * 0.25;
+            this.age += dt * (def.isCivilized ? 0.25 : CREATURE_AGE_PER_SECOND);
             if (this.age >= this.maxAge) {
                 this.dead = true;
                 return;
@@ -621,15 +642,43 @@ export class Entity {
         this._applySeparation(dt, ai);
     }
 
+    /** Body radius in tiles (race data; giants are wider). */
+    getBodyRadius() {
+        return raceBodyRadius(this.race);
+    }
+
+    /** Id of the entity this unit is currently fighting / hunting (exempt from separation), or null. */
+    _combatTargetId() {
+        if (this.state !== EntityState.DEFEND) return null;
+        if (!this.raceDef.isCivilized) return this.combatTargetId ?? null;
+        return this.target?.entityId ?? null;
+    }
+
+    /**
+     * Melee reach to `other`: attack range plus both body radii. Citizens keep their class range for
+     * ordinary-sized foes (their range already includes a normal body) and gain only giants' extra width.
+     */
+    getReachTo(other, ai = null) {
+        const bodies = this.getBodyRadius() + (other ? raceBodyRadius(other.race) : DEFAULT_BODY_RADIUS);
+        if (this.raceDef.isCivilized) return this.getAttackRange(ai) + bodies - 2 * DEFAULT_BODY_RADIUS;
+        return this.getAttackRange(ai) + bodies;
+    }
+
     _applySeparation(dt, ai) {
         if (!ai || !ai._forEntitiesInRadius) return;
-        const minDist = this.race === RaceId.CRABZILLA ? 2.2 : 0.92;
+        const myR = this.getBodyRadius();
+        const targetId = this._combatTargetId();
+        // Query radius covers the widest possible partner (Crabzilla).
+        const queryR = SEPARATION_GAP + myR + 1.3 + 0.16;
         let pushX = 0;
         let pushY = 0;
         let count = 0;
 
-        ai._forEntitiesInRadius(this.x, this.y, minDist + 0.16, (other) => {
+        ai._forEntitiesInRadius(this.x, this.y, queryR, (other) => {
             if (count >= 6 || other.id === this.id || !other.isAlive()) return;
+            // Never push away from the foe being fought: that kept melee units hovering out of reach.
+            if (other.id === targetId) return;
+            const minDist = SEPARATION_GAP + myR + raceBodyRadius(other.race);
             const dx = this.x - other.x;
             const dy = this.y - other.y;
             const d = Math.hypot(dx, dy);
@@ -2040,7 +2089,8 @@ export class Entity {
             return;
         }
 
-        if (d <= atkRange) {
+        // Giants (Crabzilla, Kraken, dragons...) are wider than a person: reach their body edge.
+        if (d <= this.getReachTo(enemy, ai)) {
             if (this.attackCooldown <= 0) {
                 this.facing = enemy.x >= this.x ? 1 : -1;
                 const dmg = this.getDamage(ai);
@@ -2192,11 +2242,21 @@ export class Entity {
             this.race === RaceId.KRAKEN
                 ? 11.5
                 : 7.5;
-        const target = ai.findNearestEnemyFor(this, chaseRange);
+        const target = ai.findNearestEnemyFor(this, chaseRange, false, (o, d) => this._canPursue(ai, o, d));
         if (target) {
             this.state = EntityState.DEFEND;
+            this.combatTargetId = target.id;
             const d = dist(this.x, this.y, target.x, target.y);
-            if (d < 1.05) {
+            const reach = this.getReachTo(target, ai);
+            if (this._chaseStalled(dt, target, d, reach)) {
+                this._giveUpTarget(target);
+                this.state = EntityState.IDLE;
+                this.combatTargetId = null;
+                this.path = [];
+                this.stateTimer = 0;
+                return;
+            }
+            if (d < reach) {
                 if (this.attackCooldown <= 0) {
                     this.facing = target.x >= this.x ? 1 : -1;
                     const killed = target.takeDamage(this.getDamage(ai));
@@ -2226,6 +2286,10 @@ export class Entity {
                         }
                     }
                     this.attackCooldown = this.race === RaceId.DRAGON ? 0.65 : this.race === RaceId.DEMON ? 0.75 : 0.9;
+                    if (this.memory) {
+                        this.memory.chaseNoGain = 0;
+                        this.memory.chaseTime = 0;
+                    }
                 }
             } else {
                 this._moveToward(dt, ai, target.x, target.y);
@@ -2234,11 +2298,76 @@ export class Entity {
         }
 
         this.state = EntityState.IDLE;
+        this.combatTargetId = null;
         this._followPath(dt, ai);
-        if (this.stateTimer <= 0) {
-            this._pickRandomStep(ai, this.x, this.y, 5);
+        // Sea creatures keep swimming: a new patrol leg as soon as the last one is reached.
+        if (this.stateTimer <= 0 || (this.path.length === 0 && this.isAquatic())) {
+            // Solitary breeders (predators, guardians) drift toward a distant mate so pairs can form.
+            const mate = this.raceDef.rangeTiles > 0 && this.age >= this.maxAge * 0.14 ? ai.findNearestSameRace(this, 16) : null;
+            if (mate && dist(this.x, this.y, mate.x, mate.y) > 3 && simRandom() < 0.5) {
+                this._walkTo(ai, mate.x + (simRandom() - 0.5) * 2, mate.y + (simRandom() - 0.5) * 2);
+            } else {
+                this._pickRandomStep(ai, this.x, this.y, 5);
+            }
             this.stateTimer = 1.8 + simRandom() * 2.0;
         }
+    }
+
+    /**
+     * Target filter for creatures: skips blacklisted targets and ones standing where this creature
+     * cannot go (deep water for land animals, land for sea creatures) unless already within reach.
+     * Wild predators (those with a prey list, unlike prey-null monsters) do not stalk people inside a
+     * town's territory: they take lone travellers and livestock-free game in the wilds instead.
+     */
+    _canPursue(ai, other, d) {
+        if (this._isSkippedTarget(`e:${other.id}`)) return false;
+        if (d < this.getReachTo(other, ai)) return true;
+        const t = ai.world.getTile(Math.floor(other.x), Math.floor(other.y));
+        if (!t) return false;
+        if (other.raceDef?.isCivilized && t.zoneOwner != null && Array.isArray(this.raceDef.prey)) return false;
+        return isTileWalkable(ai.world, t.x, t.y, this.isFireImmune(), this.canSail(ai));
+    }
+
+    /**
+     * Give-up timer for a creature's chase of `target`. Stalled time grows while the creature neither
+     * gets closer (best distance improved by >= 0.5 tile) nor moves 0.5 tile itself, i.e. it is stuck
+     * at a river bank / wall; outrunning prey keeps it running and does not count. True after
+     * CREATURE_GIVE_UP_SECONDS stalled, or CREATURE_CHASE_MAX_SECONDS without landing a hit.
+     */
+    _chaseStalled(dt, target, d, reach) {
+        const m = this.memory;
+        if (!m) return false;
+        if (m.chaseTargetId !== target.id) {
+            m.chaseTargetId = target.id;
+            m.chaseBest = d;
+            m.chaseNoGain = 0;
+            m.chaseTime = 0;
+            m.chaseX = this.x;
+            m.chaseY = this.y;
+            return false;
+        }
+        if (d < reach) return false;
+        m.chaseTime += dt;
+        if (m.chaseTime >= CREATURE_CHASE_MAX_SECONDS) return true;
+        if (d < m.chaseBest - 0.5 || Math.hypot(this.x - m.chaseX, this.y - m.chaseY) >= 0.5) {
+            m.chaseBest = Math.min(m.chaseBest, d);
+            m.chaseX = this.x;
+            m.chaseY = this.y;
+            m.chaseNoGain = 0;
+            return false;
+        }
+        m.chaseNoGain += dt;
+        return m.chaseNoGain >= CREATURE_GIVE_UP_SECONDS;
+    }
+
+    /** Blacklists a target for CREATURE_BLACKLIST_SECONDS (see _canPursue). */
+    _giveUpTarget(target) {
+        const m = this.memory;
+        if (!m) return;
+        m.skipTargets.set(`e:${target.id}`, CREATURE_BLACKLIST_SECONDS);
+        m.chaseTargetId = null;
+        m.chaseNoGain = 0;
+        m.chaseTime = 0;
     }
 
     // =========================================================================
@@ -2325,20 +2454,23 @@ export class Entity {
         return best;
     }
 
-    isAquatic() {
-        return this.race === RaceId.KRAKEN || this.race === RaceId.SEA_SERPENT || this.race === RaceId.REEF_SHARK;
+    /** Movement domain from race data: 'land' | 'amphibious' | 'aquatic' | 'flying'. */
+    get habitat() {
+        return this.raceDef?.habitat || HABITAT.LAND;
     }
 
+    isAquatic() {
+        return this.habitat === HABITAT.AQUATIC;
+    }
+
+    /**
+     * Deep-water movement mode passed to the walkability / A* helpers: SWIM_ONLY for aquatic races
+     * (water only), true for amphibious and flying races, otherwise the village's boats.
+     */
     canSail(ai = null) {
-        if (
-            this.race === RaceId.DRAGON ||
-            this.race === RaceId.CRABZILLA ||
-            this.race === RaceId.PHOENIX ||
-            this.race === RaceId.GRIFFIN ||
-            this.race === RaceId.FROSTWYRM ||
-            this.race === RaceId.KRAKEN ||
-            this.race === RaceId.WISP
-        ) return true;
+        const hab = this.habitat;
+        if (hab === HABITAT.AQUATIC) return SWIM_ONLY;
+        if (hab !== HABITAT.LAND) return true;
         if (ai && this.villageId !== null) {
             return Boolean(ai.getVillage(this.villageId)?.hasBoats);
         }
@@ -2614,40 +2746,105 @@ export class Entity {
 
     _pickRandomStep(ai, cx, cy, radius) {
         const sail = this.canSail(ai);
-        const allowWater =
-            this.race === RaceId.CRAB ||
-            this.race === RaceId.DRAGON ||
-            this.race === RaceId.CRABZILLA ||
-            this.race === RaceId.KRAKEN ||
-            this.race === RaceId.TURTLE;
-        const aquaticOnly = this.isAquatic();
+        const hab = this.habitat;
+        const w = ai.world;
 
-        // Kraken swims strictly in water tiles; land units prefer dry land
+        // Amphibious creatures stranded far from the shore head back to it first.
+        if (hab === HABITAT.AMPHIBIOUS && this._shoreDistance(ai, this.x, this.y, SHORE_LEASH + 1) > SHORE_LEASH) {
+            const shore = this._nearestShoreTile(ai, 14);
+            if (shore) {
+                this.path = [{ x: shore.x + 0.5, y: shore.y + 0.5 }];
+                return;
+            }
+        }
+
+        // Habitat decides which tiles a wander step may end on: aquatic = water only, land = dry land
+        // only, amphibious = land or water near the shore, flying = anything (land preferred).
         for (let attempt = 0; attempt < 12; attempt++) {
             const tx = Math.floor(cx + (simRandom() - 0.5) * radius * 2);
             const ty = Math.floor(cy + (simRandom() - 0.5) * radius * 2);
-            const tile = ai.world.getTile(tx, ty);
+            const tile = w.getTile(tx, ty);
             if (!tile) continue;
-            if (aquaticOnly && !tile.isWater()) continue;
-            if (!allowWater && tile.isWater()) continue;
-            if (isTileWalkable(ai.world, tx, ty, this.isFireImmune(), sail || allowWater)) {
+            const water = tile.isWater();
+            if (hab === HABITAT.AQUATIC && !water) continue;
+            if (hab === HABITAT.LAND && water) continue;
+            if (hab === HABITAT.FLYING && water && attempt < 6) continue;
+            if (hab === HABITAT.AMPHIBIOUS && this._shoreDistance(ai, tx, ty, SHORE_LEASH + 1) > SHORE_LEASH) continue;
+            if (isTileWalkable(w, tx, ty, this.isFireImmune(), sail)) {
                 this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
                 return;
             }
         }
     }
 
-    /** If a non-sailing unit is stranded on water (e.g. terrain lowered beneath it), swim back to nearest dry land! */
+    /**
+     * Chebyshev distance (tiles) from tile (tx, ty) to the nearest tile of the other kind (land <->
+     * water), i.e. to the shore line; returns maxR + 1 when there is none within maxR.
+     */
+    _shoreDistance(ai, x, y, maxR = 4) {
+        const w = ai.world;
+        const tx = Math.floor(x);
+        const ty = Math.floor(y);
+        const here = w.getTile(tx, ty);
+        if (!here) return maxR + 1;
+        const water = here.isWater();
+        for (let r = 1; r <= maxR; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const t = w.getTile(tx + dx, ty + dy);
+                    if (t && t.isWater() !== water) return r;
+                }
+            }
+        }
+        return maxR + 1;
+    }
+
+    /** Nearest tile within maxR that lies on the shore line (land next to water or water next to land). */
+    _nearestShoreTile(ai, maxR = 14) {
+        const w = ai.world;
+        const tx = Math.floor(this.x);
+        const ty = Math.floor(this.y);
+        const here = w.getTile(tx, ty);
+        if (!here) return null;
+        const water = here.isWater();
+        const sail = this.canSail(ai);
+        for (let r = 1; r <= maxR; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const t = w.getTile(tx + dx, ty + dy);
+                    if (t && t.isWater() !== water && isTileWalkable(w, t.x, t.y, this.isFireImmune(), sail)) return { x: t.x, y: t.y };
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * If a unit is stranded outside its habitat (e.g. terrain changed beneath it), move it back: land
+     * units off deep water to the nearest dry land, aquatic creatures off land into the nearest water.
+     * Amphibious and flying creatures are at home on both.
+     */
     _rescueFromWater(dt, ai) {
         const cur = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
-        if (!cur || !cur.isWater()) return false;
-        if (
-            this.race === RaceId.CRAB ||
-            this.race === RaceId.DRAGON ||
-            this.race === RaceId.CRABZILLA ||
-            this.race === RaceId.KRAKEN ||
-            this.race === RaceId.TURTLE
-        ) return false;
+        if (!cur) return false;
+        const hab = this.habitat;
+        if (hab === HABITAT.AQUATIC) {
+            if (cur.isWater()) return false;
+            const sea = this._nearestWaterTile(ai, 20);
+            if (!sea) return false;
+            const dx = sea.x + 0.5 - this.x;
+            const dy = sea.y + 0.5 - this.y;
+            const d = Math.hypot(dx, dy) || 1;
+            const step = Math.min(d, this.getSpeed(ai) * 0.65 * dt);
+            this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, this.x + (dx / d) * step));
+            this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, this.y + (dy / d) * step));
+            this.path = [];
+            return true;
+        }
+        if (!cur.isWater()) return false;
+        if (hab !== HABITAT.LAND) return false;
         // Citizens with boats are allowed to sail across deep water intentionally
         if (this.canSail(ai) && this.path.length > 0) return false;
 
@@ -2665,5 +2862,22 @@ export class Entity {
             }
         }
         return false;
+    }
+
+    /** Nearest water tile within maxR (ring search), or null. */
+    _nearestWaterTile(ai, maxR = 20) {
+        const w = ai.world;
+        const tx = Math.floor(this.x);
+        const ty = Math.floor(this.y);
+        for (let r = 1; r <= maxR; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const t = w.getTile(tx + dx, ty + dy);
+                    if (t && t.isWater() && !t.blocked) return { x: t.x, y: t.y };
+                }
+            }
+        }
+        return null;
     }
 }

@@ -265,6 +265,8 @@ export class SaveManager {
             personality: e.personality,
             leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
             hasReborn: Boolean(e.hasReborn),
+            slimeGen: e.slimeGen || 0,
+            breedCooldown: e.breedCooldown || 0,
             poisonTimer: round2(e.poisonTimer),
             frozenTimer: round2(e.frozenTimer),
             routedTimer: round2(e.routedTimer),
@@ -730,6 +732,8 @@ export class SaveManager {
             if (se.personality !== undefined) e.personality = se.personality;
             if (isObj(se.leaderStats)) e.leaderStats = { ...e.leaderStats, ...numberBag(se.leaderStats, e.leaderStats, `${ctx}.leaderStats`) };
             e.hasReborn = Boolean(se.hasReborn);
+            e.slimeGen = int(se, 'slimeGen', ctx, 0);
+            e.breedCooldown = Math.max(0, num(se, 'breedCooldown', ctx, 0));
             e.poisonTimer = num(se, 'poisonTimer', ctx, 0);
             e.frozenTimer = num(se, 'frozenTimer', ctx, 0);
             e.routedTimer = num(se, 'routedTimer', ctx, 0);

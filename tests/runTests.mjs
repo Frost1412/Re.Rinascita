@@ -1620,11 +1620,16 @@ test('Soak: multi-race total war keeps every cross-object invariant', () => {
     w.generate('continents', 4242);
     const ai = new AISystem(w, null);
     ai.seedStarterWorld();
-    const races = new Set(ai.villages.map((v) => v.race));
+    // Villages are founded during the run (none exist right after seeding), so collect the races of
+    // every village seen; the end state may legitimately be a single conqueror.
+    const races = new Set();
+    let maxVillages = 0;
     let sawCampaign = false;
     for (let i = 0; i < 2500; i++) {
         w.step();
         ai.step(0.15);
+        for (const v of ai.villages) races.add(v.race);
+        maxVillages = Math.max(maxVillages, ai.villages.length);
         if (i === 200) {
             for (const a of ai.villages) for (const b of ai.villages) if (a.kingdomId !== b.kingdomId) a.setRelation(b.id, 'war');
         }
@@ -1634,7 +1639,7 @@ test('Soak: multi-race total war keeps every cross-object invariant', () => {
             assert.deepStrictEqual(violations, [], `Invariant violations at step ${i + 1}`);
         }
     }
-    assert.ok(races.size >= 2 || ai.villages.length >= 2, 'Several civilizations were simulated');
+    assert.ok(races.size >= 2 || maxVillages >= 2, 'Several civilizations were simulated');
     assert.ok(sawCampaign, 'Total war launched at least one campaign');
 });
 
@@ -3231,6 +3236,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./p4Sprites.mjs')).default(test);
 (await import('./p6Buildings.mjs')).default(test);
 (await import('./npcAiA1.mjs')).default(test);
+(await import('./npcAiA2.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

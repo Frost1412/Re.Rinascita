@@ -114,9 +114,41 @@ export const WORLD_AGES = Object.freeze([
     { id: 'tears', icon: '🌧', tint: 'rgba(65, 115, 175, 0.11)', fireMult: 0.35, growthMult: 1.1, aggMult: 0.9 },
 ]);
 
+/**
+ * Movement domain of a race: the single source of every swim / water / deep-water rule.
+ * - land:       walks on land, wades shallow water, never enters deep water.
+ * - amphibious: land, shallow and deep water; wanders only within a few tiles of the shore.
+ * - aquatic:    shallow and deep water only, never land.
+ * - flying:     crosses any terrain (including deep water); still prefers land when wandering.
+ */
+export const HABITAT = Object.freeze({
+    LAND: 'land',
+    AMPHIBIOUS: 'amphibious',
+    AQUATIC: 'aquatic',
+    FLYING: 'flying',
+});
+
+/** Habitat of a race id (defaults to land). */
+export function raceHabitat(raceId) {
+    return RACES[raceId]?.habitat || HABITAT.LAND;
+}
+
+/** True if units of this race may cross deep water (amphibious, aquatic and flying races). */
+export function habitatCrossesDeepWater(raceId) {
+    return raceHabitat(raceId) !== HABITAT.LAND;
+}
+
+/** Default body radius (tiles) of a person / ordinary animal; giants override `bodyRadius` in RACES. */
+export const DEFAULT_BODY_RADIUS = 0.2;
+
+/** Body radius (tiles) used by melee reach and separation. */
+export function raceBodyRadius(raceId) {
+    return RACES[raceId]?.bodyRadius ?? DEFAULT_BODY_RADIUS;
+}
+
 export const RACES = Object.freeze({
     [RaceId.HUMAN]: {
-        id: RaceId.HUMAN,
+        id: RaceId.HUMAN, habitat: HABITAT.LAND,
         label: 'Human',
         isCivilized: true,
         isHostile: false,
@@ -139,7 +171,7 @@ export const RACES = Object.freeze({
         nameSuffixes: ['haven', 'ford', 'wick', 'vale', 'burg', 'crest'],
     },
     [RaceId.ELF]: {
-        id: RaceId.ELF,
+        id: RaceId.ELF, habitat: HABITAT.LAND,
         label: 'Elf',
         isCivilized: true,
         isHostile: false,
@@ -162,7 +194,7 @@ export const RACES = Object.freeze({
         nameSuffixes: ['glade', 'wood', 'spire', 'bloom', 'mere', 'song'],
     },
     [RaceId.DWARF]: {
-        id: RaceId.DWARF,
+        id: RaceId.DWARF, habitat: HABITAT.LAND,
         label: 'Dwarf',
         isCivilized: true,
         isHostile: false,
@@ -185,7 +217,7 @@ export const RACES = Object.freeze({
         nameSuffixes: ['hold', 'delve', 'crag', 'hall', 'peak', 'gate'],
     },
     [RaceId.ORC]: {
-        id: RaceId.ORC,
+        id: RaceId.ORC, habitat: HABITAT.LAND,
         label: 'Orc',
         isCivilized: true,
         isHostile: false,
@@ -208,7 +240,7 @@ export const RACES = Object.freeze({
         nameSuffixes: ['gar', 'mok', 'fang', 'maw', 'pit', 'crag'],
     },
     [RaceId.SHEEP]: {
-        id: RaceId.SHEEP,
+        id: RaceId.SHEEP, habitat: HABITAT.LAND, rangeTiles: 40,
         label: 'Sheep',
         isCivilized: false,
         isHostile: false,
@@ -228,7 +260,7 @@ export const RACES = Object.freeze({
         accentColor: '#495057',
     },
     [RaceId.WOLF]: {
-        id: RaceId.WOLF,
+        id: RaceId.WOLF, habitat: HABITAT.LAND, rangeTiles: 120, wildCap: 6, wildFloor: 2,
         label: 'Wolf',
         isCivilized: false,
         isHostile: true,
@@ -245,7 +277,7 @@ export const RACES = Object.freeze({
         accentColor: '#343a40',
     },
     [RaceId.DEMON]: {
-        id: RaceId.DEMON,
+        id: RaceId.DEMON, habitat: HABITAT.LAND, bodyRadius: 0.3,
         label: 'Demon',
         isCivilized: false,
         isHostile: true,
@@ -262,7 +294,7 @@ export const RACES = Object.freeze({
         accentColor: '#ffd166',
     },
     [RaceId.ZOMBIE]: {
-        id: RaceId.ZOMBIE,
+        id: RaceId.ZOMBIE, habitat: HABITAT.LAND,
         label: 'Zombie',
         isCivilized: false,
         isHostile: true,
@@ -279,7 +311,7 @@ export const RACES = Object.freeze({
         accentColor: '#386641',
     },
     [RaceId.CHICKEN]: {
-        id: RaceId.CHICKEN,
+        id: RaceId.CHICKEN, habitat: HABITAT.LAND, rangeTiles: 40,
         label: 'Chicken',
         isCivilized: false,
         isHostile: false,
@@ -299,7 +331,7 @@ export const RACES = Object.freeze({
         accentColor: '#e63946',
     },
     [RaceId.BEAR]: {
-        id: RaceId.BEAR,
+        id: RaceId.BEAR, habitat: HABITAT.LAND, bodyRadius: 0.3, rangeTiles: 160, wildCap: 4, wildFloor: 2,
         label: 'Bear',
         isCivilized: false,
         isHostile: false,
@@ -315,7 +347,7 @@ export const RACES = Object.freeze({
         accentColor: '#3e2723',
     },
     [RaceId.CRAB]: {
-        id: RaceId.CRAB,
+        id: RaceId.CRAB, habitat: HABITAT.AMPHIBIOUS, rangeTiles: 14,
         label: 'Crab',
         isCivilized: false,
         isHostile: false,
@@ -335,7 +367,7 @@ export const RACES = Object.freeze({
         accentColor: '#b5171e',
     },
     [RaceId.SKELETON]: {
-        id: RaceId.SKELETON,
+        id: RaceId.SKELETON, habitat: HABITAT.LAND,
         label: 'Skeleton',
         isCivilized: false,
         isHostile: true,
@@ -352,7 +384,7 @@ export const RACES = Object.freeze({
         accentColor: '#adb5bd',
     },
     [RaceId.DRAGON]: {
-        id: RaceId.DRAGON,
+        id: RaceId.DRAGON, habitat: HABITAT.FLYING, bodyRadius: 0.6,
         label: 'Dragon',
         isCivilized: false,
         isHostile: true,
@@ -369,7 +401,7 @@ export const RACES = Object.freeze({
         accentColor: '#ffd166',
     },
     [RaceId.GOLEM]: {
-        id: RaceId.GOLEM,
+        id: RaceId.GOLEM, habitat: HABITAT.LAND, bodyRadius: 0.4,
         label: 'Golem',
         isCivilized: false,
         isHostile: false,
@@ -385,7 +417,7 @@ export const RACES = Object.freeze({
         accentColor: '#72efdd',
     },
     [RaceId.CRABZILLA]: {
-        id: RaceId.CRABZILLA,
+        id: RaceId.CRABZILLA, habitat: HABITAT.AMPHIBIOUS, bodyRadius: 1.3,
         label: 'Crabzilla',
         isCivilized: false,
         isHostile: true,
@@ -403,91 +435,91 @@ export const RACES = Object.freeze({
     },
     // --- 8 Biome Wildlife ---
     [RaceId.DEER]: {
-        id: RaceId.DEER, label: 'Deer', isCivilized: false, isHostile: false,
+        id: RaceId.DEER, habitat: HABITAT.LAND, rangeTiles: 50, label: 'Deer', isCivilized: false, isHostile: false,
         maxHp: 55, damage: 4, speed: 2.35, maxAge: 68, gatherSpeed: 0, aggression: 0,
         meatYield: 10, canDomesticate: true, wildCap: 14, wildFloor: 5,
         fireImmune: false, favoredBiomes: [TileType.FOREST, TileType.GRASS],
         bodyColor: '#b07d4f', accentColor: '#f4d35e',
     },
     [RaceId.BOAR]: {
-        id: RaceId.BOAR, label: 'Boar', isCivilized: false, isHostile: false,
+        id: RaceId.BOAR, habitat: HABITAT.LAND, rangeTiles: 60, label: 'Boar', isCivilized: false, isHostile: false,
         maxHp: 85, damage: 11, speed: 1.85, maxAge: 68, gatherSpeed: 0, aggression: 0.25,
         meatYield: 12, canDomesticate: true, wildCap: 12, wildFloor: 4,
         fireImmune: false, favoredBiomes: [TileType.FOREST, TileType.GRASS],
         bodyColor: '#6b4226', accentColor: '#f8f9fa',
     },
     [RaceId.FOX]: {
-        id: RaceId.FOX, label: 'Fox', isCivilized: false, isHostile: true,
+        id: RaceId.FOX, habitat: HABITAT.LAND, rangeTiles: 110, wildCap: 5, wildFloor: 2, label: 'Fox', isCivilized: false, isHostile: true,
         prey: [RaceId.CHICKEN, RaceId.RABBIT],
         maxHp: 48, damage: 8, speed: 2.5, maxAge: 28, gatherSpeed: 0, aggression: 0.55,
         fireImmune: false, favoredBiomes: [TileType.FOREST, TileType.SNOW],
         bodyColor: '#f48c06', accentColor: '#ffffff',
     },
     [RaceId.RABBIT]: {
-        id: RaceId.RABBIT, label: 'Rabbit', isCivilized: false, isHostile: false,
+        id: RaceId.RABBIT, habitat: HABITAT.LAND, rangeTiles: 35, label: 'Rabbit', isCivilized: false, isHostile: false,
         maxHp: 22, damage: 0, speed: 2.6, maxAge: 38, gatherSpeed: 0, aggression: 0,
         meatYield: 4, canDomesticate: true, wildCap: 12, wildFloor: 5,
         fireImmune: false, favoredBiomes: [TileType.GRASS, TileType.SNOW],
         bodyColor: '#f8f9fa', accentColor: '#ffccd5',
     },
     [RaceId.PENGUIN]: {
-        id: RaceId.PENGUIN, label: 'Penguin', isCivilized: false, isHostile: false,
+        id: RaceId.PENGUIN, habitat: HABITAT.AMPHIBIOUS, rangeTiles: 20, label: 'Penguin', isCivilized: false, isHostile: false,
         maxHp: 40, damage: 2, speed: 1.45, maxAge: 52, gatherSpeed: 0, aggression: 0,
         meatYield: 6, canDomesticate: false, wildCap: 6, wildFloor: 3,
         fireImmune: false, favoredBiomes: [TileType.SNOW, TileType.SHALLOW_WATER],
         bodyColor: '#1b263b', accentColor: '#ff9f1c',
     },
     [RaceId.SCORPION]: {
-        id: RaceId.SCORPION, label: 'Scorpion', isCivilized: false, isHostile: true,
+        id: RaceId.SCORPION, habitat: HABITAT.LAND, rangeTiles: 40, wildCap: 5, wildFloor: 2, label: 'Scorpion', isCivilized: false, isHostile: true,
         prey: [RaceId.CHICKEN, RaceId.RABBIT, RaceId.HUMAN],
         maxHp: 62, damage: 12, speed: 1.75, maxAge: 32, gatherSpeed: 0, aggression: 0.78,
         fireImmune: true, favoredBiomes: [TileType.SAND, TileType.ASH],
         bodyColor: '#9c6644', accentColor: '#ffd166',
     },
     [RaceId.TURTLE]: {
-        id: RaceId.TURTLE, label: 'Turtle', isCivilized: false, isHostile: false,
+        id: RaceId.TURTLE, habitat: HABITAT.AMPHIBIOUS, rangeTiles: 18, label: 'Turtle', isCivilized: false, isHostile: false,
         maxHp: 145, damage: 4, speed: 0.95, maxAge: 52, gatherSpeed: 0, aggression: 0,
         meatYield: 7, canDomesticate: false, wildCap: 6, wildFloor: 2,
         fireImmune: false, favoredBiomes: [TileType.SAND, TileType.SHALLOW_WATER],
         bodyColor: '#2d6a4f', accentColor: '#b7e4c7',
     },
     [RaceId.SLIME]: {
-        id: RaceId.SLIME, label: 'Slime', isCivilized: false, isHostile: false,
+        id: RaceId.SLIME, habitat: HABITAT.LAND, rangeTiles: 90, wildCap: 6, wildFloor: 2, label: 'Slime', isCivilized: false, isHostile: false,
         maxHp: 44, damage: 5, speed: 1.3, maxAge: 45, gatherSpeed: 0, aggression: 0.15,
         fireImmune: false, favoredBiomes: [TileType.GRASS, TileType.FOREST],
         bodyColor: '#48bfe3', accentColor: '#caf0f8',
     },
     // --- 6 Fantasy Guardians ---
     [RaceId.UNICORN]: {
-        id: RaceId.UNICORN, label: 'Unicorn', isCivilized: false, isHostile: false,
+        id: RaceId.UNICORN, habitat: HABITAT.LAND, rangeTiles: 300, wildCap: 3, wildFloor: 1, label: 'Unicorn', isCivilized: false, isHostile: false,
         maxHp: 180, damage: 14, speed: 2.65, maxAge: 180, gatherSpeed: 0, aggression: 0,
         fireImmune: false, innateTraits: ['fast', 'regen'],
         favoredBiomes: [TileType.FOREST, TileType.GRASS],
         bodyColor: '#f8f9fa', accentColor: '#ffd166',
     },
     [RaceId.ENT]: {
-        id: RaceId.ENT, label: 'Treant', isCivilized: false, isHostile: false,
+        id: RaceId.ENT, habitat: HABITAT.LAND, bodyRadius: 0.4, rangeTiles: 250, wildCap: 3, wildFloor: 1, label: 'Treant', isCivilized: false, isHostile: false,
         maxHp: 320, damage: 22, speed: 0.95, maxAge: 320, gatherSpeed: 0, aggression: 0.1,
         fireImmune: false, innateTraits: ['giant', 'regen'],
         favoredBiomes: [TileType.FOREST],
         bodyColor: '#5c4033', accentColor: '#52b788',
     },
     [RaceId.GRIFFIN]: {
-        id: RaceId.GRIFFIN, label: 'Griffin', isCivilized: false, isHostile: false,
+        id: RaceId.GRIFFIN, habitat: HABITAT.FLYING, bodyRadius: 0.35, rangeTiles: 250, wildCap: 2, wildFloor: 1, label: 'Griffin', isCivilized: false, isHostile: false,
         maxHp: 240, damage: 24, speed: 2.75, maxAge: 150, gatherSpeed: 0, aggression: 0.35,
         fireImmune: false, innateTraits: ['fast', 'strong'],
         favoredBiomes: [TileType.MOUNTAIN, TileType.GRASS],
         bodyColor: '#d4a373', accentColor: '#ffd166',
     },
     [RaceId.YETI]: {
-        id: RaceId.YETI, label: 'Yeti', isCivilized: false, isHostile: true,
+        id: RaceId.YETI, habitat: HABITAT.LAND, bodyRadius: 0.35, label: 'Yeti', isCivilized: false, isHostile: true,
         prey: null, maxHp: 290, damage: 24, speed: 1.45, maxAge: 170, gatherSpeed: 0, aggression: 0.65,
         fireImmune: false, innateTraits: ['giant', 'strong'],
         favoredBiomes: [TileType.SNOW, TileType.MOUNTAIN],
         bodyColor: '#e9ecef', accentColor: '#48bfe3',
     },
     [RaceId.DIREWOLF]: {
-        id: RaceId.DIREWOLF, label: 'Direwolf', isCivilized: false, isHostile: true,
+        id: RaceId.DIREWOLF, habitat: HABITAT.LAND, label: 'Direwolf', isCivilized: false, isHostile: true,
         prey: [RaceId.SHEEP, RaceId.DEER, RaceId.HUMAN, RaceId.ELF],
         maxHp: 135, damage: 18, speed: 2.55, maxAge: 55, gatherSpeed: 0, aggression: 0.92,
         fireImmune: false, innateTraits: ['fast'],
@@ -495,7 +527,7 @@ export const RACES = Object.freeze({
         bodyColor: '#2b2d42', accentColor: '#9b5de5',
     },
     [RaceId.WISP]: {
-        id: RaceId.WISP, label: 'Wisp', isCivilized: false, isHostile: false,
+        id: RaceId.WISP, habitat: HABITAT.FLYING, rangeTiles: 120, wildCap: 5, wildFloor: 2, label: 'Wisp', isCivilized: false, isHostile: false,
         maxHp: 35, damage: 0, speed: 2.1, maxAge: 90, gatherSpeed: 0, aggression: 0,
         fireImmune: true, innateTraits: ['fast'],
         favoredBiomes: [TileType.FOREST, TileType.GRASS],
@@ -503,42 +535,42 @@ export const RACES = Object.freeze({
     },
     // --- 4 Legendary Mythical Bosses ---
     [RaceId.PHOENIX]: {
-        id: RaceId.PHOENIX, label: 'Phoenix', isCivilized: false, isHostile: true,
+        id: RaceId.PHOENIX, habitat: HABITAT.FLYING, bodyRadius: 0.4, label: 'Phoenix', isCivilized: false, isHostile: true,
         prey: null, maxHp: 360, damage: 30, speed: 2.8, maxAge: 280, gatherSpeed: 0, aggression: 0.55,
         fireImmune: true, innateTraits: ['fireproof', 'regen'],
         favoredBiomes: [TileType.MOUNTAIN, TileType.SAND, TileType.ASH],
         bodyColor: '#ff6d00', accentColor: '#ffd166',
     },
     [RaceId.KRAKEN]: {
-        id: RaceId.KRAKEN, label: 'Kraken', isCivilized: false, isHostile: true,
+        id: RaceId.KRAKEN, habitat: HABITAT.AQUATIC, bodyRadius: 1, label: 'Kraken', isCivilized: false, isHostile: true,
         prey: null, maxHp: 560, damage: 36, speed: 1.45, maxAge: 340, gatherSpeed: 0, aggression: 0.95,
         fireImmune: true, innateTraits: ['giant'],
         favoredBiomes: [TileType.DEEP_WATER],
         bodyColor: '#5a189a', accentColor: '#ffd166',
     },
     [RaceId.SEA_SERPENT]: {
-        id: RaceId.SEA_SERPENT, label: 'Sea Serpent', isCivilized: false, isHostile: true,
+        id: RaceId.SEA_SERPENT, habitat: HABITAT.AQUATIC, bodyRadius: 0.4, label: 'Sea Serpent', isCivilized: false, isHostile: true,
         prey: null, maxHp: 280, damage: 22, speed: 2.35, maxAge: 260, gatherSpeed: 0, aggression: 0.9,
         fireImmune: false, innateTraits: ['fast'],
         favoredBiomes: [TileType.DEEP_WATER, TileType.SHALLOW_WATER],
         bodyColor: '#0077b6', accentColor: '#80ed99',
     },
     [RaceId.REEF_SHARK]: {
-        id: RaceId.REEF_SHARK, label: 'Reef Shark', isCivilized: false, isHostile: true,
+        id: RaceId.REEF_SHARK, habitat: HABITAT.AQUATIC, label: 'Reef Shark', isCivilized: false, isHostile: true,
         prey: null, maxHp: 110, damage: 14, speed: 2.65, maxAge: 180, gatherSpeed: 0, aggression: 0.82,
         fireImmune: false, innateTraits: ['fast'],
         favoredBiomes: [TileType.SHALLOW_WATER, TileType.DEEP_WATER],
         bodyColor: '#5c6b73', accentColor: '#e0fbfc',
     },
     [RaceId.HYDRA]: {
-        id: RaceId.HYDRA, label: 'Hydra', isCivilized: false, isHostile: true,
+        id: RaceId.HYDRA, habitat: HABITAT.LAND, bodyRadius: 0.6, label: 'Hydra', isCivilized: false, isHostile: true,
         prey: null, maxHp: 620, damage: 32, speed: 1.25, maxAge: 320, gatherSpeed: 0, aggression: 0.92,
         fireImmune: false, innateTraits: ['giant', 'regen'],
         favoredBiomes: [TileType.ASH, TileType.GRASS, TileType.SHALLOW_WATER],
         bodyColor: '#1b5139', accentColor: '#80ed99',
     },
     [RaceId.FROSTWYRM]: {
-        id: RaceId.FROSTWYRM, label: 'Frost Wyrm', isCivilized: false, isHostile: true,
+        id: RaceId.FROSTWYRM, habitat: HABITAT.FLYING, bodyRadius: 0.6, label: 'Frost Wyrm', isCivilized: false, isHostile: true,
         prey: null, maxHp: 460, damage: 34, speed: 2.35, maxAge: 290, gatherSpeed: 0, aggression: 0.95,
         fireImmune: false, innateTraits: ['giant', 'strong'],
         favoredBiomes: [TileType.SNOW, TileType.MOUNTAIN],
@@ -557,3 +589,11 @@ export const MEAT_FAUNA_RACES = Object.freeze([
     RaceId.PENGUIN,
     RaceId.TURTLE,
 ]);
+
+/**
+ * Self-sustaining wild species (bred by AISystem._updateWildlifeEcosystem). Per race:
+ * - rangeTiles: favoured-biome tiles (sampled every 2nd tile, i.e. ~4 map tiles each) one animal
+ *   needs: carrying capacity = favoured samples / rangeTiles, clamped to [wildFloor, wildCap].
+ * - wildCap / wildFloor: absolute capacity ceiling / migration floor (repopulated when below it).
+ */
+export const WILD_BREEDING_RACES = Object.freeze(Object.keys(RACES).filter((r) => RACES[r].rangeTiles > 0));

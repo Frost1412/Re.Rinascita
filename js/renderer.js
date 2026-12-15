@@ -8,7 +8,7 @@
 import { PALETTE, TileType, ZONE_COLORS } from './config.js';
 import { SeededRandom } from './noise.js';
 import { BuildingType, getFootprint } from './building.js';
-import { RaceId } from './race.js';
+import { RaceId, HABITAT, raceBodyRadius } from './race.js';
 import { EntityState } from './entity.js';
 import { worldAtlas, drawAtlasSprite } from './art/spriteAtlas.js';
 import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
@@ -1298,8 +1298,13 @@ export class Renderer {
         const swingUp = swingPhase > 0;
         const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
         const onBridge = Boolean(onTile && onTile.hasStilts);
-        const isSwimming = Boolean(onTile && onTile.isWater() && !onBridge && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
-        const isSailing = !creatureSprite && Boolean(onTile && onTile.isWater() && !onBridge && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+        // From race habitat data: flyers never swim, giants (Kraken, Crabzilla) wade, people sail when
+        // their village has boats; everything else in the water swims.
+        const onOpenWater = Boolean(onTile && onTile.isWater() && !onBridge);
+        const hab = e.habitat;
+        const sailsBoat = hab === HABITAT.LAND && e.canSail(ai) === true;
+        const isSwimming = onOpenWater && hab !== HABITAT.FLYING && !sailsBoat && raceBodyRadius(e.race) < 1;
+        const isSailing = !creatureSprite && onOpenWater && sailsBoat;
         rec.wx = wx;
         rec.wy = wy;
         rec.bob = bob;

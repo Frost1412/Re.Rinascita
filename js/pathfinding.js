@@ -28,15 +28,23 @@ export function manhattan(x1, y1, x2, y2) {
 }
 
 /**
+ * `canSail` movement mode for aquatic creatures (sharks, serpents, kraken): deep and shallow water
+ * only, never land. It is truthy, so every "may cross deep water" check treats it like sailing.
+ */
+export const SWIM_ONLY = 'swim';
+
+/**
  * Checks whether an entity can traverse a tile.
  * - Shallow water: anyone can wade/swim across short gaps.
  * - Deep ocean: requires a boat (canSail=true) or flight (fireImmune/dragon).
  * - Lava: impassable unless fire-immune.
+ * - canSail === SWIM_ONLY: water tiles only.
  */
 export function isTileWalkable(world, tx, ty, fireImmune = false, canSail = false) {
     const tile = world.getTile(tx, ty);
     if (!tile) return false;
     if (tile.blocked) return false; // building footprint (every tile but the door)
+    if (canSail === SWIM_ONLY) return tile.isWater();
     if (tile.type === TileType.DEEP_WATER && !canSail) return false;
     if (tile.type === TileType.LAVA && !fireImmune) return false;
     return true;
@@ -46,6 +54,7 @@ export function isTileWalkable(world, tx, ty, fireImmune = false, canSail = fals
 export function isTerrainWalkable(world, tx, ty, fireImmune = false, canSail = false) {
     const tile = world.getTile(tx, ty);
     if (!tile) return false;
+    if (canSail === SWIM_ONLY) return tile.isWater();
     if (tile.type === TileType.DEEP_WATER && !canSail) return false;
     if (tile.type === TileType.LAVA && !fireImmune) return false;
     return true;
@@ -62,6 +71,7 @@ export function isBuildingBlocked(world, tx, ty) {
 function tileCost(world, tx, ty, fireImmune, canSail, options = null) {
     const tile = world.getTile(tx, ty);
     if (!tile) return 999;
+    if (canSail === SWIM_ONLY) return tile.isWater() ? 1.0 : 999;
     if (tile.hasStilts) return 0.85; // Bridges & coastal piers allow smooth dry crossing!
     if (tile.paved >= 2) return 0.72; // Paved stone/brick boulevards speed up citizens!
     if (tile.paved === 1) return 0.85;

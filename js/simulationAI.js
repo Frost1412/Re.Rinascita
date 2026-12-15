@@ -4,7 +4,7 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId, MEAT_FAUNA_RACES } from './race.js';
+import { RACES, RaceId, MEAT_FAUNA_RACES, WILD_BREEDING_RACES, habitatCrossesDeepWater } from './race.js';
 const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
 import { Building, BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, occupyFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
 import { Village } from './village.js';
@@ -24,6 +24,23 @@ import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simCont
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
 const ADULT_AGE_SPAN = 0.15;
+/** Spawned (not born) wildlife and monsters start at a random age in [0, WILD_SPAWN_AGE_MAX) of their lifespan. */
+const WILD_SPAWN_AGE_MAX = 0.45;
+/** Wildlife breeding: max births per ecosystem cycle (12 s), mate distance, parent cooldown base (s). */
+const WILD_BIRTHS_PER_CYCLE = 4;
+const WILD_MATE_RANGE = 7;
+const WILD_BREED_COOLDOWN_BASE = 15;
+/** Migration-floor order: non-hostile species (prey, guardians) before predators. */
+const WILD_MIGRATION_ORDER = Object.freeze([
+    ...WILD_BREEDING_RACES.filter((r) => !RACES[r].isHostile),
+    ...WILD_BREEDING_RACES.filter((r) => RACES[r].isHostile),
+]);
+/** Share of the wildlife entity budget the bred species may fill together (rest: sea predators, monsters). */
+const WILD_CAPACITY_SHARE = 0.85;
+/** Seconds between ecosystem cycles (the colonize timer that calls _updateWildlifeEcosystem). */
+const WILD_CYCLE_SECONDS = 12;
+/** Slimes split on a violent death while their generation is below this (at most two splits per lineage). */
+export const SLIME_MAX_SPLITS = 2;
 
 export class AISystem {
     /**
@@ -51,7 +68,10 @@ export class AISystem {
 
         this.maxEntities = 260;
         this.maxCivilizedEntities = 260;
+        /** Wild animals & monsters (corral livestock excluded): reserved so citizens never take these slots. */
         this.maxWildlifeEntities = 96;
+        /** Corral livestock owned by villages. */
+        this.maxLivestockEntities = 48;
         this._speciesCounts = new Map();
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
@@ -62,6 +82,8 @@ export class AISystem {
         /** @type {Map<number, ArmyGroup>} Active coordinated war campaigns */
         this.campaigns = new Map();
         this.warfareTimer = 0;
+        /** @type {{t: number, fn: () => void}[]} Pending timed simulation events (see scheduleSimEvent) */
+        this.simEvents = [];
 
         /** Per-world id counters for entities/buildings/villages/vessels/campaigns (reset with the world). */
         this.ids = new IdCounters();
@@ -91,20 +113,25 @@ export class AISystem {
     _getCategoryCounts() {
         let civilized = 0;
         let wildlife = 0;
+        let livestock = 0;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
             if (!e.isAlive()) continue;
             if (e.raceDef?.isCivilized) civilized++;
+            // Corral livestock belongs to a village and has its own budget, so ranching can never
+            // take the wildlife slots (nor citizens' slots).
+            else if (e.corralId !== null) livestock++;
             else wildlife++;
         }
-        return { civilized, wildlife };
+        return { civilized, wildlife, livestock };
     }
 
-    _canSpawnRace(raceId) {
-        const isCiv = Boolean(RACES[raceId]?.isCivilized);
-        const { civilized, wildlife } = this._getCategoryCounts();
-        if (isCiv) return civilized < this.maxEntities;
-        return wildlife < this.maxWildlifeEntities;
+    /** @param {boolean} [livestock] spawning corral livestock (own budget: maxLivestockEntities) */
+    _canSpawnRace(raceId, livestock = false) {
+        const counts = this._getCategoryCounts();
+        if (livestock) return counts.livestock < this.maxLivestockEntities;
+        if (RACES[raceId]?.isCivilized) return counts.civilized < this.maxEntities;
+        return counts.wildlife < this.maxWildlifeEntities;
     }
 
     _getSpeciesCount(raceId) {
@@ -119,7 +146,7 @@ export class AISystem {
 
     /** Adds an entity to the simulation (respects split civilized/wildlife budgets); returns it, or null when at the cap. */
     _registerEntity(entity) {
-        if (!this._canSpawnRace(entity.race)) return null;
+        if (!this._canSpawnRace(entity.race, entity.corralId !== null)) return null;
         this.entities.push(entity);
         this.entityMap.set(entity.id, entity);
         if (entity.isAlive()) {
@@ -367,7 +394,31 @@ export class AISystem {
         this.warfareTimer = 0;
         this._speciesCounts.clear();
         this._buildingSig = null;
+        this.simEvents = [];
+        this._wildlifeCalls = 0;
+        this._wildHabitat = null;
+        this._wildCaps = null;
         if (this.world?.tiles) syncBuildingTiles(this.world, this.villages);
+    }
+
+    /**
+     * Runs `fn` after `delay` simulated seconds, from inside step(): simulation effects of god powers
+     * (e.g. a meteor impact) must not depend on the renderer / VFX callbacks running.
+     */
+    scheduleSimEvent(delay, fn) {
+        this.simEvents.push({ t: delay, fn });
+    }
+
+    _runSimEvents(dt) {
+        if (this.simEvents.length === 0) return;
+        const due = [];
+        for (const ev of this.simEvents) {
+            ev.t -= dt;
+            if (ev.t <= 0) due.push(ev);
+        }
+        if (due.length === 0) return;
+        this.simEvents = this.simEvents.filter((ev) => ev.t > 0);
+        for (const ev of due) ev.fn();
     }
 
     /** Populates a freshly generated world with small starter groups & wildlife. */
@@ -493,10 +544,13 @@ export class AISystem {
         return null;
     }
 
-    /** Spawns a single entity near tile coordinates (tx, ty). */
-    spawnEntity(raceId, tx, ty, villageId = null) {
+    /**
+     * Spawns a single entity near tile coordinates (tx, ty).
+     * @param {number|null} [corralId] spawn as livestock of this Corral (livestock budget)
+     */
+    spawnEntity(raceId, tx, ty, villageId = null, corralId = null) {
         this._activateContext();
-        if (!this._canSpawnRace(raceId)) return null;
+        if (!this._canSpawnRace(raceId, corralId !== null)) return null;
         const def = RACES[raceId];
         if (!def) return null;
 
@@ -509,18 +563,9 @@ export class AISystem {
             gx = door.x;
             gy = door.y;
         }
-        const allowWater =
-            raceId === RaceId.KRAKEN ||
-            raceId === RaceId.SEA_SERPENT ||
-            raceId === RaceId.REEF_SHARK ||
-            raceId === RaceId.CRAB ||
-            raceId === RaceId.TURTLE ||
-            raceId === RaceId.DRAGON ||
-            raceId === RaceId.CRABZILLA ||
-            raceId === RaceId.PHOENIX ||
-            raceId === RaceId.GRIFFIN ||
-            raceId === RaceId.FROSTWYRM ||
-            raceId === RaceId.WISP;
+        // Non-land habitats (amphibious, aquatic, flying) may be placed on deep water. Aquatic
+        // creatures dropped on land flop back to the nearest water (Entity._rescueFromWater).
+        const allowWater = habitatCrossesDeepWater(raceId);
         if (!isTileWalkable(this.world, Math.floor(gx), Math.floor(gy), def.fireImmune, allowWater)) {
             return null;
         }
@@ -529,6 +574,10 @@ export class AISystem {
         // Spawned (not born) people — founders, replenishment, god spawns — arrive as young adults.
         // Births construct their Entity directly and keep age 0.
         if (def.isCivilized) e.age = e.maxAge * (ADULT_AGE_MIN + simRandom() * ADULT_AGE_SPAN);
+        // Spawned animals / monsters get a random age so a seeded cohort does not die on one tick.
+        // Wildlife births reset this to 0 (see _updateWildlifeEcosystem).
+        else e.age = e.maxAge * WILD_SPAWN_AGE_MAX * simRandom();
+        e.corralId = corralId;
         return this._registerEntity(e);
     }
 
@@ -552,25 +601,10 @@ export class AISystem {
         return best;
     }
 
-    /** Counts living entities by race ID. */
+    /** Counts living entities by race ID (every race in RACES, zero when absent). */
     getPopulationByRace() {
-        const counts = {
-            human: 0,
-            elf: 0,
-            dwarf: 0,
-            orc: 0,
-            sheep: 0,
-            wolf: 0,
-            demon: 0,
-            zombie: 0,
-            chicken: 0,
-            bear: 0,
-            crab: 0,
-            skeleton: 0,
-            dragon: 0,
-            golem: 0,
-            crabzilla: 0,
-        };
+        const counts = {};
+        for (const id of Object.keys(RACES)) counts[id] = 0;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
             if (e.isAlive() && counts[e.race] !== undefined) {
@@ -613,6 +647,7 @@ export class AISystem {
             syncBuildingTiles(this.world, this.villages);
         }
         this._rebuildSpatialHash();
+        this._runSimEvents(dt);
 
         // 1. Staggered AI updates (20% of units run full FSM update per tick with 5x dt)
         // Guarantees every unit updates cleanly every 5 ticks (~4 Hz decision rate) with ~80% lower CPU cost.
@@ -643,8 +678,10 @@ export class AISystem {
                     this.world.logEvent('festival', 'event.phoenixRebirth', e.name);
                     continue;
                 }
-                if (e.race === RaceId.SLIME && this._canSpawnRace(RaceId.SLIME)) {
-                    newSlimes.push({ x: e.x + 0.3, y: e.y });
+                // Slimes split in two on a violent death (not old age), at most SLIME_MAX_SPLITS times per lineage.
+                if (e.race === RaceId.SLIME && e.age < e.maxAge && (e.slimeGen ?? 0) < SLIME_MAX_SPLITS) {
+                    const gen = (e.slimeGen ?? 0) + 1;
+                    newSlimes.push({ x: e.x + 0.3, y: e.y, gen }, { x: e.x - 0.3, y: e.y, gen });
                 }
                 const deadTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
                 if (this.world.laws.bloodEffects && deadTile && deadTile.isLand() && deadTile.type !== TileType.LAVA) {
@@ -705,7 +742,11 @@ export class AISystem {
             this.spawnEntity(RaceId.ZOMBIE, z.x, z.y, null);
         }
         for (const s of newSlimes) {
-            this.spawnEntity(RaceId.SLIME, s.x, s.y, null);
+            const child = this.spawnEntity(RaceId.SLIME, s.x, s.y, null);
+            if (child) {
+                child.slimeGen = s.gen;
+                child.age = 0;
+            }
         }
 
         // 3. Recompute village populations & group members in ONE O(N) pass
@@ -1461,102 +1502,185 @@ export class AISystem {
     }
 
     /**
-     * v27.0 Self-Sustaining Wildlife Ecosystem:
-     * 1) Natural Herd Reproduction: pairs of mature non-corraled animals breed up to wildCap.
-     * 2) Biome Ecological Floor: ensures meat-bearing fauna never go extinct in late-game empires.
+     * Self-sustaining wildlife ecosystem (every species in WILD_BREEDING_RACES):
+     * 1) Breeding: a mature, non-corralled pair of the same species within WILD_MATE_RANGE tiles, both
+     *    off their breeding cooldown (seconds, ticked down here), may have one young while the wild population is below the
+     *    species' carrying capacity (favoured-biome area / rangeTiles, clamped to [wildFloor, wildCap]).
+     * 2) Migration floor: species below wildFloor are topped up from their habitat (outer wilds first).
      */
     _updateWildlifeEcosystem() {
+        this._wildlifeCalls = (this._wildlifeCalls || 0) + 1;
+
+        // One pass: wild (non-corralled) animals per species and their breeding-ready adults.
+        const wildCount = new Map();
+        const ready = new Map();
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive() || e.corralId !== null || !(e.raceDef?.rangeTiles > 0)) continue;
+            wildCount.set(e.race, (wildCount.get(e.race) || 0) + 1);
+            if (e.breedCooldown > 0) e.breedCooldown = Math.max(0, e.breedCooldown - WILD_CYCLE_SECONDS);
+            if (e.age >= e.maxAge * 0.14 && e.age <= e.maxAge * 0.85 && !(e.breedCooldown > 0)) {
+                let list = ready.get(e.race);
+                if (!list) ready.set(e.race, (list = []));
+                list.push(e);
+            }
+        }
+
         const { wildlife } = this._getCategoryCounts();
         if (wildlife >= this.maxWildlifeEntities) return;
 
-        // 1. Natural Herd Reproduction
+        // 1. Breeding (rotating start so no species is always first in line for the per-call cap)
         let births = 0;
-        for (const rId of MEAT_FAUNA_RACES) {
-            if (births >= 3) break;
-            const def = RACES[rId];
-            if (!def || !this._canSpawnRace(rId)) continue;
-            const count = this._getSpeciesCount(rId);
-            if (count >= (def.wildCap ?? 12) || count < 2) continue;
-
-            const adults = [];
-            for (let i = 0; i < this.entities.length; i++) {
-                const e = this.entities[i];
-                if (!e.isAlive() || e.race !== rId || e.corralId !== null) continue;
-                if (e.age >= e.maxAge * 0.14 && e.age <= e.maxAge * 0.85) adults.push(e);
-            }
-            for (let i = 0; i < adults.length && births < 3; i++) {
+        const n = WILD_BREEDING_RACES.length;
+        for (let k = 0; k < n && births < WILD_BIRTHS_PER_CYCLE; k++) {
+            const rId = WILD_BREEDING_RACES[(this._wildlifeCalls + k) % n];
+            const count = wildCount.get(rId) || 0;
+            if (count < 2 || count >= this.getWildCapacity(rId)) continue;
+            if (!this._canSpawnRace(rId)) break;
+            const adults = ready.get(rId);
+            if (!adults || adults.length < 2) continue;
+            for (let i = 0; i < adults.length; i++) {
                 const a = adults[i];
-                const mate = adults.find((o, idx) => idx > i && dist(a.x, a.y, o.x, o.y) <= 6.5);
-                if (mate && simRandom() < 0.65) {
-                    const bx = Math.max(1.5, Math.min(this.world.width - 1.5, (a.x + mate.x) * 0.5 + (simRandom() - 0.5) * 0.9));
-                    const by = Math.max(1.5, Math.min(this.world.height - 1.5, (a.y + mate.y) * 0.5 + (simRandom() - 0.5) * 0.9));
-                    const baby = this.spawnEntity(rId, bx, by, null);
-                    if (baby) {
-                        baby.age = 0;
-                        births++;
-                        this.vfx?.spawnBurst?.(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 4, 2, { color: '#ff8fab', minSpeed: 4, maxSpeed: 10, size: 1.5, life: 0.6, gravity: -14 });
-                        break;
-                    }
-                }
+                const mate = adults.find((o, idx) => idx > i && dist(a.x, a.y, o.x, o.y) <= WILD_MATE_RANGE);
+                if (!mate || simRandom() >= 0.65) continue;
+                const bx = Math.max(1.5, Math.min(this.world.width - 1.5, (a.x + mate.x) * 0.5 + (simRandom() - 0.5) * 0.9));
+                const by = Math.max(1.5, Math.min(this.world.height - 1.5, (a.y + mate.y) * 0.5 + (simRandom() - 0.5) * 0.9));
+                const baby = this.spawnEntity(rId, bx, by, null);
+                if (!baby) break;
+                baby.age = 0;
+                baby.breedCooldown = 0;
+                const cooldown = WILD_BREED_COOLDOWN_BASE + a.raceDef.maxAge * 0.25;
+                a.breedCooldown = cooldown;
+                mate.breedCooldown = cooldown;
+                births++;
+                this.vfx?.spawnBurst?.(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 4, 2, { color: '#ff8fab', minSpeed: 4, maxSpeed: 10, size: 1.5, life: 0.6, gravity: -14 });
+                break;
             }
         }
 
-        // 2. Minimum Biome Ecological Floor (repopulates depleted habitats from outer wilds/belts)
-        this._repopulateBiomeFauna();
+        // 2. Migration floor (repopulates depleted habitats from outer wilds/belts)
+        this._repopulateBiomeFauna(wildCount);
     }
 
-    _repopulateBiomeFauna() {
+    /**
+     * Favoured-biome tile samples (every 2nd tile in x and y) per species, and the derived carrying
+     * capacities; refreshed every ~60 s (terrain and towns change).
+     */
+    _wildHabitatSamples() {
+        const calls = this._wildlifeCalls || 0;
+        if (this._wildHabitat && calls - this._wildHabitatAt < 5) return this._wildHabitat;
         const w = this.world;
-        const biomeCounts = {
-            [TileType.GRASS]: 0,
-            [TileType.FOREST]: 0,
-            [TileType.SAND]: 0,
-            [TileType.SNOW]: 0,
-        };
+        /** tile type -> sampled tiles of that type (flat index y * width + x) */
+        const byType = new Map();
         for (let y = 2; y < w.height - 2; y += 2) {
             for (let x = 2; x < w.width - 2; x += 2) {
                 const t = w.getTile(x, y);
-                if (t && biomeCounts[t.type] !== undefined) biomeCounts[t.type]++;
+                if (!t || t.paved || t.buildingId != null) continue;
+                let list = byType.get(t.type);
+                if (!list) byType.set(t.type, (list = []));
+                list.push(y * w.width + x);
             }
         }
+        const out = new Map();
+        for (const rId of WILD_BREEDING_RACES) {
+            let c = 0;
+            for (const b of RACES[rId].favoredBiomes || []) c += byType.get(b)?.length || 0;
+            out.set(rId, c);
+        }
+        this._wildHabitatTiles = byType;
+        this._wildHabitat = out;
+        this._wildHabitatAt = calls;
+        // Carrying capacity per species: favoured area / rangeTiles, clamped to [wildFloor, wildCap].
+        // When the species together would exceed WILD_CAPACITY_SHARE of the wildlife budget, the part
+        // above each floor is scaled down so that no prolific species can crowd the others out.
+        const caps = new Map();
+        let sum = 0;
+        let above = 0;
+        for (const rId of WILD_BREEDING_RACES) {
+            const def = RACES[rId];
+            const floor = def.wildFloor ?? 2;
+            const c = Math.max(floor, Math.min(def.wildCap ?? 12, Math.floor((out.get(rId) || 0) / def.rangeTiles)));
+            caps.set(rId, c);
+            sum += c;
+            above += c - floor;
+        }
+        const budget = Math.floor(this.maxWildlifeEntities * WILD_CAPACITY_SHARE);
+        if (sum > budget && above > 0) {
+            const k = Math.max(0, budget - (sum - above)) / above;
+            for (const rId of WILD_BREEDING_RACES) {
+                const floor = RACES[rId].wildFloor ?? 2;
+                caps.set(rId, floor + Math.floor((caps.get(rId) - floor) * k));
+            }
+        }
+        this._wildCaps = caps;
+        return out;
+    }
 
+    /** Carrying capacity of a wild species on this map (see _wildHabitatSamples). */
+    getWildCapacity(raceId) {
+        if (!RACES[raceId]?.rangeTiles) return 0;
+        this._wildHabitatSamples();
+        return this._wildCaps.get(raceId) || 0;
+    }
+
+    /**
+     * Habitat tile for a migrating animal: of up to 24 random sampled favoured-biome tiles, the one
+     * farthest from every town (the outer wilds), unclaimed territory first.
+     */
+    _pickMigrationSpot(def) {
+        const w = this.world;
+        const pool = [];
+        for (const b of def.favoredBiomes || []) {
+            const list = this._wildHabitatTiles?.get(b);
+            if (list) pool.push(list);
+        }
+        const total = pool.reduce((n, l) => n + l.length, 0);
+        if (total === 0) return null;
+        const pick = () => {
+            let k = Math.floor(simRandom() * total);
+            for (const l of pool) {
+                if (k < l.length) return l[k];
+                k -= l.length;
+            }
+            return pool[0][0];
+        };
+        let best = null;
+        let bestScore = -Infinity;
+        for (let attempt = 0; attempt < 24; attempt++) {
+            const idx = pick();
+            const tx = idx % w.width;
+            const ty = Math.floor(idx / w.width);
+            const t = w.getTile(tx, ty);
+            if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
+            let near = 60;
+            for (const v of this.villages) near = Math.min(near, dist(tx, ty, v.centerX, v.centerY));
+            const score = near + (t.zoneOwner == null ? 20 : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                best = { x: tx, y: ty };
+            }
+        }
+        return best;
+    }
+
+    _repopulateBiomeFauna(wildCount = null) {
+        const habitat = this._wildHabitatSamples();
         let spawned = 0;
-        for (const rId of MEAT_FAUNA_RACES) {
+        // Prey first, predators after (a predator migrating into an empty larder would starve the prey).
+        for (const rId of WILD_MIGRATION_ORDER) {
             if (spawned >= 4) break;
             if (!this._canSpawnRace(rId)) break;
             const def = RACES[rId];
             if (!def) continue;
-            const primaryBiome = def.favoredBiomes?.[0] ?? TileType.GRASS;
-            if ((biomeCounts[primaryBiome] || 0) < 4) continue;
+            if ((habitat.get(rId) || 0) < 4) continue;
 
             const floor = def.wildFloor ?? 4;
-            const cur = this._getSpeciesCount(rId);
+            const cur = wildCount ? (wildCount.get(rId) || 0) : this._getSpeciesCount(rId);
             if (cur >= floor) continue;
 
             const toSpawn = Math.min(2, floor - cur);
             for (let n = 0; n < toSpawn && spawned < 4; n++) {
-                let spot = null;
-                // Pass A: Prefer un-paved habitat tiles >= 8 tiles from any Town Hall
-                for (let attempt = 0; attempt < 30; attempt++) {
-                    const tx = 2 + Math.floor(simRandom() * (w.width - 4));
-                    const ty = 2 + Math.floor(simRandom() * (w.height - 4));
-                    const t = w.getTile(tx, ty);
-                    if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
-                    if (this.villages.some((v) => dist(tx, ty, v.centerX, v.centerY) < 8)) continue;
-                    spot = { x: tx, y: ty };
-                    break;
-                }
-                // Pass B: Outer city-belt fallback when empires cover the entire map (e.g. Year 1273!)
-                if (!spot) {
-                    for (let attempt = 0; attempt < 30; attempt++) {
-                        const tx = 2 + Math.floor(simRandom() * (w.width - 4));
-                        const ty = 2 + Math.floor(simRandom() * (w.height - 4));
-                        const t = w.getTile(tx, ty);
-                        if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
-                        spot = { x: tx, y: ty };
-                        break;
-                    }
-                }
+                const spot = this._pickMigrationSpot(def);
                 if (spot) {
                     const e = this.spawnEntity(rId, spot.x + 0.5, spot.y + 0.5, null);
                     if (e) {
@@ -1603,8 +1727,8 @@ export class AISystem {
                     let added = 0;
                     for (let k = 0; k < 2; k++) {
                         const sp = pool[k % pool.length];
-                        if (!this._canSpawnRace(sp)) break;
-                        const animal = this.spawnEntity(sp, door.x + (k === 0 ? -0.35 : 0.35), door.y, null);
+                        if (!this._canSpawnRace(sp, true)) break;
+                        const animal = this.spawnEntity(sp, door.x + (k === 0 ? -0.35 : 0.35), door.y, null, b.id);
                         if (animal) {
                             animal.corralId = b.id;
                             animal.age = animal.maxAge * 0.25;
@@ -1623,8 +1747,8 @@ export class AISystem {
                 if (herd.length >= 1 && herd.length < 5) {
                     const sp = herd[0].race || pool[0];
                     const breedChance = v.race === RaceId.ORC ? 0.72 : (v.race === RaceId.ELF ? 0.45 : 0.55);
-                    if (this._canSpawnRace(sp) && simRandom() < breedChance) {
-                        const baby = this.spawnEntity(sp, door.x + (simRandom() - 0.5) * 0.6, door.y, null);
+                    if (this._canSpawnRace(sp, true) && simRandom() < breedChance) {
+                        const baby = this.spawnEntity(sp, door.x + (simRandom() - 0.5) * 0.6, door.y, null, b.id);
                         if (baby) {
                             baby.corralId = b.id;
                             baby.age = 0;
@@ -3316,16 +3440,14 @@ export class AISystem {
         const aDef = RACES[a.race];
         const bDef = RACES[b.race];
 
-        // Stone Golems guard civilizations against hostile monsters & undead (never Orcs!)
-        if (a.race === RaceId.GOLEM) return Boolean(bDef?.isHostile && !bDef.isCivilized);
-        if (b.race === RaceId.GOLEM) return Boolean(aDef?.isHostile && !aDef.isCivilized);
+        // Stone Golems guard civilizations against hostile monsters & undead (never Orcs!).
+        // Bears defend against hostile predators. Both rules are one-directional: whether a hostile
+        // creature attacks a golem / bear is decided by its own prey list below (prey-null monsters
+        // do; wolves, foxes and scorpions, whose prey lists exclude them, do not).
+        if (a.race === RaceId.GOLEM || a.race === RaceId.BEAR) return Boolean(bDef?.isHostile && !bDef.isCivilized);
 
         // Undead ally with other undead
         if (isUndead(a.race) && isUndead(b.race)) return false;
-
-        // Bears defend against hostile predators
-        if (a.race === RaceId.BEAR) return Boolean(bDef?.isHostile && !bDef.isCivilized);
-        if (b.race === RaceId.BEAR) return Boolean(aDef?.isHostile && !aDef.isCivilized);
 
         // Data-driven hostility from race.js (covers Hydra, Frost Wyrm, Phoenix, Kraken, Griffin, Yeti, Direwolf, Scorpion, Fox, Dragon, Demon, Crabzilla, etc.)
         const hostiles = (hunterDef, preyRace) => {
@@ -3343,8 +3465,9 @@ export class AISystem {
             }
             return true;
         }
-        // Civilized units retaliate in self-defense against any hostile creature
-        if (aDef?.isCivilized && bDef?.isHostile && !bDef.isCivilized) return true;
+        // Civilized units fight back against hostile creatures that prey on their kind (prey-null
+        // monsters and predators listing their race); a fox hunting chickens is no threat to them.
+        if (aDef?.isCivilized && !bDef?.isCivilized && hostiles(bDef, a.race)) return true;
 
         // Citizens fight enemies from kingdoms at war
         if (a.villageId !== null && b.villageId !== null && a.villageId !== b.villageId) {
