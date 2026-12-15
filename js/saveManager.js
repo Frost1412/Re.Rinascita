@@ -267,6 +267,8 @@ export class SaveManager {
             hasReborn: Boolean(e.hasReborn),
             slimeGen: e.slimeGen || 0,
             breedCooldown: e.breedCooldown || 0,
+            homeX: e.homeX == null ? null : round2(e.homeX),
+            homeY: e.homeY == null ? null : round2(e.homeY),
             poisonTimer: round2(e.poisonTimer),
             frozenTimer: round2(e.frozenTimer),
             routedTimer: round2(e.routedTimer),
@@ -734,6 +736,11 @@ export class SaveManager {
             e.hasReborn = Boolean(se.hasReborn);
             e.slimeGen = int(se, 'slimeGen', ctx, 0);
             e.breedCooldown = Math.max(0, num(se, 'breedCooldown', ctx, 0));
+            // Creature home range / lair anchor (older saves: re-anchored where the creature stands).
+            if (Number.isFinite(se.homeX) && Number.isFinite(se.homeY)) {
+                e.homeX = se.homeX;
+                e.homeY = se.homeY;
+            }
             e.poisonTimer = num(se, 'poisonTimer', ctx, 0);
             e.frozenTimer = num(se, 'frozenTimer', ctx, 0);
             e.routedTimer = num(se, 'routedTimer', ctx, 0);

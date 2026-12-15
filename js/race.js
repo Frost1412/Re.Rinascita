@@ -254,6 +254,7 @@ export const RACES = Object.freeze({
         wildFloor: 6,
         gatherSpeed: 0,
         aggression: 0,
+        behavior: { group: 'herd', skittish: true, grazer: true, activity: 'diurnal', homeRadius: 8 },
         fireImmune: false,
         favoredBiomes: [TileType.GRASS],
         bodyColor: '#f8f9fa',
@@ -271,6 +272,7 @@ export const RACES = Object.freeze({
         maxAge: 32,
         gatherSpeed: 0,
         aggression: 0.9,
+        behavior: { group: 'pack', activity: 'nocturnal', homeRadius: 18, fleeHp: 0.25 },
         fireImmune: false,
         favoredBiomes: [TileType.FOREST, TileType.SNOW, TileType.GRASS],
         bodyColor: '#adb5bd',
@@ -288,6 +290,7 @@ export const RACES = Object.freeze({
         maxAge: 200,
         gatherSpeed: 0,
         aggression: 1.0,
+        behavior: { lairRadius: 10, fearless: true, chaseRange: 11.5, attackCooldown: 0.75 },
         fireImmune: true,
         favoredBiomes: [TileType.LAVA, TileType.ASH, TileType.MOUNTAIN],
         bodyColor: '#e63946',
@@ -305,6 +308,7 @@ export const RACES = Object.freeze({
         maxAge: 140,
         gatherSpeed: 0,
         aggression: 1.0,
+        behavior: { undead: true, fearless: true, activity: 'nocturnal', homeRadius: 14, onHit: { infect: 0.55 } },
         fireImmune: false,
         favoredBiomes: [TileType.ASH, TileType.GRASS],
         bodyColor: '#6a994e',
@@ -325,6 +329,7 @@ export const RACES = Object.freeze({
         wildFloor: 5,
         gatherSpeed: 0,
         aggression: 0,
+        behavior: { group: 'herd', skittish: true, grazer: true, activity: 'diurnal', homeRadius: 6 },
         fireImmune: false,
         favoredBiomes: [TileType.GRASS],
         bodyColor: '#ffffff',
@@ -341,6 +346,7 @@ export const RACES = Object.freeze({
         maxAge: 45,
         gatherSpeed: 0,
         aggression: 0.45,
+        behavior: { retaliate: true, homeRadius: 14 },
         fireImmune: false,
         favoredBiomes: [TileType.FOREST, TileType.MOUNTAIN],
         bodyColor: '#6f4e37',
@@ -361,6 +367,7 @@ export const RACES = Object.freeze({
         wildFloor: 4,
         gatherSpeed: 0,
         aggression: 0,
+        behavior: { skittish: true, grazer: true, homeRadius: 6 },
         fireImmune: false,
         favoredBiomes: [TileType.SAND, TileType.SHALLOW_WATER],
         bodyColor: '#ff595e',
@@ -378,6 +385,7 @@ export const RACES = Object.freeze({
         maxAge: 150,
         gatherSpeed: 0,
         aggression: 1.0,
+        behavior: { undead: true, fearless: true, activity: 'nocturnal', homeRadius: 12 },
         fireImmune: false,
         favoredBiomes: [TileType.ASH, TileType.MOUNTAIN],
         bodyColor: '#e9ecef',
@@ -395,6 +403,7 @@ export const RACES = Object.freeze({
         maxAge: 260,
         gatherSpeed: 0,
         aggression: 1.0,
+        behavior: { lairRadius: 12, fearless: true, chaseRange: 11.5, attackCooldown: 0.65, onHit: { ignite: 45 } },
         fireImmune: true,
         favoredBiomes: [TileType.MOUNTAIN, TileType.LAVA, TileType.ASH],
         bodyColor: '#d00000',
@@ -411,6 +420,7 @@ export const RACES = Object.freeze({
         maxAge: 280,
         gatherSpeed: 0,
         aggression: 0.4,
+        behavior: { retaliate: true, homeRadius: 12 },
         fireImmune: true,
         favoredBiomes: [TileType.MOUNTAIN, TileType.FOREST],
         bodyColor: '#6c757d',
@@ -428,6 +438,7 @@ export const RACES = Object.freeze({
         maxAge: 360,
         gatherSpeed: 0,
         aggression: 1.0,
+        behavior: { lairRadius: 10, fearless: true, chaseRange: 11.5 },
         fireImmune: true,
         favoredBiomes: [TileType.SAND, TileType.SHALLOW_WATER],
         bodyColor: '#d00000',
@@ -436,6 +447,7 @@ export const RACES = Object.freeze({
     // --- 8 Biome Wildlife ---
     [RaceId.DEER]: {
         id: RaceId.DEER, habitat: HABITAT.LAND, rangeTiles: 50, label: 'Deer', isCivilized: false, isHostile: false,
+        behavior: { group: 'herd', skittish: true, grazer: true, activity: 'diurnal', homeRadius: 12, stamina: 7 },
         maxHp: 55, damage: 4, speed: 2.35, maxAge: 68, gatherSpeed: 0, aggression: 0,
         meatYield: 10, canDomesticate: true, wildCap: 14, wildFloor: 5,
         fireImmune: false, favoredBiomes: [TileType.FOREST, TileType.GRASS],
@@ -443,6 +455,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.BOAR]: {
         id: RaceId.BOAR, habitat: HABITAT.LAND, rangeTiles: 60, label: 'Boar', isCivilized: false, isHostile: false,
+        behavior: { retaliate: true, courage: 2.2, activity: 'diurnal', homeRadius: 10 },
         maxHp: 85, damage: 11, speed: 1.85, maxAge: 68, gatherSpeed: 0, aggression: 0.25,
         meatYield: 12, canDomesticate: true, wildCap: 12, wildFloor: 4,
         fireImmune: false, favoredBiomes: [TileType.FOREST, TileType.GRASS],
@@ -450,6 +463,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.FOX]: {
         id: RaceId.FOX, habitat: HABITAT.LAND, rangeTiles: 110, wildCap: 5, wildFloor: 2, label: 'Fox', isCivilized: false, isHostile: true,
+        behavior: { activity: 'nocturnal', homeRadius: 12 },
         prey: [RaceId.CHICKEN, RaceId.RABBIT],
         maxHp: 48, damage: 8, speed: 2.5, maxAge: 28, gatherSpeed: 0, aggression: 0.55,
         fireImmune: false, favoredBiomes: [TileType.FOREST, TileType.SNOW],
@@ -457,6 +471,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.RABBIT]: {
         id: RaceId.RABBIT, habitat: HABITAT.LAND, rangeTiles: 35, label: 'Rabbit', isCivilized: false, isHostile: false,
+        behavior: { skittish: true, grazer: true, homeRadius: 6, stamina: 6 },
         maxHp: 22, damage: 0, speed: 2.6, maxAge: 38, gatherSpeed: 0, aggression: 0,
         meatYield: 4, canDomesticate: true, wildCap: 12, wildFloor: 5,
         fireImmune: false, favoredBiomes: [TileType.GRASS, TileType.SNOW],
@@ -464,6 +479,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.PENGUIN]: {
         id: RaceId.PENGUIN, habitat: HABITAT.AMPHIBIOUS, rangeTiles: 20, label: 'Penguin', isCivilized: false, isHostile: false,
+        behavior: { group: 'herd', skittish: true, grazer: true, homeRadius: 8 },
         maxHp: 40, damage: 2, speed: 1.45, maxAge: 52, gatherSpeed: 0, aggression: 0,
         meatYield: 6, canDomesticate: false, wildCap: 6, wildFloor: 3,
         fireImmune: false, favoredBiomes: [TileType.SNOW, TileType.SHALLOW_WATER],
@@ -471,6 +487,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.SCORPION]: {
         id: RaceId.SCORPION, habitat: HABITAT.LAND, rangeTiles: 40, wildCap: 5, wildFloor: 2, label: 'Scorpion', isCivilized: false, isHostile: true,
+        behavior: { activity: 'nocturnal', homeRadius: 8, onHit: { poison: 4 } },
         prey: [RaceId.CHICKEN, RaceId.RABBIT, RaceId.HUMAN],
         maxHp: 62, damage: 12, speed: 1.75, maxAge: 32, gatherSpeed: 0, aggression: 0.78,
         fireImmune: true, favoredBiomes: [TileType.SAND, TileType.ASH],
@@ -478,6 +495,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.TURTLE]: {
         id: RaceId.TURTLE, habitat: HABITAT.AMPHIBIOUS, rangeTiles: 18, label: 'Turtle', isCivilized: false, isHostile: false,
+        behavior: { skittish: true, grazer: true, homeRadius: 6 },
         maxHp: 145, damage: 4, speed: 0.95, maxAge: 52, gatherSpeed: 0, aggression: 0,
         meatYield: 7, canDomesticate: false, wildCap: 6, wildFloor: 2,
         fireImmune: false, favoredBiomes: [TileType.SAND, TileType.SHALLOW_WATER],
@@ -485,6 +503,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.SLIME]: {
         id: RaceId.SLIME, habitat: HABITAT.LAND, rangeTiles: 90, wildCap: 6, wildFloor: 2, label: 'Slime', isCivilized: false, isHostile: false,
+        behavior: { homeRadius: 8 },
         maxHp: 44, damage: 5, speed: 1.3, maxAge: 45, gatherSpeed: 0, aggression: 0.15,
         fireImmune: false, favoredBiomes: [TileType.GRASS, TileType.FOREST],
         bodyColor: '#48bfe3', accentColor: '#caf0f8',
@@ -492,6 +511,7 @@ export const RACES = Object.freeze({
     // --- 6 Fantasy Guardians ---
     [RaceId.UNICORN]: {
         id: RaceId.UNICORN, habitat: HABITAT.LAND, rangeTiles: 300, wildCap: 3, wildFloor: 1, label: 'Unicorn', isCivilized: false, isHostile: false,
+        behavior: { guardian: true, healer: true, retaliate: true, courage: 1.5, homeRadius: 16 },
         maxHp: 180, damage: 14, speed: 2.65, maxAge: 180, gatherSpeed: 0, aggression: 0,
         fireImmune: false, innateTraits: ['fast', 'regen'],
         favoredBiomes: [TileType.FOREST, TileType.GRASS],
@@ -499,6 +519,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.ENT]: {
         id: RaceId.ENT, habitat: HABITAT.LAND, bodyRadius: 0.4, rangeTiles: 250, wildCap: 3, wildFloor: 1, label: 'Treant', isCivilized: false, isHostile: false,
+        behavior: { guardian: true, forestWarden: true, retaliate: true, courage: 3, homeRadius: 8 },
         maxHp: 320, damage: 22, speed: 0.95, maxAge: 320, gatherSpeed: 0, aggression: 0.1,
         fireImmune: false, innateTraits: ['giant', 'regen'],
         favoredBiomes: [TileType.FOREST],
@@ -506,6 +527,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.GRIFFIN]: {
         id: RaceId.GRIFFIN, habitat: HABITAT.FLYING, bodyRadius: 0.35, rangeTiles: 250, wildCap: 2, wildFloor: 1, label: 'Griffin', isCivilized: false, isHostile: false,
+        behavior: { guardian: true, retaliate: true, homeRadius: 18 },
         maxHp: 240, damage: 24, speed: 2.75, maxAge: 150, gatherSpeed: 0, aggression: 0.35,
         fireImmune: false, innateTraits: ['fast', 'strong'],
         favoredBiomes: [TileType.MOUNTAIN, TileType.GRASS],
@@ -513,6 +535,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.YETI]: {
         id: RaceId.YETI, habitat: HABITAT.LAND, bodyRadius: 0.35, label: 'Yeti', isCivilized: false, isHostile: true,
+        behavior: { homeRadius: 12 },
         prey: null, maxHp: 290, damage: 24, speed: 1.45, maxAge: 170, gatherSpeed: 0, aggression: 0.65,
         fireImmune: false, innateTraits: ['giant', 'strong'],
         favoredBiomes: [TileType.SNOW, TileType.MOUNTAIN],
@@ -520,6 +543,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.DIREWOLF]: {
         id: RaceId.DIREWOLF, habitat: HABITAT.LAND, label: 'Direwolf', isCivilized: false, isHostile: true,
+        behavior: { group: 'pack', activity: 'nocturnal', homeRadius: 20, fleeHp: 0.25 },
         prey: [RaceId.SHEEP, RaceId.DEER, RaceId.HUMAN, RaceId.ELF],
         maxHp: 135, damage: 18, speed: 2.55, maxAge: 55, gatherSpeed: 0, aggression: 0.92,
         fireImmune: false, innateTraits: ['fast'],
@@ -528,6 +552,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.WISP]: {
         id: RaceId.WISP, habitat: HABITAT.FLYING, rangeTiles: 120, wildCap: 5, wildFloor: 2, label: 'Wisp', isCivilized: false, isHostile: false,
+        behavior: { guardian: true, activity: 'nocturnal', courage: 1.2, homeRadius: 10, onHit: { slow: 2 } },
         maxHp: 35, damage: 0, speed: 2.1, maxAge: 90, gatherSpeed: 0, aggression: 0,
         fireImmune: true, innateTraits: ['fast'],
         favoredBiomes: [TileType.FOREST, TileType.GRASS],
@@ -536,6 +561,7 @@ export const RACES = Object.freeze({
     // --- 4 Legendary Mythical Bosses ---
     [RaceId.PHOENIX]: {
         id: RaceId.PHOENIX, habitat: HABITAT.FLYING, bodyRadius: 0.4, label: 'Phoenix', isCivilized: false, isHostile: true,
+        behavior: { lairRadius: 12, fearless: true, chaseRange: 11.5 },
         prey: null, maxHp: 360, damage: 30, speed: 2.8, maxAge: 280, gatherSpeed: 0, aggression: 0.55,
         fireImmune: true, innateTraits: ['fireproof', 'regen'],
         favoredBiomes: [TileType.MOUNTAIN, TileType.SAND, TileType.ASH],
@@ -543,6 +569,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.KRAKEN]: {
         id: RaceId.KRAKEN, habitat: HABITAT.AQUATIC, bodyRadius: 1, label: 'Kraken', isCivilized: false, isHostile: true,
+        behavior: { lairRadius: 14, fearless: true, chaseRange: 11.5, shipHunter: true },
         prey: null, maxHp: 560, damage: 36, speed: 1.45, maxAge: 340, gatherSpeed: 0, aggression: 0.95,
         fireImmune: true, innateTraits: ['giant'],
         favoredBiomes: [TileType.DEEP_WATER],
@@ -550,6 +577,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.SEA_SERPENT]: {
         id: RaceId.SEA_SERPENT, habitat: HABITAT.AQUATIC, bodyRadius: 0.4, label: 'Sea Serpent', isCivilized: false, isHostile: true,
+        behavior: { homeRadius: 20 },
         prey: null, maxHp: 280, damage: 22, speed: 2.35, maxAge: 260, gatherSpeed: 0, aggression: 0.9,
         fireImmune: false, innateTraits: ['fast'],
         favoredBiomes: [TileType.DEEP_WATER, TileType.SHALLOW_WATER],
@@ -557,6 +585,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.REEF_SHARK]: {
         id: RaceId.REEF_SHARK, habitat: HABITAT.AQUATIC, label: 'Reef Shark', isCivilized: false, isHostile: true,
+        behavior: { homeRadius: 16 },
         prey: null, maxHp: 110, damage: 14, speed: 2.65, maxAge: 180, gatherSpeed: 0, aggression: 0.82,
         fireImmune: false, innateTraits: ['fast'],
         favoredBiomes: [TileType.SHALLOW_WATER, TileType.DEEP_WATER],
@@ -564,6 +593,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.HYDRA]: {
         id: RaceId.HYDRA, habitat: HABITAT.LAND, bodyRadius: 0.6, label: 'Hydra', isCivilized: false, isHostile: true,
+        behavior: { lairRadius: 9, fearless: true, chaseRange: 11.5, onHit: { poison: 4 } },
         prey: null, maxHp: 620, damage: 32, speed: 1.25, maxAge: 320, gatherSpeed: 0, aggression: 0.92,
         fireImmune: false, innateTraits: ['giant', 'regen'],
         favoredBiomes: [TileType.ASH, TileType.GRASS, TileType.SHALLOW_WATER],
@@ -571,6 +601,7 @@ export const RACES = Object.freeze({
     },
     [RaceId.FROSTWYRM]: {
         id: RaceId.FROSTWYRM, habitat: HABITAT.FLYING, bodyRadius: 0.6, label: 'Frost Wyrm', isCivilized: false, isHostile: true,
+        behavior: { lairRadius: 12, fearless: true, chaseRange: 11.5, onHit: { freeze: 1.6, snow: true } },
         prey: null, maxHp: 460, damage: 34, speed: 2.35, maxAge: 290, gatherSpeed: 0, aggression: 0.95,
         fireImmune: false, innateTraits: ['giant', 'strong'],
         favoredBiomes: [TileType.SNOW, TileType.MOUNTAIN],
@@ -597,3 +628,73 @@ export const MEAT_FAUNA_RACES = Object.freeze([
  * - wildCap / wildFloor: absolute capacity ceiling / migration floor (repopulated when below it).
  */
 export const WILD_BREEDING_RACES = Object.freeze(Object.keys(RACES).filter((r) => RACES[r].rangeTiles > 0));
+
+/**
+ * Creature behaviour parameters (`behavior` in RACES), merged over these defaults by raceBehavior().
+ * - courage:      flee when the summed power of nearby threats exceeds own (+ nearby kin) power x courage.
+ *                 Derived from `aggression` when omitted: 0.5 + aggression * 2.5.
+ * - fleeHp:       HP fraction below which any nearby threat makes the creature flee.
+ *                 Derived from `aggression` when omitted: max(0.1, 0.4 - aggression * 0.3).
+ * - fearless:     never flees threats or god-power danger zones (bosses, mindless undead).
+ * - skittish:     prey: flees every threat, citizens out hunting and whoever hit it.
+ * - grazer:       regenerates while standing on grass / sand.
+ * - stamina:      seconds of flight before the animal is winded (slowed until it recovers).
+ * - alertRange:   tiles within which threats are noticed.
+ * - group:        'herd' (shared alarm: the whole herd flees a threat seen by one member, flock
+ *                 cohesion) | 'pack' (packmates share the pack leader's target and surround it) | null.
+ * - groupRange:   tiles within which herd / pack members coordinate.
+ * - homeRadius:   home-range leash around the spawn / birth point; wander prefers favoredBiomes.
+ * - lairRadius:   > 0 marks a boss: its home is a lair it returns to (and heals at), defends with extra
+ *                 aggro, and never chases beyond 2 x lairRadius from.
+ * - chaseRange:   tiles within which enemies are chased.
+ * - activity:     'diurnal' | 'nocturnal' | null: outside its active period the creature rests near home
+ *                 (slower wandering, predators notice prey at 70% range).
+ * - retaliate:    turns on whoever attacked it (boar, bear, guardians).
+ * - guardian:     attacks monsters that are attacking citizens or peaceful animals nearby.
+ * - healer:       heals wounded allies nearby (any race it is not hostile to).
+ * - forestWarden: puts out burning forest nearby and attacks citizens felling trees in its grove.
+ * - shipHunter:   attacks vessels near its lair.
+ * - undead:       stronger and faster at night, weaker and slower in daylight unless in forest shade
+ *                 (which it seeks by day).
+ * - onHit:        effects of a landed hit: { infect: chance, poison: s, freeze: s, snow: bool, ignite: ticks, slow: s }.
+ * - attackCooldown: seconds between attacks.
+ */
+export const CREATURE_BEHAVIOR_DEFAULTS = Object.freeze({
+    courage: null,
+    fleeHp: null,
+    fearless: false,
+    skittish: false,
+    grazer: false,
+    stamina: 10,
+    alertRange: 6,
+    group: null,
+    groupRange: 10,
+    homeRadius: 10,
+    lairRadius: 0,
+    chaseRange: 7.5,
+    activity: null,
+    retaliate: false,
+    guardian: false,
+    healer: false,
+    forestWarden: false,
+    shipHunter: false,
+    undead: false,
+    onHit: null,
+    attackCooldown: 0.9,
+});
+
+const BEHAVIOR_CACHE = new Map();
+
+/** Merged, frozen behaviour parameters of a race (see CREATURE_BEHAVIOR_DEFAULTS). */
+export function raceBehavior(raceId) {
+    let b = BEHAVIOR_CACHE.get(raceId);
+    if (b) return b;
+    const def = RACES[raceId] || {};
+    const agg = def.aggression ?? 0;
+    const merged = { ...CREATURE_BEHAVIOR_DEFAULTS, ...(def.behavior || {}) };
+    if (merged.courage == null) merged.courage = 0.5 + agg * 2.5;
+    if (merged.fleeHp == null) merged.fleeHp = Math.max(0.1, 0.4 - agg * 0.3);
+    b = Object.freeze(merged);
+    BEHAVIOR_CACHE.set(raceId, b);
+    return b;
+}

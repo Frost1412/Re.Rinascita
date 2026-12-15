@@ -85,6 +85,9 @@ export default function register(test) {
         sheep.frozenTimer = 1e9;
         ai._rebuildSpatialHash();
         assert.strictEqual(ai.findNearestEnemyFor(wolf, 7.5)?.id, sheep.id, 'sheep chosen over the nearer bear');
+        // A3: a lone wolf retreats from a bear (threat power > own power x courage); with two packmates
+        // close by it holds its ground, so this checks target choice rather than threat response.
+        for (const dy of [-1, 1]) adult(ai, RaceId.WOLF, 14, 15 + dy).frozenTimer = 1e9;
         runEntities(ai, [wolf], 1);
         assert.strictEqual(wolf.combatTargetId, sheep.id, 'wolf hunts the sheep');
     });

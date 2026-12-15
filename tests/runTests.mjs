@@ -3237,6 +3237,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./p6Buildings.mjs')).default(test);
 (await import('./npcAiA1.mjs')).default(test);
 (await import('./npcAiA2.mjs')).default(test);
+(await import('./npcAiA3.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

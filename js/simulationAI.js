@@ -84,6 +84,8 @@ export class AISystem {
         this.warfareTimer = 0;
         /** @type {{t: number, fn: () => void}[]} Pending timed simulation events (see scheduleSimEvent) */
         this.simEvents = [];
+        /** @type {{x: number, y: number, r: number, t: number}[]} Short-lived danger zones creatures avoid (see addDanger) */
+        this.dangerZones = [];
 
         /** Per-world id counters for entities/buildings/villages/vessels/campaigns (reset with the world). */
         this.ids = new IdCounters();
@@ -395,6 +397,7 @@ export class AISystem {
         this._speciesCounts.clear();
         this._buildingSig = null;
         this.simEvents = [];
+        this.dangerZones = [];
         this._wildlifeCalls = 0;
         this._wildHabitat = null;
         this._wildCaps = null;
@@ -407,6 +410,100 @@ export class AISystem {
      */
     scheduleSimEvent(delay, fn) {
         this.simEvents.push({ t: delay, fn });
+    }
+
+    /**
+     * Danger map: marks a circular zone (god-power impact, explosion) that creatures flee from and
+     * avoid for `seconds` simulated seconds. Burning tiles are read live from the world (dangerAt).
+     */
+    addDanger(x, y, radius, seconds = 4) {
+        if (this.dangerZones.length >= 32) this.dangerZones.shift();
+        this.dangerZones.push({ x, y, r: radius, t: seconds });
+    }
+
+    _tickDangerZones(dt) {
+        if (this.dangerZones.length === 0) return;
+        for (const z of this.dangerZones) z.t -= dt;
+        this.dangerZones = this.dangerZones.filter((z) => z.t > 0);
+    }
+
+    /**
+     * Danger score at (x, y): danger zones covering the point (1 at the centre, fading to 0 at the
+     * edge; skipped when `zones` is false, e.g. for fearless bosses) plus, for non-fire-immune creatures, burning tiles underfoot (2) and next to it (1 each).
+     */
+    dangerAt(x, y, fireImmune = false, zones = true) {
+        let d = 0;
+        for (let i = 0; zones && i < this.dangerZones.length; i++) {
+            const z = this.dangerZones[i];
+            const dd = Math.hypot(x - z.x, y - z.y);
+            if (dd < z.r) d += 1 - dd / z.r;
+        }
+        if (!fireImmune && this.world.burningTiles.size > 0) {
+            const tx = Math.floor(x);
+            const ty = Math.floor(y);
+            for (let oy = -1; oy <= 1; oy++) {
+                for (let ox = -1; ox <= 1; ox++) {
+                    const t = this.world.getTile(tx + ox, ty + oy);
+                    if (t?.isBurning) d += ox === 0 && oy === 0 ? 2 : 1;
+                }
+            }
+        }
+        return d;
+    }
+
+    /** Centre of the danger around (x, y) (zones in range, burning tiles within 2 tiles), or null. */
+    dangerSource(x, y, fireImmune = false, zones = true) {
+        let sx = 0;
+        let sy = 0;
+        let n = 0;
+        for (const z of zones ? this.dangerZones : []) {
+            if (Math.hypot(x - z.x, y - z.y) < z.r) {
+                sx += z.x * 2;
+                sy += z.y * 2;
+                n += 2;
+            }
+        }
+        if (!fireImmune && this.world.burningTiles.size > 0) {
+            const tx = Math.floor(x);
+            const ty = Math.floor(y);
+            for (let oy = -2; oy <= 2; oy++) {
+                for (let ox = -2; ox <= 2; ox++) {
+                    const t = this.world.getTile(tx + ox, ty + oy);
+                    if (t?.isBurning) {
+                        sx += t.x + 0.5;
+                        sy += t.y + 0.5;
+                        n++;
+                    }
+                }
+            }
+        }
+        return n > 0 ? { x: sx / n, y: sy / n } : null;
+    }
+
+    /** Wild (non-corral) live count of a species, cached per AI tick. */
+    getWildSpeciesCount(raceId) {
+        const key = `${this.aiTick}:${this.entities.length}`;
+        if (this._wildCountKey !== key || !this._wildCountCache) {
+            this._wildCountKey = key;
+            const c = new Map();
+            for (let i = 0; i < this.entities.length; i++) {
+                const e = this.entities[i];
+                if (e.isAlive() && e.corralId === null && !e.raceDef?.isCivilized) c.set(e.race, (c.get(e.race) || 0) + 1);
+            }
+            this._wildCountCache = c;
+        }
+        return this._wildCountCache.get(raceId) || 0;
+    }
+
+    /**
+     * True if citizens may hunt this animal: wild meat game whose species stays above its wildlife
+     * minimum (wildFloor) after the kill, so hunting never pushes a species into the migration floor.
+     */
+    isHuntableGame(e) {
+        if (!e || !e.isAlive() || e.corralId !== null) return false;
+        const def = RACES[e.race];
+        if (!def || (def.meatYield ?? 0) <= 0 || def.isCivilized) return false;
+        return this.getWildSpeciesCount(e.race) > (def.wildFloor ?? 3);
     }
 
     _runSimEvents(dt) {
@@ -576,7 +673,12 @@ export class AISystem {
         if (def.isCivilized) e.age = e.maxAge * (ADULT_AGE_MIN + simRandom() * ADULT_AGE_SPAN);
         // Spawned animals / monsters get a random age so a seeded cohort does not die on one tick.
         // Wildlife births reset this to 0 (see _updateWildlifeEcosystem).
-        else e.age = e.maxAge * WILD_SPAWN_AGE_MAX * simRandom();
+        else {
+            e.age = e.maxAge * WILD_SPAWN_AGE_MAX * simRandom();
+            // Home range / lair anchor: where the creature was born or first appeared.
+            e.homeX = gx;
+            e.homeY = gy;
+        }
         e.corralId = corralId;
         return this._registerEntity(e);
     }
@@ -648,6 +750,7 @@ export class AISystem {
         }
         this._rebuildSpatialHash();
         this._runSimEvents(dt);
+        this._tickDangerZones(dt);
 
         // 1. Staggered AI updates (20% of units run full FSM update per tick with 5x dt)
         // Guarantees every unit updates cleanly every 5 ticks (~4 Hz decision rate) with ~80% lower CPU cost.

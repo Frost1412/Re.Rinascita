@@ -1136,7 +1136,10 @@ export class Village {
         return this.activeDecree;
     }
 
-    /** Counts wild (non-corraled) meat-bearing animals within radius tiles of this village. */
+    /**
+     * Wild (non-corraled) meat-bearing animals within radius tiles of this village that may be hunted
+     * (species above its wildlife minimum, see AISystem.isHuntableGame).
+     */
     getWildGame(ai, radius = 24) {
         if (!ai || !Array.isArray(ai.entities)) return [];
         const out = [];
@@ -1144,6 +1147,7 @@ export class Village {
             const e = ai.entities[i];
             if (!e.isAlive() || e.corralId !== null) continue;
             if ((RACES[e.race]?.meatYield ?? 0) <= 0) continue;
+            if (ai.isHuntableGame && !ai.isHuntableGame(e)) continue;
             if (Math.hypot(e.x - (this.centerX + 0.5), e.y - (this.centerY + 0.5)) <= radius) {
                 out.push(e);
             }
