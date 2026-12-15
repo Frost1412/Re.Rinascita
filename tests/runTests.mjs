@@ -24,6 +24,13 @@ import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAl
 import { ArmyGroup, OFFENSIVE_TACTICS, RACE_TACTIC_IDS, DEFENSIVE_DOCTRINES, CombatClass } from '../js/warfare.js';
 import { Vessel, VESSEL_SPECS } from '../js/vessel.js';
 import { setSimRandomOverride } from '../js/simContext.js';
+import { compileSprite, flipPixels, downsamplePixels, parseColor, stackSprites, pickDirection } from '../js/art/spriteCompiler.js';
+import { SpriteAtlas, spriteKey } from '../js/art/spriteAtlas.js';
+import { resolvePalette, kingdomRamp, eraBand, KINGDOM_CHARS, RACE_PALETTES } from '../js/art/palettes.js';
+import { NATURE_SPRITES, NATURE_VARIANTS, compileNature } from '../js/art/sprites/nature.js';
+import { compileSkiff } from '../js/art/sprites/vessels.js';
+import { compileBuilding } from '../js/art/sprites/buildings.js';
+import { WorldPass, footprintSortY } from '../js/render/worldPass.js';
 
 let passed = 0;
 let failed = 0;
@@ -2366,6 +2373,165 @@ test('Id counters are per world: reset on a new world, advanced past loaded ids,
     assert.ok(run.ai.ids.entity > maxE && run.ai.ids.village > maxV);
     const e = run.ai.spawnEntity('sheep', run.ai.entities[0].x, run.ai.entities[0].y);
     if (e) assert.ok(e.id > maxE && run.ai.entityMap.get(e.id) === e);
+});
+
+console.log('\n=== SPRITE PIPELINE ===');
+
+const px = (p, x, y) => Array.from(p.data.slice((y * p.w + x) * 4, (y * p.w + x) * 4 + 4));
+
+test('Sprite compiler maps palette strings to RGBA pixels with the right anchor', () => {
+    const def = { palette: { a: '#ff0000', b: 'rgba(0,0,255,0.5)' }, layers: [{ ox: -1, oy: -2, rows: ['a.', 'ob'] }] };
+    const p = compileSprite(def, { base: resolvePalette('human') });
+    assert.equal(p.w, 2); assert.equal(p.h, 2);
+    assert.equal(p.ax, 1); assert.equal(p.ay, 2);
+    assert.deepEqual(px(p, 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(p, 1, 0), [0, 0, 0, 0], "'.' is transparent");
+    assert.deepEqual(px(p, 0, 1), [...parseColor(resolvePalette('human').o)], "'o' is the shared ink outline");
+    assert.deepEqual(px(p, 1, 1), [0, 0, 255, 128]);
+    assert.throws(() => compileSprite({ layers: [{ ox: 0, oy: 0, rows: ['?'] }] }), /no colour/);
+});
+
+test('Sprite compiler: layers composite in order, optional layers & named offsets', () => {
+    const def = { palette: { a: '#111111', b: '#222222' }, layers: [
+        { ox: 0, oy: 0, rows: ['aa'] },
+        { name: 'sway', ox: 0, oy: 0, rows: ['b'] },
+        { when: 'extra', ox: 0, oy: 1, rows: ['b'] },
+    ] };
+    const base = compileSprite(def);
+    assert.equal(base.h, 1, 'optional layer off by default');
+    assert.deepEqual(px(base, 0, 0), [0x22, 0x22, 0x22, 255], 'later layer on top');
+    const shifted = compileSprite(def, { offsets: { sway: [-1, 0] }, flags: { extra: true } });
+    assert.equal(shifted.w, 3); assert.equal(shifted.h, 2);
+    assert.equal(shifted.ax, 1, 'bbox grows left, anchor follows');
+    assert.deepEqual(px(shifted, 0, 0), [0x22, 0x22, 0x22, 255]);
+    assert.deepEqual(px(shifted, 1, 0), [0x11, 0x11, 0x11, 255]);
+    // semi-transparent over opaque blends (source-over)
+    const blend = compileSprite({ palette: { a: '#000000', b: 'rgba(255,255,255,0.5)' }, layers: [{ ox: 0, oy: 0, rows: ['a'] }, { ox: 0, oy: 0, rows: ['b'] }] });
+    assert.deepEqual(px(blend, 0, 0), [128, 128, 128, 255]);
+});
+
+test('Sprite compiler: palette swap (kingdom colour, variants) & horizontal flip', () => {
+    const def = { layers: [{ ox: -1, oy: -1, rows: ['KkQ'] }] };
+    const red = compileSprite(def, { base: resolvePalette('orc', 'tribal', '#ff0000') });
+    const blue = compileSprite(def, { base: resolvePalette('orc', 'tribal', '#0000ff') });
+    assert.deepEqual(px(red, 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(blue, 0, 0), [0, 0, 255, 255]);
+    assert.ok(px(red, 1, 0)[0] < 255 && px(red, 2, 0)[1] > 0, 'dark/light kingdom ramp derived');
+    assert.deepEqual(Object.keys(kingdomRamp('#123456')).sort(), Object.values(KINGDOM_CHARS).sort());
+    const over = compileSprite(def, { base: resolvePalette('orc', 'tribal', '#ff0000'), palette: { K: '#00ff00' } });
+    assert.deepEqual(px(over, 0, 0), [0, 255, 0, 255], 'per-call override wins');
+    // flip mirrors pixels around the anchor
+    const asym = compileSprite({ palette: { a: '#ff0000', b: '#00ff00' }, layers: [{ ox: -1, oy: 0, rows: ['ab.'] }] });
+    const f = compileSprite({ palette: { a: '#ff0000', b: '#00ff00' }, layers: [{ ox: -1, oy: 0, rows: ['ab.'] }] }, { flip: true });
+    assert.equal(f.w, 3); assert.equal(asym.ax, 1); assert.equal(f.ax, 2);
+    assert.deepEqual(px(f, 2, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(f, 1, 0), [0, 255, 0, 255]);
+    assert.deepEqual(px(f, 0, 0), [0, 0, 0, 0]);
+    assert.deepEqual(flipPixels(f).data, asym.data, 'double flip is identity');
+    // skiff: facing left is the mirror of facing right
+    const r = compileSkiff('elf', 1), l = compileSkiff('elf', -1);
+    assert.equal(l.ax, r.w - r.ax);
+    assert.deepEqual(px(l, l.w - 1 - 3, 2), px(r, 3, 2));
+});
+
+test('Sprite compiler: half-scale LOD dimensions, anchor, scale & box filter', () => {
+    const p = compileSprite({ palette: { a: '#ff0000', b: '#0000ff' }, layers: [{ ox: -2, oy: -3, rows: ['aabb.', 'aabb.', 'a....'] }] });
+    const lod = downsamplePixels(p);
+    assert.equal(lod.w, 3); assert.equal(lod.h, 2);
+    assert.equal(lod.ax, 1); assert.equal(lod.ay, 1.5);
+    assert.equal(lod.scale, 2);
+    assert.deepEqual(px(lod, 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(lod, 1, 0), [0, 0, 255, 255]);
+    assert.deepEqual(px(lod, 2, 0), [0, 0, 0, 0]);
+    assert.deepEqual(px(lod, 0, 1), [255, 0, 0, 64], 'partial coverage keeps colour, alpha = coverage');
+    const half = compileSprite({ scale: 0.5, palette: { a: '#fff' }, layers: [{ ox: 0, oy: 0, rows: ['aaaa', 'aaaa'] }] });
+    const hl = downsamplePixels(half);
+    assert.equal(hl.scale, 1, '32px art (scale 0.5) LOD is 16px (scale 1)');
+    assert.equal(hl.w * hl.scale, half.w * half.scale, 'same world width');
+});
+
+test('Sprite helpers: stacking layers, direction fallback, palettes & era bands', () => {
+    const body = { palette: { a: '#010101' }, layers: [{ ox: 0, oy: 0, rows: ['a'] }] };
+    const hat = { palette: { b: '#020202' }, layers: [{ ox: 0, oy: -1, rows: ['b'] }] };
+    const st = compileSprite(stackSprites(body, hat));
+    assert.equal(st.h, 2); assert.deepEqual(px(st, 0, 0), [2, 2, 2, 255]);
+    const set = { s: body, e: hat };
+    assert.deepEqual(pickDirection(set, 'w'), { def: hat, flip: true });
+    assert.deepEqual(pickDirection(set, 'n'), { def: body, flip: false });
+    for (const race of ['human', 'elf', 'dwarf', 'orc']) {
+        const pal = resolvePalette(race, 'classical', '#abcdef');
+        for (const ch of ['o', 'W', 'w', 'x', 'R', 'K', 'k', 'Q', 'G', 'g', 'N']) assert.ok(pal[ch], `${race} palette has ${ch}`);
+        for (const ramp of Object.values(RACE_PALETTES[race])) assert.equal(ramp.length, 3);
+    }
+    assert.equal(eraBand(1), 'tribal'); assert.equal(eraBand(4), 'classical'); assert.equal(eraBand(6), 'modern');
+    assert.notEqual(resolvePalette('human', 'modern').G, resolvePalette('human', 'tribal').G);
+});
+
+test('Ported sprites compile for every variant & sway frame and match the legacy recipes', () => {
+    for (const name of Object.keys(NATURE_SPRITES)) {
+        const nv = (NATURE_VARIANTS[name] || [{}]).length;
+        for (let v = 0; v < nv; v++) for (const sw of [-1, 0, 1]) {
+            const p = compileNature(name, v, sw);
+            assert.ok(p.w > 0 && p.h > 0 && p.data.length === p.w * p.h * 4, `${name}/${v}/${sw}`);
+        }
+    }
+    // Pine: legacy fillRect('#7de0a8', cx - 1, cy - 14, 2, 2) and trunk '#5c3d28' at (cx - 2, cy + 1) (rows above it are covered by foliage)
+    const pine = compileNature('pine');
+    assert.deepEqual(px(pine, pine.ax - 1, pine.ay - 14), [0x7d, 0xe0, 0xa8, 255]);
+    assert.deepEqual(px(pine, pine.ax - 2, pine.ay + 1), [0x5c, 0x3d, 0x28, 255]);
+    // Cherry canopy sways, trunk does not
+    const c0 = compileNature('cherry', 0, 0), c1 = compileNature('cherry', 0, 1);
+    assert.deepEqual(px(c1, c1.ax - 1, c1.ay), px(c0, c0.ax - 1, c0.ay), 'trunk anchored');
+    assert.deepEqual(px(c1, c1.ax + 1 - 5, c1.ay - 11), [0xff, 0xf0, 0xf5, 255], 'canopy highlight shifted by +1');
+    // Season swap on the bush; berries only outside winter
+    const summer = compileNature('bush', 1), winter = compileNature('bush', 3);
+    assert.notDeepEqual(px(summer, summer.ax, summer.ay), px(winter, winter.ax, winter.ay));
+    assert.deepEqual(px(summer, summer.ax - 2, summer.ay - 1), [0xe6, 0x39, 0x46, 255]);
+    assert.notDeepEqual(px(winter, winter.ax - 2, winter.ay - 1), [0xe6, 0x39, 0x46, 255]);
+    const ruin = compileBuilding('ruin');
+    assert.deepEqual(px(ruin, ruin.ax + 2, ruin.ay + 8), [0x6c, 0x58, 0x4c, 255]);
+    const dw = compileSkiff('dwarf', 1);
+    assert.deepEqual(px(dw, dw.ax + 1, dw.ay - 8), [...parseColor(VESSEL_SPECS.dwarf.sail)], 'race sail swap');
+});
+
+test('Sprite atlas packs lazily, caches by key, evicts within limits (Node, fake canvas)', () => {
+    let canvases = 0;
+    const fakeCanvas = (w, h) => { canvases++; return { width: w, height: h, getContext: () => ({ putPixels() {} }) }; };
+    const atlas = new SpriteAtlas({ pageSize: 64, maxPages: 2, createCanvas: fakeCanvas });
+    let builds = 0;
+    const sprite = (w, h) => () => { builds++; return { w, h, ax: 0, ay: 0, scale: 1, data: new Uint8ClampedArray(w * h * 4) }; };
+    const k = spriteKey('tree', 'human', 'tribal', '#fff', 0);
+    const a = atlas.get(k, sprite(30, 30));
+    const b = atlas.get(k, sprite(30, 30));
+    assert.equal(a, b); assert.equal(builds, 1, 'built once');
+    assert.equal(canvases, 0 + 1, 'first page created lazily');
+    const c = atlas.get('other', sprite(30, 30));
+    assert.equal(c.canvas, a.canvas); assert.ok(c.sx >= a.sx + a.w, 'packed beside, with gutter');
+    for (let i = 0; i < 12; i++) atlas.get('fill' + i, sprite(30, 30));
+    assert.ok(atlas.pages.length <= 2, 'page limit respected');
+    assert.ok(atlas.generation >= 1, 'eviction reset happened');
+    assert.equal(atlas.get('empty', () => null), null, 'empty builds cached as null');
+    const big = atlas.get('big', sprite(100, 10));
+    assert.equal(big.sx, 0, 'oversized sprite gets its own canvas');
+    const lod = atlas.getLod('lod', sprite(8, 6));
+    assert.equal(lod.w, 4); assert.equal(lod.scale, 2);
+});
+
+test('World pass draws in bottom-edge order with stable ties', () => {
+    const pass = new WorldPass();
+    const log = [];
+    const kind = pass.register('t', (ctx, ref) => log.push(ref));
+    const ctx = { drawImage: (c, sx) => log.push('sprite' + sx), globalAlpha: 1 };
+    pass.begin();
+    pass.add(kind, 30, 'c');
+    pass.add(kind, 10, 'a1');
+    pass.addSprite({ canvas: null, sx: 7, sy: 0, w: 1, h: 1, ax: 0, ay: 0, scale: 1 }, 0, 0, 20);
+    pass.add(kind, 10, 'a2');
+    pass.flush(ctx);
+    assert.deepEqual(log, ['a1', 'a2', 'sprite7', 'c']);
+    assert.equal(pass.size, 0);
+    assert.equal(footprintSortY(3, 16, 1), 56);
+    assert.equal(footprintSortY(3, 16, 2), 72);
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
