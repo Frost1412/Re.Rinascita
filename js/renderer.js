@@ -16,6 +16,7 @@ import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.
 import { compileBuilding } from './art/sprites/buildings.js';
 import { compileSkiff } from './art/sprites/vessels.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
+import { PeopleRenderer } from './render/characterSprites.js';
 
 const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ff99ac', '#a8dadc', '#f4a261'];
 
@@ -75,6 +76,7 @@ export class Renderer {
         this._buildingTiles = new Set();
         this._entRecs = [];
         this._entCount = 0;
+        this.people = new PeopleRenderer(); // civilised people: procedural layered sprites
         this.KIND_BUILDING = this.pass.register('building', (ctx, b, px, py, v) => this._drawBuilding(ctx, b, v, px, py));
         this.KIND_VESSEL = this.pass.register('vessel', (ctx, s) => this._drawVessel(ctx, s));
         this.KIND_ENTITY = this.pass.register('entity', (ctx, rec) => this._drawEntityBody(ctx, rec));
@@ -2689,6 +2691,8 @@ export class Renderer {
         const frameDt = Math.min(0.05, Math.max(0.008, this._lastInterpTime !== undefined ? (nowTs - this._lastInterpTime) : 0.016));
         this._lastInterpTime = nowTs;
         const blend = 1 - Math.exp(-frameDt * 12);
+        const people = this.people;
+        people.beginFrame(this, pass, recs, this._entCount, elapsedTime);
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
             if (e.onVesselId != null) continue; // Physically aboard a ship! (handles both null & undefined safely)
@@ -2707,20 +2711,35 @@ export class Renderer {
             if (wx < bounds.left - ts || wx > bounds.right + ts || wy < bounds.top - ts || wy > bounds.bottom + ts) {
                 continue;
             }
+            const civilized = e.raceDef?.isCivilized;
+            if (civilized && !e.isAlive()) {
+                people.noteDeath(e, elapsedTime);
+                continue;
+            }
             let rec = recs[n];
-            if (!rec) rec = recs[n] = { e: null, wx: 0, wy: 0, bob: 0 };
+            if (!rec) rec = recs[n] = { e: null, wx: 0, wy: 0, bob: 0, lift: 0, pentry: null };
             rec.e = e;
             n++;
+            if (civilized) {
+                if (people.collect(this, pass, rec, ai, elapsedTime, this._entHovered, this._entFocused)) continue;
+            } else {
+                rec.lift = 0;
+            }
             // Depth key: the feet (ties with a prop / building on the same tile resolve in front of it)
             pass.add(this.KIND_ENTITY, Math.round(wy), rec);
         }
         for (let i = n; i < this._entCount; i++) recs[i].e = null;
         this._entCount = n;
+        people.atlas.flushUploads();
     }
 
     /** One entity (contact shadow, sprite and attached effects); called by the world pass in depth order. */
     _drawEntityBody(ctx, rec) {
         const e = rec.e;
+        if (e.raceDef?.isCivilized) {
+            this.people.drawBody(this, ctx, rec);
+            return;
+        }
         const ai = this._entAi;
         const elapsedTime = this._entTime;
         const hovered = this._entHovered;
@@ -2973,7 +2992,8 @@ export class Renderer {
         const focused = this._entFocused;
         const recs = this._entRecs;
         for (let i = 0; i < this._entCount; i++) {
-            const { e, wx, wy, bob } = recs[i];
+            const { e, wx, wy: footY, bob } = recs[i];
+            const wy = footY - (recs[i].lift || 0); // people sprites are taller than the legacy 16px ones
             const isHovered = hovered && e.id === hovered.id;
             const isFocused = focused && e.id === focused.id;
             // Crisp readable Micro-Intent Icons when zoomed close (>= 1.3x)
@@ -3051,6 +3071,11 @@ export class Renderer {
         actx.save();
         actx.translate(Math.round(w / 2), Math.round(h / 2 + (e.race === RaceId.CRABZILLA ? 6 : e.race === RaceId.CRAB ? 4 : 9)));
         actx.scale(scale, scale);
+        if (e.raceDef?.isCivilized) {
+            actx.restore();
+            this.people.drawAvatar(actx, e, ai, w, h);
+            return;
+        }
         this._drawSingleEntitySprite(actx, e, 0, 0, 0, 0, e.state === EntityState.DEFEND, ai, 0, performance.now() / 1000, true);
         actx.restore();
     }

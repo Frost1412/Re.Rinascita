@@ -31,6 +31,8 @@ import { NATURE_SPRITES, NATURE_VARIANTS, compileNature } from '../js/art/sprite
 import { compileSkiff } from '../js/art/sprites/vessels.js';
 import { compileBuilding } from '../js/art/sprites/buildings.js';
 import { WorldPass, footprintSortY } from '../js/render/worldPass.js';
+import { composePerson, compilePerson, compileStatusIcon, figureHeight, posePlan, personPalette, rotatePart, TOOLS as PERSON_TOOLS, ANIM_FRAMES, WORK_KINDS, CARRY_ITEMS, STATUS_ICONS, PERSON_RACES, AGES, FEET_Y } from '../js/art/sprites/people.js';
+import { facingFromVector, selectPose, workKindFor, carryFor, weaponFor, statusFor, poseCode, lookKey, lookForEntity } from '../js/render/characterSprites.js';
 
 let passed = 0;
 let failed = 0;
@@ -2532,6 +2534,192 @@ test('World pass draws in bottom-edge order with stable ties', () => {
     assert.equal(pass.size, 0);
     assert.equal(footprintSortY(3, 16, 1), 56);
     assert.equal(footprintSortY(3, 16, 2), 72);
+});
+
+console.log('\n=== CHARACTER SPRITES ===');
+
+const pLook = (race, role = 'worker', outfit = 'laborer', age = 'adult', o = {}) => ({
+    race, era: o.era || 'classical', role, outfit, age, variant: o.variant ?? 0, gender: o.gender || 'm',
+    weapon: o.weapon ?? (role === 'soldier' ? 'sword' : role === 'leader' ? 'scepter' : null), color: o.color || '#3a86ff',
+});
+const solidRows = (def) => {
+    const L = def.layers[0];
+    let top = Infinity, bottom = -Infinity;
+    L.rows.forEach((row, j) => { if (/[^.a]/.test(row.replace(/[pL]/g, '.'))) { top = Math.min(top, L.oy + j); bottom = Math.max(bottom, L.oy + j); } });
+    return { top, bottom, h: bottom - top + 1 };
+};
+
+test('Person heights follow the scale guide (adult 0.9 tile, child 0.6, dwarf 0.7, elf 1.0, orc 1.05)', () => {
+    assert.equal(figureHeight('human'), 28);
+    assert.equal(figureHeight('elf'), 32);
+    assert.equal(figureHeight('dwarf'), 22);
+    assert.equal(figureHeight('orc'), 34);
+    assert.equal(figureHeight('human', 'child'), 19);
+    assert.ok(figureHeight('human', 'elder') < 28);
+    // the painted, outlined standing figure (no headgear) matches the metric, feet on FEET_Y
+    for (const race of PERSON_RACES) {
+        const r = solidRows(composePerson(pLook(race), { anim: 'idle', frame: 0, dir: 's' }));
+        assert.equal(r.h, figureHeight(race), race);
+        assert.equal(r.bottom, FEET_Y + 1, `${race} feet outline on the ground line`);
+    }
+});
+
+test('Layer stacking: one trimmed layer, scale 0.5, frame fits 16x32-class bounds, outline is brown ink', () => {
+    for (const race of PERSON_RACES) for (const age of AGES) for (const dir of ['s', 'n', 'e']) {
+        const def = composePerson(pLook(race, 'worker', 'laborer', age), { anim: 'walk', frame: 1, dir });
+        assert.equal(def.scale, 0.5);
+        assert.equal(def.layers.length, 1);
+        const L = def.layers[0];
+        assert.ok(L.rows.every((r) => r.length === L.rows[0].length), 'rectangular rows');
+        assert.ok(L.rows[0].length <= 20 && L.rows.length <= 40, `${race}/${age}/${dir} ${L.rows[0].length}x${L.rows.length}`);
+        assert.ok(L.rows.join('').includes('o'), 'has outline');
+    }
+    const px = compilePerson(pLook('human'), { anim: 'idle', frame: 0, dir: 's' }, resolvePalette('human', 'classical', '#3a86ff'));
+    let ink = 0, black = 0;
+    for (let i = 0; i < px.data.length; i += 4) {
+        if (px.data[i + 3] !== 255) continue;
+        if (px.data[i] === 0x2b && px.data[i + 1] === 0x1d && px.data[i + 2] === 0x14) ink++;
+        if (px.data[i] === 0 && px.data[i + 1] === 0 && px.data[i + 2] === 0) black++;
+    }
+    assert.ok(ink > 40);
+    assert.equal(black, 0);
+});
+
+test('Every race x role x age x direction x animation frame composes and compiles', () => {
+    const roles = [['worker', 'farmer', null], ['soldier', 'vanguard', 'sword'], ['soldier', 'archer', 'bow'], ['soldier', 'cavalry', 'spear'], ['scout', 'scout', null], ['leader', 'leader', 'scepter']];
+    let n = 0;
+    for (const race of [...PERSON_RACES, 'goblin']) for (const [role, outfit, weapon] of roles) for (const age of AGES) for (const dir of ['s', 'n', 'e', 'w']) {
+        for (const [anim, count] of Object.entries(ANIM_FRAMES)) {
+            for (let f = 0; f < count; f++) {
+                const pose = { anim, frame: f, dir, kind: anim === 'work' ? WORK_KINDS[f % 5] : null, weapon: anim === 'attack' ? (weapon || 'club') : undefined, carry: anim === 'walk' ? CARRY_ITEMS[f] : null };
+                const look = pLook(race, role, outfit, age, { weapon });
+                const px = compilePerson(look, pose, resolvePalette(race in RACE_PALETTES ? race : 'human', 'classical', '#e63946'));
+                assert.ok(px.w > 0 && px.h > 0 && px.data.length === px.w * px.h * 4);
+                n++;
+            }
+        }
+    }
+    assert.ok(n > 2000);
+});
+
+test('Kingdom colour reaches the sprite through the palette swap (K band)', () => {
+    const look = pLook('human', 'soldier', 'vanguard');
+    const def = composePerson(look, { anim: 'idle', frame: 0, dir: 's' });
+    assert.ok(def.layers[0].rows.join('').includes(KINGDOM_CHARS.mid));
+    const count = (color) => {
+        const px = compilePerson(look, { anim: 'idle', frame: 0, dir: 's' }, resolvePalette('human', 'classical', color));
+        const [r, g, b] = parseColor(color);
+        let k = 0;
+        for (let i = 0; i < px.data.length; i += 4) if (px.data[i] === r && px.data[i + 1] === g && px.data[i + 2] === b) k++;
+        return k;
+    };
+    assert.ok(count('#e63946') > 5);
+    assert.equal(count('#e63946'), count('#2ec4b6'));
+});
+
+test('Palette keys: per-look overrides are cached, stable and vary by variant / age / era', () => {
+    const a = personPalette(pLook('human'));
+    assert.equal(a, personPalette(pLook('human')));
+    assert.notEqual(personPalette(pLook('human', 'worker', 'laborer', 'adult', { variant: 1 })).h, a.h);
+    assert.notEqual(personPalette(pLook('human', 'worker', 'laborer', 'elder')).h, a.h);
+    assert.notEqual(personPalette(pLook('human', 'worker', 'laborer', 'adult', { era: 'modern' }))['5'], a['5']);
+    const k1 = lookKey({ ...pLook('orc'), color: '#e63946' });
+    assert.equal(k1, lookKey({ ...pLook('orc'), color: '#e63946' }));
+    assert.notEqual(k1, lookKey({ ...pLook('orc'), color: '#3a86ff' }));
+    assert.notEqual(k1, lookKey({ ...pLook('orc', 'worker', 'laborer', 'child') , color: '#e63946' }));
+    // pose codes are unique across the pose space
+    const seen = new Set();
+    for (let a2 = 0; a2 < 7; a2++) for (let f = 0; f < 4; f++) for (const d of ['s', 'e', 'n', 'w']) for (const k of [null, ...WORK_KINDS]) for (const c of [null, ...CARRY_ITEMS]) for (const at of [false, true]) {
+        seen.add(poseCode(['idle', 'walk', 'work', 'attack', 'hurt', 'death', 'sleep'][a2], f, d, k, c, at));
+    }
+    assert.equal(seen.size, 7 * 4 * 4 * 6 * 7 * 2);
+});
+
+test('Facing from the movement vector: 4 directions, hysteresis on diagonals, kept when idle', () => {
+    assert.equal(facingFromVector(1, 0, 's'), 'e');
+    assert.equal(facingFromVector(-1, 0.1, 's'), 'w');
+    assert.equal(facingFromVector(0.1, 1, 'e'), 's');
+    assert.equal(facingFromVector(0, -1, 'e'), 'n');
+    assert.equal(facingFromVector(1, 1, 's'), 's');
+    assert.equal(facingFromVector(1, 1, 'e'), 'e');
+    assert.equal(facingFromVector(1, 1, 'n'), 'e');
+    assert.equal(facingFromVector(0, 0, 'w'), 'w');
+});
+
+test('Frame selection by state: walk 4, idle 2 (blink), work 4, attack 3, hurt, sleep, death 3', () => {
+    const base = { state: EntityState.IDLE, moving: false, t: 0, id: 0 };
+    const frames = (s, n = 400) => { const set = new Set(); for (let i = 0; i < n; i++) { const p = selectPose({ ...s, t: i / 60 }); set.add(p.anim + p.frame); } return set; };
+    assert.deepEqual([...frames({ ...base, moving: true })].sort(), ['walk0', 'walk1', 'walk2', 'walk3']);
+    assert.deepEqual([...frames(base)].sort(), ['idle0', 'idle1']);
+    assert.deepEqual([...frames({ ...base, state: EntityState.GATHER, atWork: true })].sort(), ['work0', 'work1', 'work2', 'work3']);
+    assert.deepEqual([...frames({ ...base, state: EntityState.GATHER, atWork: false })].sort(), ['idle0', 'idle1']);
+    assert.deepEqual([...frames({ ...base, state: EntityState.DEFEND })].sort(), ['attack0', 'attack1', 'attack2']);
+    assert.deepEqual(selectPose({ ...base, hurt: true, state: EntityState.DEFEND }), { anim: 'hurt', frame: 0 });
+    assert.deepEqual(selectPose({ ...base, state: EntityState.REST, restReason: 'sleep' }), { anim: 'sleep', frame: 0 });
+    assert.equal(selectPose({ ...base, state: EntityState.REST, restReason: 'sleep', moving: true }).anim, 'walk');
+    assert.deepEqual([0, 0.2, 1].map((d) => selectPose({ dead: true, deathT: d }).frame), [0, 1, 2]);
+    // LOD halves the walk / work cycles and freezes idle
+    assert.deepEqual([...frames({ ...base, moving: true, lod: true })].sort(), ['walk0', 'walk2']);
+    assert.deepEqual([...frames({ ...base, lod: true })], ['idle0']);
+});
+
+test('Held tool / carried item / weapon / status icon mapping', () => {
+    const tile = (type, extra = {}) => ({ type, isWater: () => type === TileType.SHALLOW_WATER || type === TileType.WATER, ...extra });
+    assert.equal(workKindFor(EntityState.BUILD, null, null), 'build');
+    assert.equal(workKindFor(EntityState.GATHER, 'wood', tile(TileType.FOREST)), 'chop');
+    assert.equal(workKindFor(EntityState.GATHER, 'iron', tile(TileType.MOUNTAIN)), 'dig');
+    assert.equal(workKindFor(EntityState.GATHER, 'food', tile(TileType.SHALLOW_WATER, { resource: 'fish' })), 'fish');
+    assert.equal(workKindFor(EntityState.GATHER, 'food', tile(TileType.GRASS)), 'harvest');
+    assert.equal(posePlan({ anim: 'work', frame: 0, dir: 'e', kind: 'chop' }).tool, 'axe');
+    assert.equal(posePlan({ anim: 'work', frame: 0, dir: 'e', kind: 'fish' }).tool, 'rod');
+    assert.equal(carryFor({ wood: 0, stone: 0, food: 0, herb: 0 }), null);
+    assert.equal(carryFor({ wood: 4, stone: 1, food: 0 }), 'wood');
+    assert.equal(carryFor({ food: 3 }, 'fisher'), 'fish');
+    assert.equal(carryFor({ food: 3 }, 'farmer'), 'grain');
+    assert.equal(carryFor({ iron: 2, gold: 2, stone: 3 }), 'ore');
+    assert.equal(weaponFor('soldier', 'archer', 'classical'), 'bow');
+    assert.equal(weaponFor('soldier', 'vanguard', 'tribal'), 'club');
+    assert.equal(weaponFor('soldier', 'vanguard', 'modern'), 'sword');
+    assert.equal(weaponFor('worker', 'miner', 'classical'), null);
+    assert.equal(weaponFor('worker', 'miner', 'classical', true), 'pick');
+    assert.equal(weaponFor('leader', 'leader', 'classical', true), 'sword');
+    const e = { state: EntityState.REST, memory: { restReason: 'sleep' }, hp: 10, maxHp: 100, hunger: 90, routedTimer: 0 };
+    assert.equal(statusFor(e), 'sleep');
+    assert.equal(statusFor({ ...e, memory: { restReason: 'flee' } }), 'flee');
+    assert.equal(statusFor({ ...e, state: EntityState.IDLE }), 'hurt');
+    assert.equal(statusFor({ ...e, state: EntityState.IDLE, hp: 100 }), 'hungry');
+    assert.equal(statusFor({ ...e, state: EntityState.IDLE, hp: 100, hunger: 0 }), null);
+    for (const id of STATUS_ICONS) assert.ok(compileStatusIcon(id).w > 0);
+    // tools rotate about their grip: the grip pixel stays at the origin
+    for (const [id, t] of Object.entries(PERSON_TOOLS)) {
+        for (const deg of [0, 45, 90, 135]) {
+            const cells = rotatePart(t, deg);
+            assert.ok(cells.some((c) => c.x === 0 && c.y === 0), `${id}@${deg}`);
+        }
+    }
+});
+
+test('Entity look: role / age / era / kingdom colour from the live entity', () => {
+    const w = new World(30, 30, 16);
+    w.generate('continents', 7);
+    const v = new Village('orc', 10, 10, w);
+    v.techLevel = 6;
+    const fakeAi = { getVillage: (id) => (id === v.id ? v : null) };
+    const e = new Entity(RaceId.ORC, 10, 10, v.id);
+    e.role = 'soldier';
+    e.unitClass = 'archer';
+    e.age = e.maxAge * 0.5;
+    const look = lookForEntity(e, fakeAi);
+    assert.equal(look.era, 'modern');
+    assert.equal(look.color, v.color);
+    assert.equal(look.weapon, 'bow');
+    assert.equal(look.age, 'adult');
+    assert.equal(look, lookForEntity(e, fakeAi), 'interned');
+    e.age = 0;
+    const child = lookForEntity(e, fakeAi);
+    assert.equal(child.age, 'child');
+    assert.equal(child.role, 'worker');
+    assert.equal(child.weapon, null);
 });
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
