@@ -29,7 +29,6 @@ import { SpriteAtlas, spriteKey } from '../js/art/spriteAtlas.js';
 import { resolvePalette, kingdomRamp, eraBand, KINGDOM_CHARS, RACE_PALETTES } from '../js/art/palettes.js';
 import { NATURE_SPRITES, NATURE_VARIANTS, compileNature } from '../js/art/sprites/nature.js';
 import { compileSkiff } from '../js/art/sprites/vessels.js';
-import { compileBuilding } from '../js/art/sprites/buildings.js';
 import { WorldPass, footprintSortY } from '../js/render/worldPass.js';
 import { composePerson, compilePerson, compileStatusIcon, figureHeight, posePlan, personPalette, rotatePart, TOOLS as PERSON_TOOLS, ANIM_FRAMES, WORK_KINDS, CARRY_ITEMS, STATUS_ICONS, PERSON_RACES, AGES, FEET_Y } from '../js/art/sprites/people.js';
 import { facingFromVector, selectPose, workKindFor, carryFor, weaponFor, statusFor, poseCode, lookKey, lookForEntity } from '../js/render/characterSprites.js';
@@ -2756,8 +2755,6 @@ test('Ported sprites compile for every variant & sway frame and match the legacy
     assert.notDeepEqual(px(summer, summer.ax, summer.ay), px(winter, winter.ax, winter.ay));
     assert.deepEqual(px(summer, summer.ax - 2, summer.ay - 1), [0xe6, 0x39, 0x46, 255]);
     assert.notDeepEqual(px(winter, winter.ax - 2, winter.ay - 1), [0xe6, 0x39, 0x46, 255]);
-    const ruin = compileBuilding('ruin');
-    assert.deepEqual(px(ruin, ruin.ax + 2, ruin.ay + 8), [0x6c, 0x58, 0x4c, 255]);
     const dw = compileSkiff('dwarf', 1);
     assert.deepEqual(px(dw, dw.ax + 1, dw.ay - 8), [...parseColor(VESSEL_SPECS.dwarf.sail)], 'race sail swap');
 });
@@ -2988,6 +2985,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
     assert.equal(child.weapon, null);
 });
 (await import('./p4Sprites.mjs')).default(test);
+(await import('./p6Buildings.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
