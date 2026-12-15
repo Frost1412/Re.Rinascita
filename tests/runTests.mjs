@@ -1187,6 +1187,139 @@ test('v27.0 Split Wildlife Budget, Eternal Corral Ranching, Real Hunting & Wildl
     assert.deepStrictEqual(aiLoaded.checkInvariants(), [], 'Loaded world after v27.0 ranching/hunting must pass all invariants');
 });
 
+test('v28.0 Mandatory Town Hall Demolition, Direct Land Annexation, Tribe A Buildings & Peace Mutual Aid', () => {
+    // 1. Mandatory Town Hall demolition: captureProgress stays 0 while defender Town Hall still stands!
+    const w = new World(60, 40, 16);
+    for (let y = 0; y < 40; y++) {
+        for (let x = 0; x < 60; x++) {
+            const t = w.getTile(x, y);
+            t.type = TileType.GRASS;
+            t.zoneOwner = null;
+            t.paved = 0;
+        }
+    }
+    const ai = new AISystem(w, new AudioEngine());
+    const orc = new Village('orc', 10, 20, w);
+    const human = new Village('human', 26, 20, w); // dist = 16 <= 28 -> Direct Land Annexation!
+    orc.setRelation(human.id, 'war');
+    human.setRelation(orc.id, 'war');
+    ai.villages.push(orc, human);
+    ai.villageMap.set(orc.id, orc);
+    ai.villageMap.set(human.id, human);
+
+    const oLeader = new Entity('orc', 10, 20, orc.id);
+    oLeader.role = 'leader';
+    ai.entities.push(oLeader); ai.entityMap.set(oLeader.id, oLeader);
+
+    // Put 5 Orc attackers inside Human plaza while Human TOWN_HALL still has full HP -> captureProgress MUST stay 0!
+    for (let i = 0; i < 5; i++) {
+        const s = new Entity('orc', 25 + (i % 3), 19 + Math.floor(i / 3), orc.id);
+        s.age = s.maxAge * 0.3;
+        s.role = 'soldier';
+        ai.entities.push(s); ai.entityMap.set(s.id, s);
+    }
+    const humanHall = human.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+    for (let i = 0; i < 4; i++) {
+        const hc = new Entity('human', 28, 22, human.id);
+        hc.age = hc.maxAge * 0.3;
+        hc.role = 'worker';
+        ai.entities.push(hc); ai.entityMap.set(hc.id, hc);
+    }
+
+    for (let i = 0; i < 4; i++) ai.step(0.2);
+    assert.ok(humanHall.hp > 0, 'Sanity check: Town Hall still has HP');
+    assert.strictEqual(human.captureProgress, 0, 'Cannot capture city while enemy Town Hall is still intact!');
+
+    // Now smash Human's Town Hall -> captureProgress rises to 100% -> Orc directly annexes all Human land!
+    const humanTileKeys = Array.from(human.tiles);
+    humanHall.takeDamage(humanHall.maxHp + 50);
+    for (let i = 0; i < 30; i++) {
+        ai.step(0.25);
+        if (human.annexedInto === orc.id) break;
+    }
+    assert.strictEqual(human.annexedInto, orc.id, 'Nearby defeated village must be directly annexed into conqueror');
+    assert.strictEqual(ai.villageMap.has(human.id), false, 'Annexed village shell must be removed cleanly');
+    for (const k of humanTileKeys) {
+        const [tx, ty] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(tx, ty).zoneOwner, orc.id, `Annexed tile ${k} must transfer zoneOwner to Tribe A (orc)`);
+    }
+    assert.ok(orc.buildings.some((b) => b.styleRace === 'orc' && !b.constructed), 'Conqueror must stamp Tribe A blueprints on annexed land');
+    assert.strictEqual(orc.buildings.filter((b) => b.type === BuildingType.TOWN_HALL).length, 1, 'Annexed village must not leave a duplicate Town Hall');
+    assert.deepStrictEqual(ai.checkInvariants(), [], 'Direct annexation must satisfy every world invariant');
+
+    // 2. Distant Province Conversion (> 28 tiles): old Town Hall demolished, v.race becomes captor.race, new Tribe A Town Hall blueprint placed + SaveManager preserves styleRace!
+    const dwarf = new Village('dwarf', 48, 20, w); // dist from orc(10,20) = 38 > 28 -> Province Conversion!
+    dwarf.setRelation(orc.id, 'war');
+    orc.setRelation(dwarf.id, 'war');
+    ai.villages.push(dwarf);
+    ai.villageMap.set(dwarf.id, dwarf);
+    const oldDwarfHall = dwarf.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+    const oldDwarfHallId = oldDwarfHall.id;
+    const oldHouse = new Building(BuildingType.HOUSE, 44, 18, dwarf.id, true);
+    dwarf.buildings.push(oldHouse);
+    occupyFootprint(w, oldHouse);
+    ai._conquerVillage(dwarf, orc, []);
+    assert.strictEqual(dwarf.race, 'orc', 'Distant province must adopt conqueror race for future architecture & roads');
+    const newDwarfHall = dwarf.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+    assert.ok(newDwarfHall && newDwarfHall.id !== oldDwarfHallId && !newDwarfHall.constructed && newDwarfHall.styleRace === 'orc', 'Province must replace demolished Town Hall with a new unconstructed Tribe A Town Hall blueprint');
+    assert.strictEqual(oldHouse.styleRace, 'dwarf', 'Intact captured heritage buildings remember original racial style');
+
+    const saved = SaveManager.serialize({ world: w, ai, camera: { fitToWorld() {} } });
+    const w2 = new World(60, 40, 16);
+    const ai2 = new AISystem(w2, new AudioEngine());
+    SaveManager.deserialize({ world: w2, ai: ai2, camera: { fitToWorld() {} } }, JSON.parse(JSON.stringify(saved)));
+    const d2 = ai2.villages.find((v) => v.race === 'orc' && v.buildings.some((b) => b.styleRace === 'dwarf'));
+    assert.ok(d2, 'SaveManager must preserve building.styleRace across save/load');
+    assert.deepStrictEqual(ai2.checkInvariants(), [], 'Province conversion + SaveManager must pass all invariants');
+
+    // 3. Peace Treaty & Allied Mutual Aid + Joint Builders + Peace Connector Road!
+    const w3 = new World(50, 40, 16);
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 50; x++) { w3.getTile(x, y).type = TileType.GRASS; w3.getTile(x, y).paved = 0; }
+    const ai3 = new AISystem(w3, new AudioEngine());
+    const allyA = new Village('human', 10, 20, w3);
+    const allyB = new Village('elf', 28, 20, w3);
+    allyA.setRelation(allyB.id, 'peace');
+    allyB.setRelation(allyA.id, 'peace');
+    allyA.adjustTrust(allyB.kingdomId, 60);
+    allyB.adjustTrust(allyA.kingdomId, 60);
+    allyA.resources.food = 80;
+    allyA.resources.wood = 80;
+    allyA.resources.stone = 60;
+    allyB.resources.food = 4;
+    allyB.resources.wood = 4;
+    allyB.resources.stone = 2;
+    const bpB = new Building(BuildingType.HOUSE, 25, 18, allyB.id, false);
+    allyB.buildings.push(bpB);
+    occupyFootprint(w3, bpB);
+    ai3.villages.push(allyA, allyB);
+    ai3.villageMap.set(allyA.id, allyA);
+    ai3.villageMap.set(allyB.id, allyB);
+
+    for (let i = 0; i < 4; i++) {
+        const wkr = new Entity('human', 26, 19, allyA.id); // Builders ready near border!
+        wkr.age = wkr.maxAge * 0.3;
+        wkr.role = i === 0 ? 'leader' : 'worker';
+        wkr.profession = 'builder';
+        ai3.entities.push(wkr); ai3.entityMap.set(wkr.id, wkr);
+    }
+    const bCit = new Entity('elf', 28, 20, allyB.id);
+    bCit.role = 'leader';
+    ai3.entities.push(bCit); ai3.entityMap.set(bCit.id, bCit);
+
+    ai3._updatePeaceMutualAid();
+    assert.ok(allyB.resources.food >= 18 && allyB.resources.wood >= 16, 'Peaceful partner A must send food & wood aid to needy partner B');
+    const alliedBuilders = ai3.entities.filter((e) => e.villageId === allyA.id && e.target?.kind === 'ally_build' && e.target.villageId === allyB.id);
+    assert.ok(alliedBuilders.length >= 1, 'Ally A must dispatch builders (ally_build) to help finish Ally B blueprint');
+    for (let s = 0; s < 30; s++) {
+        for (const ab of alliedBuilders) ab.update(0.4, ai3);
+        if (bpB.constructed) break;
+    }
+    assert.strictEqual(bpB.constructed, true, 'Dispatched allied builders from Tribe A must finish building Tribe B structure');
+    let roadCount = 0;
+    for (let x = 11; x < 28; x++) if (w3.getTile(x, 20).paved > 0) roadCount++;
+    assert.ok(roadCount >= 3, 'Nearby peaceful partners must pave connecting peace roads between cities');
+});
+
 // ===================== Lifecycle & invariant regressions (logic-review phase 2) =====================
 
 /** Flat all-grass world with an AISystem and the given villages registered. */

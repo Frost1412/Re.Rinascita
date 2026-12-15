@@ -6,7 +6,7 @@
 import { TileType } from './config.js';
 import { RACES, RaceId, MEAT_FAUNA_RACES } from './race.js';
 const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
-import { BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
+import { Building, BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, occupyFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
 import { Village } from './village.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
@@ -734,6 +734,8 @@ export class AISystem {
                         }
                     });
                     if (captor && conquerors.length > 0) {
+                        const oldHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+                        if (oldHall && !oldHall.ruined) oldHall.takeDamage(oldHall.maxHp + 10);
                         const garrison = conquerors.slice(0, Math.min(4, Math.max(2, Math.floor(conquerors.length * 0.35))));
                         for (const g of garrison) {
                             g.villageId = v.id;
@@ -1036,15 +1038,12 @@ export class AISystem {
                     }
                 });
 
-                const canCapture = attackersInCore > 0 && (
-                    hallDown ||
-                    (attackersInCore >= 3 && attackersInCore >= defendersInCore * 1.6 && liveCoreTowers === 0) ||
-                    (defendersInCore === 0 && attackersInCore >= 2 && liveCoreTowers === 0)
-                );
+                // Mandatory Town Hall demolition: city cannot be captured while its Town Hall still stands!
+                const canCapture = attackersInCore > 0 && hallDown;
 
                 if (canCapture && leadCaptor && leadCaptor.id !== v.id) {
                     v.capturingKingdomId = leadCaptor.kingdomId;
-                    const rate = (hallDown ? 18 : 10) + attackersInCore * 2.2;
+                    const rate = 16 + attackersInCore * 2.5;
                     v.captureProgress = Math.min(100, (v.captureProgress || 0) + rate * dt);
                 } else {
                     v.captureProgress = Math.max(0, (v.captureProgress || 0) - 6.5 * dt);
@@ -1053,6 +1052,7 @@ export class AISystem {
 
                 if (v.captureProgress >= 100 && leadCaptor && leadCaptor.id !== v.id) {
                     this._conquerVillage(v, leadCaptor, members);
+                    if (v.annexedInto != null) continue;
                 }
             } else {
                 v.captureProgress = Math.max(0, (v.captureProgress || 0) - 10 * dt);
@@ -1274,6 +1274,7 @@ export class AISystem {
             this._spawnAmbientOceanPredators();
             this._updateWildlifeEcosystem();
             this._updateCorralRanching();
+            this._updatePeaceMutualAid();
             this._runEngineeringAndCaravans();
         }
         this._updateVessels(dt);
@@ -2426,6 +2427,9 @@ export class AISystem {
                     b.adjustTrust(a.kingdomId, delta);
                     const tier = a.getRelationTier(b.kingdomId);
                     if (prevTier === 'war' && tier !== 'war') {
+                        // Ensure newly signed peace treaty grants baseline cooperation trust (>= 12) for mutual aid!
+                        if (a.getTrust(b.kingdomId) < 12) a.adjustTrust(b.kingdomId, 12 - a.getTrust(b.kingdomId));
+                        if (b.getTrust(a.kingdomId) < 12) b.adjustTrust(a.kingdomId, 12 - b.getTrust(a.kingdomId));
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
                         this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
@@ -2602,9 +2606,154 @@ export class AISystem {
         return best;
     }
 
-    /** Completes a city conquest: transfers sovereignty, assimilates civilians, repairs Town Hall & awards spoils! */
+    /** Returns true if villages A and B share adjacent borders or sit within `maxDist` tiles on the same landmass. */
+    _bordersTouchOrNear(a, b, maxDist = 28) {
+        if (!a || !b || a.id === b.id) return false;
+        const d = dist(a.centerX, a.centerY, b.centerX, b.centerY);
+        if (d <= maxDist && !routeCrossesDeepWater(this.world, a.centerX, a.centerY, b.centerX, b.centerY)) {
+            return true;
+        }
+        for (const key of b.tiles) {
+            const [bx, by] = key.split(',').map(Number);
+            if (
+                a.tiles.has(`${bx + 1},${by}`) ||
+                a.tiles.has(`${bx - 1},${by}`) ||
+                a.tiles.has(`${bx},${by + 1}`) ||
+                a.tiles.has(`${bx},${by - 1}`)
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Places up to `count` signature Tribe A blueprints near (anchorX, anchorY) inside owner's territory. */
+    _placeConquerorStructures(owner, anchorX, anchorY, types) {
+        const placed = [];
+        for (const bt of types) {
+            const f = owner.buildings.length >= 0 ? getFootprint({ type: bt }) : { w: 2, h: 2 };
+            let done = false;
+            for (let r = 0; r <= 7 && !done; r++) {
+                for (let dy = -r; dy <= r && !done; dy++) {
+                    for (let dx = -r; dx <= r && !done; dx++) {
+                        if (r > 0 && Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                        const ax = anchorX + dx - Math.floor(f.w / 2);
+                        const ay = anchorY + dy - Math.floor(f.h / 2);
+                        if (!owner.canPlaceFootprint(this.world, bt, ax, ay)) continue;
+                        const nb = new Building(bt, ax, ay, owner.id, false);
+                        nb.styleRace = owner.race;
+                        owner.buildings.push(nb);
+                        occupyFootprint(this.world, nb);
+                        placed.push(nb);
+                        done = true;
+                    }
+                }
+            }
+        }
+        return placed;
+    }
+
+    /**
+     * Completes a city conquest after Tribe B's Town Hall has been demolished:
+     * - Direct Land Annexation (nearby/bordering): absorbs 100% of tiles, citizens & buildings into Tribe A,
+     *   destroys Tribe B's Town Hall, and stamps Tribe A blueprints on the annexed land.
+     * - Distant/Overseas Province: converts v.race to Tribe A and erects a new Tribe A Town Hall blueprint.
+     */
     _conquerVillage(v, captor, members = []) {
         const prevKingdomName = v.kingdomName;
+        const prevRace = v.race;
+
+        // 1. Demolish Tribe B's Town Hall (release footprint & scrub any entity references to it)
+        const oldHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL) || null;
+        let oldHallAnchor = oldHall ? { x: oldHall.x, y: oldHall.y } : { x: Math.max(0, v.centerX - 1), y: Math.max(0, v.centerY - 1) };
+        if (oldHall) {
+            const hc = buildingCenter(oldHall);
+            releaseFootprint(this.world, oldHall);
+            this.vfx?.spawnExplosion?.(hc.x * this.world.tileSize, hc.y * this.world.tileSize, 0.95);
+            v.buildings = v.buildings.filter((b) => b.id !== oldHall.id);
+            for (const e of this.entities) {
+                if (e.homeBuildingId === oldHall.id) e.homeBuildingId = null;
+                if (e.workBuildingId === oldHall.id) e.workBuildingId = null;
+            }
+        }
+
+        // 2. Spoils of conquest for victorious empire
+        const pillageBonus = captor.activeTactic === 'orc_pillage' ? 1.8 : 1.0;
+        captor.resources.gold += Math.round(35 * pillageBonus);
+        captor.resources.stone += 30;
+        captor.resources.wood += 25;
+        captor.addTech(15, this.world);
+        captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
+        if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
+
+        // Disband campaigns aimed at or launched by this conquered city
+        for (const [cid, camp] of Array.from(this.campaigns.entries())) {
+            if (camp.targetVillageId === v.id || camp.villageId === v.id) this._disbandCampaign(cid);
+        }
+
+        const isDirectAnnex = this._bordersTouchOrNear(captor, v, 28) &&
+            this.villageMap.has(v.id) && this.villageMap.has(captor.id) && captor.id !== v.id;
+
+        if (isDirectAnnex) {
+            // ===== MODE 1: DIRECT LAND ANNEXATION INTO TRIBE A =====
+            v.kingdomId = captor.kingdomId;
+            v.kingdomName = captor.kingdomName;
+            v.color = captor.color;
+            v.captureProgress = 0;
+            v.capturingKingdomId = null;
+            v.annexedInto = captor.id;
+
+            // Transfer 100% of Tribe B's territory tiles into Tribe A
+            for (const key of v.tiles) {
+                const [tx, ty] = key.split(',').map(Number);
+                const t = this.world.getTile(tx, ty);
+                if (t) t.zoneOwner = captor.id;
+                captor.tiles.add(key);
+            }
+            v.tiles.clear();
+
+            // Transfer surviving buildings (removing dividing border walls; shifting ruins to Tribe A style)
+            for (const b of v.buildings) {
+                if (b.type === BuildingType.TOWN_HALL) continue;
+                b.villageId = captor.id;
+                b.styleRace = b.ruined ? captor.race : (b.styleRace || prevRace);
+                captor.buildings.push(b);
+            }
+            v.buildings = [];
+
+            // Transfer all citizens & vessels of conquered city into Tribe A
+            for (const e of this.entities) {
+                if (e.villageId === v.id) {
+                    e.villageId = captor.id;
+                    e.isMilitia = false;
+                    e.campaignId = null;
+                    e.target = null;
+                    e.routedTimer = 0;
+                    if (e.memory) e.memory.morale = 65;
+                }
+            }
+            for (const s of this.vessels) {
+                if (s.villageId === v.id) s.villageId = captor.id;
+            }
+
+            const centerX = v.centerX;
+            const centerY = v.centerY;
+            const oldName = v.name;
+            this._removeVillage(v);
+            this._placeConquerorStructures(captor, centerX, centerY, [BuildingType.BARRACKS, BuildingType.WATCHTOWER, BuildingType.HOUSE]);
+            captor.recalcMaxPop();
+            syncBuildingTiles(this.world, this.villages);
+
+            this.vfx?.spawnExplosion((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, 1.0);
+            this.vfx?.spawnPillar?.((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
+            this.audio?.playWarHorn?.();
+            this.world.logEvent('war', 'event.annexed', `${captor.name} ← ${oldName}`, centerX, centerY);
+            this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${oldName} (${prevKingdomName})`, centerX, centerY);
+            return;
+        }
+
+        // ===== MODE 2: DISTANT / OVERSEAS TRIBE A PROVINCE =====
+        v.race = captor.race;
         v.kingdomId = captor.kingdomId;
         v.kingdomName = captor.kingdomName;
         v.color = captor.color;
@@ -2615,13 +2764,20 @@ export class AISystem {
         v.activeTactic = null;
         v.warTargetVillageId = null;
 
-        // Restore Town Hall under the victorious empire's banner (55% HP)
-        const hall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
-        if (hall) {
-            hall.ruined = false;
-            hall.constructed = true;
-            hall.hp = Math.max(Math.round(hall.maxHp * 0.55), hall.hp);
+        for (const b of v.buildings) {
+            b.styleRace = b.ruined ? captor.race : (b.styleRace || prevRace);
         }
+
+        // Place a NEW Tribe A Town Hall blueprint + military outpost blueprint on the conquered plaza!
+        if (v.canPlaceFootprint(this.world, BuildingType.TOWN_HALL, oldHallAnchor.x, oldHallAnchor.y)) {
+            const newHall = new Building(BuildingType.TOWN_HALL, oldHallAnchor.x, oldHallAnchor.y, v.id, false);
+            newHall.styleRace = captor.race;
+            v.buildings.unshift(newHall);
+            occupyFootprint(this.world, newHall);
+        } else {
+            this._placeConquerorStructures(v, v.centerX, v.centerY, [BuildingType.TOWN_HALL]);
+        }
+        this._placeConquerorStructures(v, v.centerX, v.centerY, [BuildingType.WATCHTOWER, BuildingType.BARRACKS]);
 
         // Demobilize militia & clear broken morale among assimilated citizens
         for (const m of members) {
@@ -2632,28 +2788,148 @@ export class AISystem {
             if (m.memory) m.memory.morale = 65;
         }
 
-        // Spoils of conquest (Orc/Blood Hegemon pillagers take extra gold & food!)
-        const pillageBonus = captor.activeTactic === 'orc_pillage' ? 1.8 : 1.0;
-        captor.resources.gold += Math.round(35 * pillageBonus);
-        captor.resources.stone += 30;
-        captor.resources.wood += 25;
-        captor.addTech(15, this.world);
-        captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
-        if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
-
-        // Disband campaigns aimed at this now-conquered city
-        for (const [cid, camp] of Array.from(this.campaigns.entries())) {
-            if (camp.targetVillageId === v.id || camp.villageId === v.id) this._disbandCampaign(cid);
-        }
-
-        // Sync diplomacy, trust, feuds & doctrine with captor's entire kingdom (never self-war!)
         this._adoptKingdomStance(v, captor);
         this._pruneDeadKingdoms();
+        v.recalcMaxPop();
+        syncBuildingTiles(this.world, this.villages);
 
         this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 1.0);
         this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
         this.audio?.playWarHorn?.();
         this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name} (${prevKingdomName})`, v.centerX, v.centerY);
+    }
+
+    /**
+     * v28.0 Peace Treaty & Allied Mutual Aid:
+     * - Famine Relief & Reconstruction shipments (Food/Meat/Wood/Stone) to struggling partners
+     * - Tech & Medical sharing among close allies
+     * - Allied Reconstruction Corps: dispatches idle builders from A to finish B's blueprints & ruins!
+     * - Peace Connector Road paving between nearby peaceful neighbors
+     */
+    _updatePeaceMutualAid() {
+        if (!this.world.laws.diplomacy || this.villages.length < 2) return;
+        for (let i = 0; i < this.villages.length; i++) {
+            const a = this.villages[i];
+            for (let j = i + 1; j < this.villages.length; j++) {
+                const b = this.villages[j];
+                if (a.isAtWarWith(b.id)) continue;
+
+                const sameKingdom = a.kingdomId === b.kingdomId;
+                const tier = sameKingdom ? 'allied' : a.getRelationTier(b.kingdomId);
+                const trust = sameKingdom ? 100 : a.getTrust(b.kingdomId);
+                if (!sameKingdom && tier !== 'allied' && tier !== 'trade_pact' && trust < 10) continue;
+
+                // Evaluate aid in both directions (donor -> recipient)
+                for (const [donor, rec] of [[a, b], [b, a]]) {
+                    let aided = false;
+                    // 1. Famine Relief
+                    if (rec.resources.food < Math.max(18, rec.population * 3) && donor.resources.food >= 32) {
+                        const sendFood = 14;
+                        donor.resources.food -= sendFood;
+                        rec.resources.food += sendFood;
+                        if ((donor.resources.meat ?? 0) >= 12 && (rec.resources.meat ?? 0) < 6) {
+                            donor.resources.meat -= 5;
+                            rec.resources.meat = (rec.resources.meat ?? 0) + 5;
+                        }
+                        aided = true;
+                        this.vfx?.spawnText?.((rec.centerX + 0.5) * this.world.tileSize, rec.centerY * this.world.tileSize - 8, `+${sendFood}🌾 🤝`, '#74d680', 1.1);
+                    }
+                    // 2. Reconstruction Wood & Stone Aid
+                    const recNeedsBuild = rec.buildings.some((x) => !x.constructed || x.ruined);
+                    if (recNeedsBuild && (rec.resources.wood < 18 || rec.resources.stone < 12)) {
+                        let sent = false;
+                        if (rec.resources.wood < 18 && donor.resources.wood >= 32) {
+                            donor.resources.wood -= 12;
+                            rec.resources.wood += 12;
+                            sent = true;
+                        }
+                        if (rec.resources.stone < 12 && donor.resources.stone >= 22) {
+                            donor.resources.stone -= 8;
+                            rec.resources.stone += 8;
+                            sent = true;
+                        }
+                        if (sent) {
+                            aided = true;
+                            this.vfx?.spawnText?.((rec.centerX + 0.5) * this.world.tileSize, rec.centerY * this.world.tileSize - 10, '+🪨🪵 🤝', '#ffd166', 1.0);
+                        }
+                    }
+                    if (aided) {
+                        if (!sameKingdom) {
+                            donor.adjustTrust(rec.kingdomId, 6);
+                            rec.adjustTrust(donor.kingdomId, 6);
+                        }
+                        this.audio?.playTradeBell?.();
+                        this.world.logEvent('village', 'event.aidShipment', `${donor.name} → ${rec.name}`, rec.centerX, rec.centerY);
+                    }
+
+                    // 3. Tech & Medical Aid between allies
+                    if (tier === 'allied' && donor.techLevel > rec.techLevel) {
+                        rec.addTech(4, this.world);
+                    }
+                    if ((donor.countActive(BuildingType.HOSPITAL) + donor.countActive(BuildingType.APOTHECARY)) > 0) {
+                        let cured = 0;
+                        for (const e of this.entities) {
+                            if (cured >= 2) break;
+                            if (e.isAlive() && e.villageId === rec.id && e.infected) {
+                                e.infected = false;
+                                cured++;
+                            }
+                        }
+                    }
+
+                    // 4. Allied Reconstruction Corps: dispatch idle/worker builders to help finish partner's buildings!
+                    const dCities = dist(donor.centerX, donor.centerY, rec.centerX, rec.centerY);
+                    const crossesSea = routeCrossesDeepWater(this.world, donor.centerX, donor.centerY, rec.centerX, rec.centerY);
+                    if (dCities <= 44 && (!crossesSea || donor.hasBoats)) {
+                        let targetBld = rec.buildings.find((x) => !x.constructed && !x.ruined);
+                        if (!targetBld) {
+                            const ruin = rec.buildings.find((x) => x.ruined);
+                            if (ruin) {
+                                ruin.resetForRebuild();
+                                targetBld = ruin;
+                            }
+                        }
+                        if (targetBld) {
+                            const door = buildingDoorPoint(targetBld);
+                            const helpers = this.entities.filter((e) =>
+                                e.isAlive() && e.villageId === donor.id && e.role === 'worker' &&
+                                !e.isChild?.() && e.onVesselId == null &&
+                                e.state !== EntityState.DEFEND && e.state !== EntityState.REST &&
+                                e.target?.kind !== 'ally_build'
+                            );
+                            // Prefer builders; spare up to 2 workers when donor has >= 3 workers
+                            if (helpers.length >= 3) {
+                                helpers.sort((x, y) => (x.profession === 'builder' ? 0 : 1) - (y.profession === 'builder' ? 0 : 1));
+                                for (const helper of helpers.slice(0, 2)) {
+                                    helper.state = EntityState.BUILD;
+                                    helper.target = { kind: 'ally_build', villageId: rec.id, buildingId: targetBld.id, x: door.x, y: door.y };
+                                    helper.memory.intent = 'ally_build';
+                                    helper.memory.intentReason = `Building for ${rec.name}`;
+                                    helper.stateTimer = 14;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Peace Road Connector: pave connecting road tiles between nearby peaceful cities
+                const pairDist = dist(a.centerX, a.centerY, b.centerX, b.centerY);
+                if (pairDist <= 26 && !routeCrossesDeepWater(this.world, a.centerX, a.centerY, b.centerX, b.centerY)) {
+                    const steps = Math.max(4, Math.ceil(pairDist));
+                    let pavedNow = 0;
+                    for (let s = 1; s < steps && pavedNow < 4; s++) {
+                        const tx = Math.floor(a.centerX + ((b.centerX - a.centerX) * s) / steps);
+                        const ty = Math.floor(a.centerY + ((b.centerY - a.centerY) * s) / steps);
+                        const t = this.world.getTile(tx, ty);
+                        if (t && t.isLand() && t.type !== TileType.LAVA && t.buildingId == null && !t.paved) {
+                            t.paved = 1;
+                            this.world.markDirty(t);
+                            pavedNow++;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**

@@ -814,6 +814,8 @@ export class Building {
         this.attackCooldown = 0;
         /** Old (pre-footprint) save building that did not fit its new footprint: keeps 1 tile until rebuilt. */
         this.legacy1x1 = false;
+        /** Optional racial architecture override (e.g. conquered territory keeping heritage or shifting to captor race). */
+        this.styleRace = null;
     }
 
     /** Advances construction progress; returns true once completed. */

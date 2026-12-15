@@ -526,6 +526,9 @@ export const DICTIONARY = Object.freeze({
         'insp.meat': 'Meat',
         'event.ranchHarvest': 'Corral meat harvest',
         'event.huntSuccess': 'Hunters brought home game',
+        'event.annexed': 'Territory annexed',
+        'event.aidShipment': 'Allied aid sent',
+        'event.alliedBuild': 'Allied builders finished project',
     },
 
     vi: {
@@ -1034,6 +1037,9 @@ export const DICTIONARY = Object.freeze({
         'insp.meat': 'Thịt',
         'event.ranchHarvest': 'Thu hoạch thịt chuồng trại',
         'event.huntSuccess': 'Thợ săn mang thịt về làng',
+        'event.annexed': 'Sát nhập lãnh thổ',
+        'event.aidShipment': 'Viện trợ hòa bình',
+        'event.alliedBuild': 'Thợ xây đồng minh hoàn thành công trình',
     },
 
     it: {
@@ -1542,6 +1548,9 @@ export const DICTIONARY = Object.freeze({
         'insp.meat': 'Carne',
         'event.ranchHarvest': 'Raccolto di carne dal recinto',
         'event.huntSuccess': 'I cacciatori portano selvaggina',
+        'event.annexed': 'Territorio annesso',
+        'event.aidShipment': 'Aiuti alleati inviati',
+        'event.alliedBuild': 'Costruttori alleati completano opera',
     },
 });
 

@@ -63,7 +63,8 @@ export class BuildingSprites {
     entry(b, v, world) {
         const state = buildingState(b);
         const era = eraBand(v.techLevel);
-        const race = ART_RACES.includes(v.race) ? v.race : 'human';
+        const rawRace = b.styleRace || v.race;
+        const race = ART_RACES.includes(rawRace) ? rawRace : 'human';
         const legacy = !!b.legacy1x1;
         const mask = JOINING_TYPES[b.type] ? joinMask(world, b) : 0;
         const night = this.night && state !== 'ruin';

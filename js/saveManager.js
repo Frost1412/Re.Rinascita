@@ -227,6 +227,7 @@ export class SaveManager {
                 constructed: b.constructed,
                 ruined: Boolean(b.ruined),
                 ...(b.legacy1x1 ? { legacy1x1: true } : {}),
+                ...(b.styleRace ? { styleRace: b.styleRace } : {}),
             })),
         }));
 
@@ -650,6 +651,7 @@ export class SaveManager {
                 b.ruined = Boolean(sb.ruined);
                 if (b.ruined) b.constructed = false; // older saves kept ruins flagged as constructed
                 b.legacy1x1 = version >= FOOTPRINT_SAVE_VERSION && sb.legacy1x1 === true;
+                b.styleRace = (typeof sb.styleRace === 'string' && RACES[sb.styleRace]?.isCivilized) ? sb.styleRace : null;
                 if (Number.isInteger(sb.id)) buildingIdMap.set(sb.id, b.id);
                 v.buildings.push(b);
             }

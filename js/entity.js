@@ -1058,6 +1058,7 @@ export class Entity {
                     const ruin = village.buildings.find((b) => b.id === job.buildingId && b.ruined);
                     if (ruin) {
                         ruin.resetForRebuild();
+                        ruin.styleRace = village.race;
                         restoreLegacyFootprint(ai.world, ruin);
                         this.state = EntityState.BUILD;
                         this.memory.intent = 'build';
@@ -1676,12 +1677,21 @@ export class Entity {
             return;
         }
 
-        // Honour the specific site this builder was dispatched to (e.g. a ruin being rebuilt).
+        const isAlliedBuild = this.target?.kind === 'ally_build' && this.target.villageId != null;
+        const targetVillage = isAlliedBuild ? ai.getVillage(this.target.villageId) : village;
+        if (!targetVillage || (isAlliedBuild && village.isAtWarWith(targetVillage.id))) {
+            this.target = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.8;
+            return;
+        }
+
+        // Honour the specific site this builder was dispatched to (own blueprint, ruin, or allied blueprint!).
         let blueprint = null;
         if (this.target?.buildingId != null) {
-            blueprint = village.buildings.find((b) => b.id === this.target.buildingId && !b.constructed && !b.ruined) || null;
+            blueprint = targetVillage.buildings.find((b) => b.id === this.target.buildingId && !b.constructed && !b.ruined) || null;
         }
-        if (!blueprint) blueprint = village.getPendingBlueprint();
+        if (!blueprint && !isAlliedBuild) blueprint = village.getPendingBlueprint();
         if (blueprint && this._isSkippedTarget(`b:${blueprint.id}`)) blueprint = null;
         if (!blueprint) {
             this.target = null;
@@ -1691,13 +1701,23 @@ export class Entity {
         }
 
         const dSite = distToBuilding(this.x, this.y, blueprint);
-        if (dSite < 1.25) {
+        if (dSite < 1.35) {
             const finished = blueprint.addWork(dt * 12);
             if (finished) {
-                village.recalcMaxPop();
-                village.addTech(12, ai.world);
+                targetVillage.recalcMaxPop();
+                targetVillage.addTech(12, ai.world);
                 this.gainXp(14);
                 ai.audio?.playBuildingDone();
+                if (isAlliedBuild && targetVillage.id !== village.id) {
+                    if (village.kingdomId !== targetVillage.kingdomId) {
+                        village.adjustTrust(targetVillage.kingdomId, 6);
+                        targetVillage.adjustTrust(village.kingdomId, 6);
+                    }
+                    const bc = buildingCenter(blueprint);
+                    ai.vfx?.spawnBurst?.(bc.x * ai.world.tileSize, bc.y * ai.world.tileSize - 4, 4, { color: '#72efdd', minSpeed: 6, maxSpeed: 18, size: 1.5, life: 0.65, gravity: -16 });
+                    ai.vfx?.spawnText?.(bc.x * ai.world.tileSize, bc.y * ai.world.tileSize - 8, '🤝', '#72efdd', 1.1);
+                    ai.world.logEvent('village', 'event.alliedBuild', `${village.name} 🤝 ${targetVillage.name}`, bc.x, bc.y);
+                }
                 this.state = EntityState.IDLE;
                 this.target = null;
                 this.stateTimer = 0.6;
@@ -1711,7 +1731,7 @@ export class Entity {
                 return;
             }
             const sp = this._buildingStandPoint(ai, blueprint);
-            this._moveToward(dt, ai, sp.x, sp.y);
+            this._moveToward(dt, ai, sp.x, sp.y, isAlliedBuild ? 140 : 84);
         }
     }
 

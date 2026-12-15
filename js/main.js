@@ -6,9 +6,9 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=31.0';
-import { SaveManager } from './saveManager.js?v=31.0';
-import { I18n } from './i18n.js?v=31.0';
+import { Engine } from './engine.js?v=32.0';
+import { SaveManager } from './saveManager.js?v=32.0';
+import { I18n } from './i18n.js?v=32.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { mountTitleScreen } from './title/titleScreen.js?v=27.0';
