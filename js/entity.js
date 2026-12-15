@@ -10,11 +10,78 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace } from './race.js';
+import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace, HABITAT, raceBodyRadius, DEFAULT_BODY_RADIUS, raceBehavior, raceCulture } from './race.js';
 import { BuildingType, restoreLegacyFootprint, buildingAtTile, buildingApproachPoint, buildingCenter, buildingDoorPoint, buildingRingPoint, distToBuilding } from './building.js';
-import { dist, findPath, isTileWalkable, isTerrainWalkable } from './pathfinding.js';
-import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses } from './warfare.js';
+import { dist, findPath, isTileWalkable, isTerrainWalkable, SWIM_ONLY } from './pathfinding.js';
+import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_DOCTRINES } from './warfare.js';
 import { simRandom, nextSimId } from './simContext.js';
+
+/** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
+export const CRITICAL_HUNGER = 85;
+/** Seconds of trying to move without progress before a citizen's route is re-planned. */
+const NO_PROGRESS_REPLAN = 3;
+/** Seconds without progress after which a resting citizen eats / sleeps where it stands. */
+const REST_STALL_SECONDS = 6;
+/**
+ * Wild creatures age in calendar years: one year per TICKS_PER_YEAR (120) ticks of 0.05 s, i.e.
+ * 1/6 year per simulated second. (Citizens keep their historical 0.25 years per second.)
+ */
+const CREATURE_AGE_PER_SECOND = 1 / 6;
+/** Separation gap added on top of both body radii (0.52 + 2 x 0.2 = the historical 0.92 tiles). */
+const SEPARATION_GAP = 0.52;
+/** Amphibious creatures wander within this many tiles of the shore line. */
+export const SHORE_LEASH = 3;
+/** Seconds a creature may chase a target without closing in or landing a hit before giving up. */
+export const CREATURE_GIVE_UP_SECONDS = 3;
+/** Seconds a creature may chase one target without landing a hit before giving up anyway. */
+export const CREATURE_CHASE_MAX_SECONDS = 20;
+/** Seconds a given-up target stays blacklisted. */
+export const CREATURE_BLACKLIST_SECONDS = 10;
+/** Seconds a creature remembers who hit it (retaliation, threat assessment). */
+export const CREATURE_GRUDGE_SECONDS = 8;
+/** Seconds a creature avoids wandering back toward the spot it last fled from (within CREATURE_FEAR_RADIUS). */
+export const CREATURE_FEAR_SECONDS = 10;
+const CREATURE_FEAR_RADIUS = 6;
+/** Speed multiplier of a creature that ran out of flight stamina. */
+export const WINDED_SPEED_MULT = 0.65;
+/** Undead damage multiplier at night / in daylight without forest shade (speed: 1.15 / 0.8). */
+export const UNDEAD_NIGHT_DMG_MULT = 1.3;
+export const UNDEAD_DAY_DMG_MULT = 0.65;
+/** Seconds a citizen keeps hunting one animal before giving it up (and blacklisting it). */
+export const HUNT_GIVE_UP_SECONDS = 40;
+/** Fraction of a skittish animal's alert range at which it notices a stalking hunter. */
+export const HUNTER_NOTICE_FRACTION = 0.6;
+/** Research per second a student adds at a knowledge site (x skill / personality / site multipliers). */
+export const STUDY_RATE = 0.45;
+/** Seconds of a smithing session and of work per iron bar turned into a worked good (gold). */
+export const SMITH_SESSION_SECONDS = 8;
+export const SMITH_SECONDS_PER_BAR = 2.5;
+/** HP per second a healer restores to a patient (x healMult). */
+export const HEAL_RATE = 10;
+/** Seconds of tending (/ healMult) per attempt to cure an infection. */
+export const CURE_SECONDS = 2;
+/** Chance per tending round that an infection is cured without herbs (with a herb it always is). */
+export const CURE_CHANCE_NO_HERB = 0.4;
+/** Hunger at which a soldier not in immediate combat breaks off to go and eat. */
+export const SOLDIER_EAT_HUNGER = 88;
+/**
+ * Boss monsters (lair / fearless) count this many times their HP x damage when citizens weigh them up.
+ * 1.0: crisis probes showed a mustered village reliably kills a dragon, while 2.5 made towns evacuate
+ * and let it burn them down (more fire deaths); kept as a tuning knob.
+ */
+export const BOSS_THREAT_MULT = 1.0;
+/** Non-combatants only take on a monster when the help at hand is this many times its power. */
+export const CIVILIAN_FIGHT_ODDS = 1.25;
+/** Soldiers / militia engage a monster without the village's backing when local power reaches this share of it. */
+export const SOLDIER_FIGHT_ODDS = 0.6;
+/** Seconds a citizen counts as inside a shelter after last standing at one (creatures cannot reach them). */
+const SHELTER_SECONDS = 1.6;
+/** Farther than this from any shelter, a citizen fleeing a monster runs away in the open instead. */
+const SHELTER_MAX_TILES = 24;
+/** Healthy citizens keep at least this gap (tiles) from infected ones (plague spreads within 1.8). */
+export const PLAGUE_DISTANCE = 2.4;
+/** Knowledge-site research multipliers. */
+const STUDY_SITE_MULT = Object.freeze({ campfire: 1.0, library: 1.3, academy: 1.6, university: 1.8, observatory: 1.5 });
 
 export const EntityState = Object.freeze({
     IDLE: 'idle',
@@ -112,6 +179,12 @@ export class Entity {
 
         this.state = EntityState.IDLE;
         this.target = null; // { kind, x, y, entityId?, resourceType?, buildingId? }
+        /** Creature's current prey / foe (exempt from separation while fighting it). */
+        this.combatTargetId = null;
+        /** Slime split generation: 0 = original / bred, each split adds 1 (no split at 2). */
+        this.slimeGen = 0;
+        /** Seconds before this wild animal can breed again. */
+        this.breedCooldown = 0;
         this.villageId = villageId;
 
         this.inventory = {
@@ -129,6 +202,8 @@ export class Entity {
         /** Goal the current `path` was computed for (null = path not owned by _moveToward). */
         this.pathGoal = null;
         this.pathCooldown = 0;
+        /** Set by _stepDirect whenever a step toward a target was attempted (read by _trackProgress). */
+        this._triedMove = false;
         this.stateTimer = 0.5 + simRandom() * 1.5;
         this.attackCooldown = 0;
         this.bobPhase = Math.random() * Math.PI * 2;
@@ -148,12 +223,18 @@ export class Entity {
         this.restWaitTimer = 0;
         this.crowdTimer = 0;
         this.chargeReady = true;
+        /** Seconds left counting as sheltered inside a building (see SHELTER_SECONDS; transient). */
+        this.shelterTimer = 0;
+        /** Anchors herded animals inside a village Corral */
         this.corralId = null;
+        /** Creature home range / lair anchor (spawn or birth point; null until first set). */
+        this.homeX = null;
+        this.homeY = null;
         /** Scout role memory: intel carried back physically to Town Hall before reporting to King */
         this.scoutPhase = 'depart'; // 'depart' | 'explore' | 'return'
         this.scoutMemory = [];
         this.scoutGoal = null;
-        this.scoutTimer = 0; // Anchors herded animals inside a village Corral
+        this.scoutTimer = 0;
         this.dead = false;
         // 4-Tier AI Brain Memory & Readable Intent
         this.memory = {
@@ -164,8 +245,17 @@ export class Entity {
             stuckTimer: 0,
             lastX: x,
             lastY: y,
+            /** No-progress safeguard (see _trackProgress): anchor, seconds trying to move without progress, re-plans */
+            progressX: x,
+            progressY: y,
+            noProgress: 0,
+            noProgressReplans: 0,
+            /** Consecutive A* detours around a blocked straight-line step (see _detourBlocked) */
+            blockedReplans: 0,
             commitTimer: 0,
-            /** Why the entity is in REST: 'sleep' | 'eat' | 'heal' | 'flee' | 'routed' | null */
+            /** Current task-board work session (study / heal / firefight), see _runSession */
+            session: null,
+            /** Why the entity is in REST: 'sleep' | 'eat' | 'heal' | 'flee' | 'routed' | 'quarantine' | 'shelter' | null */
             restReason: null,
             /** DEFEND give-up bookkeeping: target being fought and seconds without landing a hit */
             defendTargetId: null,
@@ -262,11 +352,12 @@ export class Entity {
             if (this.unitClass === CombatClass.CAVALRY && this.chargeReady) {
                 tacMult *= 1.45;
             }
-            if (village?.activeDefense === 'counter_sally') tacMult *= 1.14;
+            // Defensive doctrine in force at home (counter sally / militia levy hit harder).
+            if (village?.activeDefense) tacMult *= DEFENSIVE_DOCTRINES[village.activeDefense]?.dmgBonus ?? 1;
         } else if (this.isMilitia) {
             milMult = 1.22;
         }
-        return Math.round((this.raceDef.damage + relicBonus) * this._traitMult('dmgMult') * pDmg * techDmg * clsMult * milMult * tacMult * (1 + (this.level - 1) * 0.14));
+        return Math.round((this.raceDef.damage + relicBonus) * this._traitMult('dmgMult') * pDmg * techDmg * clsMult * milMult * tacMult * (1 + (this.level - 1) * 0.14) * this._creatureMult(ai, 'dmg'));
     }
 
     getSpeed(ai = null) {
@@ -286,12 +377,32 @@ export class Entity {
                     if (t && t.type === TileType.FOREST) tacSpd *= 1.25;
                 }
             }
-            if (village?.activeDefense === 'guerrilla_harass') tacSpd *= 1.18;
-            else if (village?.activeDefense === 'counter_sally') tacSpd *= 1.12;
+            if (village?.activeDefense) tacSpd *= DEFENSIVE_DOCTRINES[village.activeDefense]?.speedBonus ?? 1;
         }
         const slowMod = (this.slowTimer > 0 && !camp?.tactic?.slowImmune) ? 0.58 : 1.0;
         const routMod = this.routedTimer > 0 ? 1.25 : 1.0;
-        return this.raceDef.speed * this._traitMult('speedMult') * techSpd * ageMult * clsSpd * tacSpd * slowMod * routMod;
+        return this.raceDef.speed * this._traitMult('speedMult') * techSpd * ageMult * clsSpd * tacSpd * slowMod * routMod * this._creatureMult(ai, 'speed');
+    }
+
+    /**
+     * Creature-only stat multiplier ('dmg' | 'speed'): undead are stronger at night and weaker in
+     * daylight outside forest shade; a winded (out of flight stamina) creature is slower.
+     */
+    _creatureMult(ai, kind) {
+        if (this.raceDef.isCivilized) return 1;
+        let mult = 1;
+        if (raceBehavior(this.race).undead && ai?.world?.getNightFactor) {
+            const nf = ai.world.getNightFactor();
+            if (nf >= 0.6) mult *= kind === 'dmg' ? UNDEAD_NIGHT_DMG_MULT : 1.15;
+            else if (nf < 0.4 && !this._isShaded(ai)) mult *= kind === 'dmg' ? UNDEAD_DAY_DMG_MULT : 0.8;
+        }
+        if (kind === 'speed' && this.memory?.winded) mult *= WINDED_SPEED_MULT;
+        return mult;
+    }
+
+    /** True when standing in forest shade. */
+    _isShaded(ai) {
+        return ai?.world?.getTile(Math.floor(this.x), Math.floor(this.y))?.type === TileType.FOREST;
     }
 
     gainXp(amount) {
@@ -352,6 +463,11 @@ export class Entity {
         }
     }
 
+    /** True while inside a shelter (house, keep, temple, hall) away from a monster: creatures cannot reach it. */
+    get sheltered() {
+        return this.shelterTimer > 0;
+    }
+
     isAlive() {
         return !this.dead && this.hp > 0;
     }
@@ -395,6 +511,12 @@ export class Entity {
         }
         finalAmt = Math.max(0.5, finalAmt);
         this.hp = Math.max(0, this.hp - finalAmt);
+        // Creatures remember who hit them (retaliation, threat assessment, herd alarm).
+        const src = opts?.source;
+        if (src && src !== this && this.memory && !this.raceDef.isCivilized) {
+            this.memory.lastAttackerId = src.id;
+            this.memory.attackedTimer = CREATURE_GRUDGE_SECONDS;
+        }
         if (finalAmt >= 1) {
             this.hitFlashTimer = 0.14;
             if (this.memory) {
@@ -467,15 +589,16 @@ export class Entity {
         const def = this.raceDef;
 
         if (world.laws.aging && !this.traits.includes('immortal')) {
-            this.age += dt * 0.25;
+            this.age += dt * (def.isCivilized ? 0.25 : CREATURE_AGE_PER_SECOND);
             if (this.age >= this.maxAge) {
                 this.dead = true;
                 return;
             }
         }
 
-        // Passive regeneration trait (normal or blessed aura)
-        const regen = this.traits.includes('blessed') ? 3.5 : this.traits.includes('regen') ? 2.2 : 0;
+        // Passive regeneration: the strongest regenRate among the traits (regen, blessed aura)
+        let regen = 0;
+        for (let i = 0; i < this.traits.length; i++) regen = Math.max(regen, TRAIT_DEFS[this.traits[i]]?.regenRate ?? 0);
         if (regen > 0 && this.hp < this.maxHp) {
             this.hp = Math.min(this.maxHp, this.hp + regen * dt);
         }
@@ -507,6 +630,7 @@ export class Entity {
         this.slowTimer = Math.max(0, this.slowTimer - dt);
         this.routedTimer = Math.max(0, this.routedTimer - dt);
         this.healPulseCooldown = Math.max(0, this.healPulseCooldown - dt);
+        if (this.shelterTimer > 0) this.shelterTimer = Math.max(0, this.shelterTimer - dt);
         if (this.memory) {
             this.memory.commitTimer = Math.max(0, this.memory.commitTimer - dt);
             if (this.memory.ignoreThreatTimer > 0) {
@@ -545,6 +669,7 @@ export class Entity {
             }
             this.memory.lastX = this.x;
             this.memory.lastY = this.y;
+            if (def.isCivilized) this._trackProgress(dt);
         }
         this.pathCooldown = Math.max(0, this.pathCooldown - dt);
         this.stateTimer -= dt;
@@ -583,16 +708,18 @@ export class Entity {
         // Dispatch AI behavior
         if (!def.isCivilized) {
             // Signature mythical passive auras
-            if (this.race === RaceId.ENT && simRandom() < 0.04) {
+            const beh = raceBehavior(this.race);
+            if (beh.forestWarden && simRandom() < 0.04) {
                 const et = world.getTile(Math.floor(this.x), Math.floor(this.y));
                 if (et && (et.type === TileType.ASH || et.type === TileType.GRASS)) {
                     et.type = et.type === TileType.ASH ? TileType.GRASS : TileType.FOREST;
                     et.resourceAmount = 4;
                     world.markDirty(et);
                 }
-            } else if (this.race === RaceId.UNICORN && simRandom() < 0.1) {
-                const ally = ai.findNearestSameRace(this, 3.5);
-                if (ally && ally.hp < ally.maxHp) ally.hp = Math.min(ally.maxHp, ally.hp + 10);
+            } else if (beh.healer && simRandom() < 0.1) {
+                // Heals the most wounded ally nearby: any citizen or peaceful creature it is not at odds with.
+                const ally = this._findWoundedAlly(ai, 3.5);
+                if (ally) ally.hp = Math.min(ally.maxHp, ally.hp + 10);
                 ai.vfx?.spawnBurst(this.x * world.tileSize, this.y * world.tileSize - 6, 1, { color: '#ffd166', minSpeed: 2, maxSpeed: 8, size: 1.5, life: 0.45, gravity: -12 });
             }
             this._updateCreature(dt, ai);
@@ -604,15 +731,47 @@ export class Entity {
         this._applySeparation(dt, ai);
     }
 
+    /** Body radius in tiles (race data; giants are wider). */
+    getBodyRadius() {
+        return raceBodyRadius(this.race);
+    }
+
+    /** Id of the entity this unit is currently fighting / hunting (exempt from separation), or null. */
+    _combatTargetId() {
+        if (this.state !== EntityState.DEFEND) return null;
+        if (!this.raceDef.isCivilized) return this.combatTargetId ?? null;
+        return this.target?.entityId ?? null;
+    }
+
+    /**
+     * Melee reach to `other`: attack range plus both body radii. Citizens keep their class range for
+     * ordinary-sized foes (their range already includes a normal body) and gain only giants' extra width.
+     */
+    getReachTo(other, ai = null) {
+        const bodies = this.getBodyRadius() + (other ? raceBodyRadius(other.race) : DEFAULT_BODY_RADIUS);
+        if (this.raceDef.isCivilized) return this.getAttackRange(ai) + bodies - 2 * DEFAULT_BODY_RADIUS;
+        return this.getAttackRange(ai) + bodies;
+    }
+
     _applySeparation(dt, ai) {
         if (!ai || !ai._forEntitiesInRadius) return;
-        const minDist = this.race === RaceId.CRABZILLA ? 2.2 : 0.92;
+        const myR = this.getBodyRadius();
+        const targetId = this._combatTargetId();
+        // Plague distancing: healthy citizens keep PLAGUE_DISTANCE from infected ones (healers tending
+        // a patient excepted).
+        const distancing = !this.infected && this.raceDef.isCivilized && ai._infectedCivCount > 0 && this.memory?.session?.kind !== 'heal';
+        // Query radius covers the widest possible partner (Crabzilla).
+        const queryR = Math.max(SEPARATION_GAP + myR + 1.3 + 0.16, distancing ? PLAGUE_DISTANCE + 0.05 : 0);
         let pushX = 0;
         let pushY = 0;
         let count = 0;
 
-        ai._forEntitiesInRadius(this.x, this.y, minDist + 0.16, (other) => {
+        ai._forEntitiesInRadius(this.x, this.y, queryR, (other) => {
             if (count >= 6 || other.id === this.id || !other.isAlive()) return;
+            // Never push away from the foe being fought: that kept melee units hovering out of reach.
+            if (other.id === targetId) return;
+            let minDist = SEPARATION_GAP + myR + raceBodyRadius(other.race);
+            if (distancing && other.infected && other.raceDef.isCivilized) minDist = Math.max(minDist, PLAGUE_DISTANCE);
             const dx = this.x - other.x;
             const dy = this.y - other.y;
             const d = Math.hypot(dx, dy);
@@ -666,8 +825,7 @@ export class Entity {
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
                 const gx = Math.max(2, Math.min(w.width - 3, spouse.x + Math.cos(ang) * 1.3));
                 const gy = Math.max(2, Math.min(w.height - 3, spouse.y + Math.sin(ang) * 1.3));
-                if (isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false)) {
-                    this.path = [{ x: gx, y: gy }];
+                if (isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false) && this._walkTo(ai, gx, gy)) {
                     this.memory.intent = 'family_walk';
                     this.memory.intentReason = 'Strolling with spouse';
                     this.stateTimer = 3.2 + simRandom() * 2.0;
@@ -679,12 +837,13 @@ export class Entity {
         // 2. Brave / Berserker / Orc spontaneous outer-forest wild hunt (respects Wildlife Conservation Lock >= 4!)
         if ((p === 'brave' || p === 'berserker' || this.race === RaceId.ORC) && this.role !== 'leader' && simRandom() < 0.35 && (village.getWildGame?.(ai, 24)?.length ?? 0) >= 4) {
             const prey = ai.entities.find((o) =>
-                o.isAlive() && o.corralId === null && (o.race === RaceId.BOAR || o.race === RaceId.DEER || o.race === RaceId.SHEEP) &&
+                (o.race === RaceId.BOAR || o.race === RaceId.DEER || o.race === RaceId.SHEEP) && ai.isHuntableGame(o) &&
                 dist(o.x, o.y, village.centerX, village.centerY) < urbanR + 10
             );
             if (prey) {
                 this.state = EntityState.DEFEND;
                 this.target = { kind: 'hunt', entityId: prey.id, x: prey.x, y: prey.y };
+                this.memory.huntTime = 0;
                 this.memory.intent = 'wild_hunt';
                 this.memory.intentReason = 'Hunting in outer woods';
                 this.stateTimer = 7.5;
@@ -706,8 +865,7 @@ export class Entity {
             const ring = buildingRingPoint(pick, ang, 0.9);
             const gx = ring.x;
             const gy = ring.y;
-            if (!this._isSpotCrowded(ai, gx, gy, 3) && isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false)) {
-                this.path = [{ x: gx, y: gy }];
+            if (!this._isSpotCrowded(ai, gx, gy, 3) && isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false) && this._walkTo(ai, gx, gy)) {
                 this.memory.intent = 'cultural_visit';
                 this.memory.intentReason = `Visiting ${pick.type}`;
                 this.memory.morale = Math.min(100, (this.memory.morale ?? 70) + 4);
@@ -718,10 +876,12 @@ export class Entity {
 
         // 4. Scenic Nature / Frontier Stroll across the wider territory (6..urbanR tiles from center!)
         const tileKeys = Array.from(village.tiles);
+        // Explorers (wanderRadius) head out to the far edges of the territory.
+        const strollMinR = (p && PERSONALITY_DEFS[p]?.wanderRadius) || 5;
         const isStrollSpot = (tx, ty) => {
             const t = w.getTile(tx, ty);
             if (!t || !t.isLand() || t.type === TileType.LAVA || t.isBurning) return false;
-            if (dist(tx, ty, village.centerX, village.centerY) < 5) return false; // Spread OUT of Town Hall core!
+            if (dist(tx, ty, village.centerX, village.centerY) < strollMinR) return false; // Spread OUT of Town Hall core!
             return !this._isSpotCrowded(ai, tx + 0.5, ty + 0.5, 2);
         };
         let spot = null;
@@ -737,9 +897,7 @@ export class Entity {
                 if (isStrollSpot(tx, ty)) spot = [tx, ty];
             }
         }
-        if (spot) {
-            const [tx, ty] = spot;
-            this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
+        if (spot && this._walkTo(ai, spot[0] + 0.5, spot[1] + 0.5)) {
             this.memory.intent = (this.role === 'soldier' || this.role === 'scout') ? 'frontier_walk' : 'stroll_nature';
             this.memory.intentReason = this.memory.intent === 'frontier_walk' ? 'Patrolling frontier' : 'Enjoying nature stroll';
             this.stateTimer = 3.5 + simRandom() * 2.5;
@@ -760,12 +918,21 @@ export class Entity {
             if (this.path === startPath) this.path = [];
             this.pathGoal = null;
         }
+        // A work session (study / heal / firefight) lives in IDLE: any interrupt ends it.
+        if (this.state !== EntityState.IDLE && this.memory.session) this.memory.session = null;
         if (this.state !== EntityState.REST && this.memory) this.memory.restReason = null;
     }
 
-    /** Enters REST for `reason`; an ongoing sleep is not downgraded (its exit condition is the strictest). */
+    /**
+     * Enters REST for `reason`; an ongoing sleep is not downgraded (its exit condition is the strictest),
+     * except that critical hunger wakes a sleeper to go and eat.
+     */
     _enterRest(reason) {
-        if (!(this.state === EntityState.REST && this.memory.restReason === 'sleep')) {
+        const cur = this.state === EntityState.REST ? this.memory.restReason : null;
+        // Sheltering / quarantine already cover eating (the pantry is shared) and outrank the rest.
+        if ((cur === 'shelter' || cur === 'quarantine') && reason !== 'shelter') return;
+        const asleep = cur === 'sleep';
+        if (!asleep || (reason === 'eat' && this.hunger >= CRITICAL_HUNGER) || reason === 'shelter') {
             this.memory.restReason = reason;
         }
         this.state = EntityState.REST;
@@ -803,8 +970,35 @@ export class Entity {
     _decideCitizen(dt, ai) {
         const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
 
+        // Fire / impact zones first: step off burning ground (firefighters only when standing in it).
+        if (this._escapeFire(dt, ai)) return;
+
+        // Plague: the infected keep away from everyone (rest at a hospital / temple or the outskirts).
+        if (this.infected && village && this.state !== EntityState.DEFEND && !this.campaignId) {
+            if (this.state !== EntityState.REST || this.memory.restReason !== 'quarantine') {
+                this.state = EntityState.REST;
+                this.memory.restReason = 'quarantine';
+                this.memory.intent = 'quarantine';
+                this.memory.intentReason = 'Self-quarantine (plague)';
+            }
+            this._stateRest(dt, ai, village);
+            return;
+        }
+
         // Children don't fight, build, or mine — they play safely near parents & study at knowledge sites!
         if (this.isChild()) {
+            // ...and run from monsters to the nearest shelter.
+            if (village) {
+                const danger = ai.findNearestEnemyFor(this, 6, false, (o) => !o.raceDef.isCivilized);
+                if (danger) {
+                    this._enterRest('shelter');
+                    this.memory.shelterFromId = danger.id;
+                }
+                if (this.state === EntityState.REST && this.memory.restReason === 'shelter') {
+                    this._stateRest(dt, ai, village);
+                    if (this.state === EntityState.REST) return;
+                }
+            }
             // ...but a hungry child still goes home to eat like everyone else.
             const childCanEat = this.inventory.food > 0 || (village && village.resources.food > 0);
             if (this.hunger > 70 && childCanEat) {
@@ -823,7 +1017,8 @@ export class Entity {
                     b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY)
                 );
                 if (school && simRandom() < 0.65) {
-                    this.path = [buildingDoorPoint(school)];
+                    const door = buildingDoorPoint(school);
+                    this._walkTo(ai, door.x, door.y);
                     this.memory.intent = 'study';
                     this.memory.intentReason = 'Learning';
                     this.gainSkillXp(2);
@@ -872,9 +1067,14 @@ export class Entity {
             if (this.memory) this.memory.fatigue = Math.min(45, this.memory.fatigue ?? 0);
         }
 
+        const canEatNow = this.inventory.food > 0 || (village && village.resources.food > 0);
+        // A starving soldier off the front line (not mid-assault) eats before picking a new fight.
+        const starving = this.hunger >= SOLDIER_EAT_HUNGER && canEatNow && !inActiveAssault && village;
         const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (!isCombatant ? 0.35 : 0));
         if (fleeRatio > 0 && this.hp < this.maxHp * fleeRatio && village) {
             this._enterRest('flee');
+        } else if (this.state === EntityState.REST && this.memory.restReason === 'shelter' && village) {
+            // Sheltering from a monster: stay inside until it is gone (see _stateRest).
         } else {
             const detectRange = (isCombatant ? 9.5 : 5.5) + (pDef?.detectBonus ?? 0);
             const hasBuildingTarget = this.state === EntityState.DEFEND && this.target?.kind === 'building';
@@ -885,10 +1085,33 @@ export class Entity {
             const fireImmune = this.isFireImmune();
             const sail = this.canSail(ai);
             const reach = this.getAttackRange(ai);
-            const threat = ai.findNearestEnemyFor(this, detectRange, inActiveAssault, (o, d) =>
+            let threat = ai.findNearestEnemyFor(this, detectRange, inActiveAssault, (o, d) =>
                 o.id !== ignoredId && (d <= reach || isTileWalkable(ai.world, Math.floor(o.x), Math.floor(o.y), fireImmune, sail))
             );
-            if (threat && !hasHuntTarget && (!hasBuildingTarget || (dist(this.x, this.y, threat.x, threat.y) < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
+            const threatD = threat ? dist(this.x, this.y, threat.x, threat.y) : Infinity;
+            // Monsters are weighed up before anyone charges in: civilians run for shelter from what
+            // they cannot beat, soldiers hold back until the odds (or the village's call) favour them.
+            if (threat && !threat.raceDef.isCivilized && !inActiveAssault && !hasHuntTarget && village) {
+                const verdict = this._assessMonster(ai, village, threat, isCombatant, pDef);
+                if (verdict === 'flee') {
+                    if (this.state === EntityState.DEFEND) this.target = null;
+                    this._enterRest('shelter');
+                    this.memory.shelterFromId = threat.id;
+                    this.memory.intent = 'shelter';
+                    this.memory.intentReason = 'Fleeing to shelter';
+                    threat = null;
+                } else if (verdict === 'hold') {
+                    if (this.state === EntityState.DEFEND && this.target?.entityId === threat.id) {
+                        this.state = EntityState.IDLE;
+                        this.target = null;
+                        this.stateTimer = 0;
+                    }
+                    this.memory.holdFromId = threat.id;
+                    threat = null;
+                }
+            }
+            if (threat && starving && threatD > 3) threat = null;
+            if (threat && !hasHuntTarget && (!hasBuildingTarget || (threatD < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
                 this.state = EntityState.DEFEND;
                 this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
             } else if (this.state === EntityState.DEFEND && !hasBuildingTarget && !hasHuntTarget && (!this.target || this.stateTimer <= 0)) {
@@ -924,16 +1147,22 @@ export class Entity {
         const nightFactor = ai.world?.getNightFactor?.() ?? 0;
         const personalDusk = 0.65 + (this.id % 5) * 0.06;
         const isOffShift = !isCombatant || (!village?.isAtWar() && this.id % 2 === 0);
-        if (this.state !== EntityState.DEFEND && village && isOffShift && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 48) || (this.memory?.fatigue ?? 0) > 86)) {
+        // Critically hungry citizens eat before turning in (the eat branch below takes over).
+        const mustEatFirst = this.hunger >= CRITICAL_HUNGER && (this.inventory.food > 0 || (village && village.resources.food > 0));
+        const sheltering = this.state === EntityState.REST && this.memory.restReason === 'shelter';
+        if (this.state !== EntityState.DEFEND && village && isOffShift && !mustEatFirst && !sheltering && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 48) || (this.memory?.fatigue ?? 0) > 86)) {
             this.state = EntityState.REST;
             this.memory.restReason = 'sleep';
             this.memory.intent = 'sleep';
             this.memory.intentReason = 'Resting at home';
         }
         // If hungry or badly injured, prioritize REST / EAT (unless village food is empty -> go forage instead!)
-        const canEatAtHome = this.inventory.food > 0 || (village && village.resources.food > 0);
-        // Starving non-combatants abandon a fight to go eat.
-        const mayLeaveDefend = this.state !== EntityState.DEFEND || (!isCombatant && this.hunger >= 90);
+        const canEatAtHome = canEatNow;
+        // Starving non-combatants abandon a fight to go eat; so do soldiers that are not trading blows
+        // right now (no foe within reach) and not storming a city on field rations.
+        const mayLeaveDefend = this.state !== EntityState.DEFEND ||
+            (!isCombatant && this.hunger >= 90) ||
+            (starving && !this._inImmediateCombat(ai));
         if (mayLeaveDefend && ((this.hunger > 70 && canEatAtHome) || (this.hp < this.maxHp * 0.42 && !inActiveAssault && village))) {
             if (this.state === EntityState.DEFEND) this.target = null;
             this._enterRest(this.hunger > 70 && canEatAtHome ? 'eat' : 'heal');
@@ -965,10 +1194,423 @@ export class Entity {
         }
     }
 
+    /**
+     * Fire / impact-zone escape: a citizen standing on a burning tile, or (unless firefighting) in a
+     * spot whose danger score (AISystem.dangerAt: burning neighbours, god-power zones) reaches 3,
+     * steps to the safest walkable tile within 3 tiles. Returns true when it moved this update.
+     */
+    _escapeFire(dt, ai) {
+        if (this.isFireImmune() || this.onVesselId != null) return false;
+        const w = ai.world;
+        if (w.burningTiles.size === 0 && ai.dangerZones.length === 0) return false;
+        const here = w.getTile(Math.floor(this.x), Math.floor(this.y));
+        const onFire = Boolean(here?.isBurning);
+        if (!onFire) {
+            if (this.memory.session?.kind === 'firefight' || this.state === EntityState.DEFEND) return false;
+            if (ai.dangerAt(this.x, this.y, false) < 3) return false;
+        }
+        const cx = Math.floor(this.x);
+        const cy = Math.floor(this.y);
+        const sail = this.canSail(ai);
+        let best = null;
+        let bestScore = Infinity;
+        for (let dy = -3; dy <= 3; dy++) {
+            for (let dx = -3; dx <= 3; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                const tx = cx + dx;
+                const ty = cy + dy;
+                if (!isTileWalkable(w, tx, ty, false, sail) || w.getTile(tx, ty).isBurning) continue;
+                const score = ai.dangerAt(tx + 0.5, ty + 0.5, false) * 3 + Math.hypot(dx, dy);
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = { x: tx + 0.5, y: ty + 0.5 };
+                }
+            }
+        }
+        if (!best) return false;
+        if (this.state !== EntityState.IDLE) {
+            this.state = EntityState.IDLE;
+            this.target = null;
+        }
+        this.memory.intent = 'flee_fire';
+        this.memory.intentReason = 'Escaping fire';
+        this.path = [best];
+        this.pathGoal = null;
+        this._followPath(dt, ai);
+        this.stateTimer = Math.max(this.stateTimer, 0.5);
+        return true;
+    }
+
+    /** True while trading blows: the DEFEND foe is within reach (+1.5 tiles) or any foe is within 2.5 tiles. */
+    _inImmediateCombat(ai) {
+        if (this.state !== EntityState.DEFEND) return false;
+        const foe = this.target?.entityId != null ? ai.getEntity(this.target.entityId) : null;
+        if (foe && foe.isAlive() && this.target.kind === 'entity' && dist(this.x, this.y, foe.x, foe.y) <= this.getReachTo(foe, ai) + 1.5) return true;
+        return Boolean(ai.findNearestEnemyFor(this, 2.5));
+    }
+
+    /**
+     * Fighting power at hand against monster `m`: own power, village soldiers / militia / leader within
+     * `r` tiles of the monster and, for civilians, adult neighbours within 3 tiles who would join in.
+     */
+    _localAllyPower(ai, m, r = 9) {
+        let pow = this._combatPower();
+        ai._forEntitiesInRadius(m.x, m.y, Math.max(r, dist(this.x, this.y, m.x, m.y) + 3), (o) => {
+            if (o.id === this.id || !o.isAlive() || o.villageId !== this.villageId || o.isChild() || o.onVesselId != null) return;
+            const combatant = o.role === 'soldier' || o.role === 'leader' || o.isMilitia;
+            if (combatant ? dist(o.x, o.y, m.x, m.y) <= r : dist(o.x, o.y, this.x, this.y) <= 3) pow += o._combatPower();
+        });
+        return pow;
+    }
+
+    /**
+     * Threat assessment against a monster (any hostile non-citizen): 'fight', 'flee' (to shelter) or
+     * 'hold' (soldiers: do not charge alone, regroup). Weighs the monster pack's power (bosses count
+     * BOSS_THREAT_MULT times) against the help at hand. Soldiers also fight when the village has
+     * committed to this monster (militia raised, see AISystem defence) or it is already on them.
+     */
+    _assessMonster(ai, village, m, isCombatant, pDef) {
+        // A sea creature cannot follow anyone onto dry land: civilians on land just keep clear of it.
+        if (!isCombatant && m.habitat === HABITAT.AQUATIC) {
+            const here = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
+            if (here && !here.isWater()) return 'hold';
+        }
+        const threatPow = ai.monsterThreatPower(m);
+        const onMe = m.combatTargetId === this.id && dist(this.x, this.y, m.x, m.y) <= m.getReachTo(this, ai) + 0.8;
+        if (isCombatant) {
+            if (pDef?.noFlee || onMe || village.monsterEngageIds?.has(m.id)) return 'fight';
+            return this._localAllyPower(ai, m, 9) >= threatPow * SOLDIER_FIGHT_ODDS ? 'fight' : 'hold';
+        }
+        if (pDef?.noFlee && threatPow <= this._combatPower() * 2) return 'fight';
+        return this._localAllyPower(ai, m, 8) >= threatPow * CIVILIAN_FIGHT_ODDS ? 'fight' : 'flee';
+    }
+
+    /** Shelter (house, keep, temple, barracks, hall) far from the monster being fled and close to this unit. */
+    _pickShelter(ai, village) {
+        const foe = this.memory.shelterFromId != null ? ai.getEntity(this.memory.shelterFromId) : null;
+        const ok = (b) => b.constructed && !b.ruined &&
+            (b.type === BuildingType.HOUSE || b.type === BuildingType.KEEP || b.type === BuildingType.TEMPLE ||
+             b.type === BuildingType.TOWN_HALL || b.type === BuildingType.BARRACKS);
+        // No shelter next to flames (a fire-breather sets the town alight around it).
+        const burning = (b) => {
+            const c = buildingCenter(b);
+            return ai.world.burningTiles.size > 0 && ai.dangerAt(c.x, c.y, false, false) > 0;
+        };
+        const cached = this.memory.shelterId != null ? village.buildings.find((b) => b.id === this.memory.shelterId) : null;
+        if (cached && ok(cached) && !burning(cached) && (!foe || distToBuilding(foe.x, foe.y, cached) > 4)) return cached;
+        let best = null;
+        let bestScore = -Infinity;
+        for (const b of village.buildings) {
+            if (!ok(b) || burning(b)) continue;
+            const c = buildingCenter(b);
+            const dFoe = foe ? dist(c.x, c.y, foe.x, foe.y) : 0;
+            if (foe && dFoe < 4) continue;
+            const score = dFoe - 0.6 * dist(c.x, c.y, this.x, this.y);
+            if (score > bestScore) {
+                bestScore = score;
+                best = b;
+            }
+        }
+        this.memory.shelterId = best ? best.id : null;
+        return best;
+    }
+
+    /** Isolation spot on the town outskirts (per citizen, spread by id) for self-quarantine. */
+    _quarantineSpot(ai, village) {
+        const q = this.memory.quarantineSpot;
+        if (q) return q;
+        const w = ai.world;
+        const urbanR = village.getUrbanRadius();
+        const ang = (this.id * 2.39996) % (Math.PI * 2);
+        for (const r of [urbanR * 0.6 + 2, urbanR * 0.8 + 3, urbanR * 0.45, 5]) {
+            let p = this._clampToMap(ai, village.centerX + 0.5 + Math.cos(ang) * r, village.centerY + 0.5 + Math.sin(ang) * r, 1.5);
+            if (!isTileWalkable(w, Math.floor(p.x), Math.floor(p.y), this.isFireImmune(), false)) p = this._nearestWalkable(ai, p.x, p.y, 2);
+            if (p && !w.getTile(Math.floor(p.x), Math.floor(p.y))?.isBurning) {
+                this.memory.quarantineSpot = p;
+                return p;
+            }
+        }
+        return { x: this.x, y: this.y };
+    }
+
+    /** Research multiplier of this student at `site`: profession, personality, trait, skill and the site. */
+    _studyMult(site) {
+        const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+        let m = this.profession === 'scholar' ? 1.5 : 1;
+        m *= 1 + 0.2 * (pDef?.wisdomBonus ?? 0);
+        m *= pDef?.gatherMult ?? 1;
+        if (this.traits.includes('wise')) m *= TRAIT_DEFS.wise?.workMult ?? 1.3;
+        m *= 1 + 0.1 * ((this.skillLevel ?? 1) - 1);
+        return m * (STUDY_SITE_MULT[site?.type] ?? 1);
+    }
+
+    /** Healing multiplier: personality healMult (kind), the healer profession and skill. */
+    _healMult() {
+        const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+        return (pDef?.healMult ?? 1) * (this.profession === 'healer' ? 1.4 : 1) * (1 + 0.08 * ((this.skillLevel ?? 1) - 1));
+    }
+
+    /** Gather multiplier from personality (diligent / lazy) and the wise trait. */
+    _gatherMult() {
+        const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+        return (pDef?.gatherMult ?? 1) * (this.traits.includes('wise') ? (TRAIT_DEFS.wise?.workMult ?? 1.3) : 1);
+    }
+
+    /**
+     * Construction multiplier: personality buildMult (diligent / lazy), the wise trait and the
+     * ruler's era modifier (golden age builds faster, a crisis slower).
+     */
+    _buildMult(village) {
+        const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+        const wise = this.traits.includes('wise') ? (TRAIT_DEFS.wise?.workMult ?? 1.3) : 1;
+        const ruler = village?.getRulerModifiers ? village.getRulerModifiers().buildMult : 1;
+        return (pDef?.buildMult ?? 1) * wise * ruler;
+    }
+
+    /** Most urgent patient of this village within `r` tiles: infected first, then the most wounded (< 60% HP). */
+    _findPatient(ai, r = 9) {
+        let best = null;
+        let bestScore = Infinity;
+        ai._forEntitiesInRadius(this.x, this.y, r, (o) => {
+            if (o.id === this.id || !o.isAlive() || o.villageId !== this.villageId || o.onVesselId != null) return;
+            if (!o.infected && (o.hp >= o.maxHp * 0.6 || o.state === EntityState.DEFEND)) return;
+            const score = (o.infected ? 0 : 1) + o.hp / o.maxHp + dist(this.x, this.y, o.x, o.y) * 0.02;
+            if (score < bestScore) {
+                bestScore = score;
+                best = o;
+            }
+        });
+        return best;
+    }
+
+    /** Starts a task-board work session (study / heal / firefight) and runs its first step. */
+    _startSession(dt, ai, village, job) {
+        const w = ai.world;
+        const sess = { kind: job.kind, x: job.x, y: job.y, buildingId: job.buildingId ?? null, targetEntityId: job.targetEntityId ?? null, time: 0, work: 0 };
+        if (job.kind === 'study') {
+            sess.length = 5;
+            this.memory.intentReason = 'Studying';
+        } else if (job.kind === 'smith') {
+            sess.length = SMITH_SESSION_SECONDS;
+            this.memory.intentReason = 'Smithing';
+        } else if (job.kind === 'heal') {
+            this.memory.intentReason = 'Healing the sick';
+        } else {
+            // Water within 8 tiles of the fire (or a well in town): buckets douse the flames around the
+            // target too; otherwise the fire is beaten out one tile at a time.
+            let water = village.buildings.some((b) => b.constructed && !b.ruined && (b.type === BuildingType.WELL || b.type === BuildingType.AQUEDUCT));
+            const fx = Math.floor(job.x);
+            const fy = Math.floor(job.y);
+            for (let dy = -8; dy <= 8 && !water; dy++) {
+                for (let dx = -8; dx <= 8 && !water; dx++) {
+                    if (w.getTile(fx + dx, fy + dy)?.isWater()) water = true;
+                }
+            }
+            sess.water = water;
+            this.memory.intentReason = water ? 'Carrying water to the fire' : 'Beating out the fire';
+        }
+        this.memory.session = sess;
+        this.memory.intent = job.kind;
+        this.state = EntityState.IDLE;
+        this.target = null;
+        this.stateTimer = 0;
+        this._runSession(dt, ai, village);
+    }
+
+    /** Runs the current work session; true while it continues (the IDLE planner waits), false once over. */
+    _runSession(dt, ai, village) {
+        const sess = this.memory.session;
+        if (!sess) return false;
+        sess.time += dt;
+        this.memory.intent = sess.kind;
+        let going = false;
+        if (sess.time <= 30) {
+            if (sess.kind === 'study') going = this._sessionStudy(dt, ai, village, sess);
+            else if (sess.kind === 'heal') going = this._sessionHeal(dt, ai, village, sess);
+            else if (sess.kind === 'firefight') going = this._sessionFirefight(dt, ai, village, sess);
+            else if (sess.kind === 'smith') going = this._sessionSmith(dt, ai, village, sess);
+        }
+        if (!going) {
+            this.memory.session = null;
+            this.stateTimer = 0;
+        }
+        return going;
+    }
+
+    _sessionStudy(dt, ai, village, sess) {
+        const site = village.buildings.find((b) => b.id === sess.buildingId && b.constructed && !b.ruined);
+        if (!site) return false;
+        if (distToBuilding(this.x, this.y, site) > 2.2) {
+            if (sess.time > 18) return false;
+            const seat = buildingRingPoint(site, (this.id * 1.91) % (Math.PI * 2), 0.4);
+            this._moveToward(dt, ai, seat.x, seat.y);
+            return true;
+        }
+        sess.work += dt;
+        village.addTech(STUDY_RATE * this._studyMult(site) * dt, ai.world);
+        this.gainXp(dt);
+        if (sess.work >= sess.length) {
+            const pDef = this.personality ? PERSONALITY_DEFS[this.personality] : null;
+            if (!sess.extended && pDef?.studyChance && simRandom() < pDef.studyChance) {
+                sess.extended = true;
+                sess.length += 4;
+                return true;
+            }
+            this.gainSkillXp(4);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Smithing at a smithy / foundry: every SMITH_SECONDS_PER_BAR of work turns one bar of spare
+     * iron into a worked good (gold) and adds a little craft knowledge. Ends when the iron runs low.
+     */
+    _sessionSmith(dt, ai, village, sess) {
+        const forge = village.buildings.find((b) => b.id === sess.buildingId && b.constructed && !b.ruined);
+        if (!forge) return false;
+        if (distToBuilding(this.x, this.y, forge) > 1.8) {
+            if (sess.time > 18) return false;
+            const sp = this._buildingStandPoint(ai, forge);
+            this._moveToward(dt, ai, sp.x, sp.y);
+            return true;
+        }
+        // Never smith the iron the next era gate is still short of.
+        if ((village.resources.iron || 0) < 1 || village.getGateNeeds?.(ai.aiTick).short.iron) return false;
+        const m = this._gatherMult() * (this.raceDef.gatherSpeed || 1) * (1 + 0.1 * ((this.skillLevel ?? 1) - 1));
+        sess.work += dt * m;
+        sess.atForge = (sess.atForge ?? 0) + dt;
+        village.addTech(STUDY_RATE * 0.5 * dt, ai.world);
+        this.gainXp(dt);
+        if (sess.work >= SMITH_SECONDS_PER_BAR) {
+            sess.work -= SMITH_SECONDS_PER_BAR;
+            sess.bars = (sess.bars ?? 0) + 1;
+            village.resources.iron -= 1;
+            village.resources.gold = (village.resources.gold || 0) + 1;
+        }
+        if (sess.atForge >= sess.length) {
+            this.gainSkillXp(4);
+            return false;
+        }
+        return true;
+    }
+
+    _sessionHeal(dt, ai, village, sess) {
+        let p = sess.targetEntityId != null ? ai.getEntity(sess.targetEntityId) : null;
+        const needsCare = (o) => o && o.isAlive() && o.villageId === this.villageId && o.onVesselId == null && (o.infected || o.hp < o.maxHp * 0.92);
+        if (!needsCare(p)) {
+            p = this._findPatient(ai, 9);
+            if (!p) {
+                // Standing post at a temple / hospital: wait there a little for patients.
+                const post = sess.buildingId != null ? village.buildings.find((b) => b.id === sess.buildingId && b.constructed && !b.ruined) : null;
+                if (!post || sess.time > 8) return false;
+                if (distToBuilding(this.x, this.y, post) > 1.8) {
+                    const sp = this._buildingStandPoint(ai, post);
+                    this._moveToward(dt, ai, sp.x, sp.y);
+                }
+                return true;
+            }
+            sess.targetEntityId = p.id;
+        }
+        if (dist(this.x, this.y, p.x, p.y) > 1.4) {
+            if (sess.time > 25) return false;
+            this._moveToward(dt, ai, p.x, p.y);
+            return true;
+        }
+        const hm = this._healMult();
+        p.hp = Math.min(p.maxHp, p.hp + HEAL_RATE * hm * dt);
+        if (p.infected) {
+            sess.cure = (sess.cure ?? 0) + dt * hm;
+            if (sess.cure >= CURE_SECONDS) {
+                sess.cure = 0;
+                const herb = (village.resources.herb ?? 0) >= 1;
+                if (herb) village.resources.herb -= 1;
+                if (herb || simRandom() < CURE_CHANCE_NO_HERB * hm) {
+                    p.infected = false;
+                    this.gainSkillXp(6);
+                    ai.vfx?.spawnBurst?.(p.x * ai.world.tileSize, p.y * ai.world.tileSize - 6, 4, { color: '#b8f2a0', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.6, gravity: -14 });
+                }
+            }
+        }
+        this.gainXp(dt);
+        return p.infected || p.hp < p.maxHp * 0.92;
+    }
+
+    _sessionFirefight(dt, ai, village, sess) {
+        const w = ai.world;
+        let t = w.getTile(Math.floor(sess.x), Math.floor(sess.y));
+        if (!t?.isBurning) {
+            // This patch is out: take the nearest burning tile within 3 tiles of it.
+            t = null;
+            let bd = Infinity;
+            const fx = Math.floor(sess.x);
+            const fy = Math.floor(sess.y);
+            for (let dy = -3; dy <= 3; dy++) {
+                for (let dx = -3; dx <= 3; dx++) {
+                    const c = w.getTile(fx + dx, fy + dy);
+                    if (!c?.isBurning) continue;
+                    const dd = Math.hypot(c.x + 0.5 - this.x, c.y + 0.5 - this.y);
+                    if (dd < bd) {
+                        bd = dd;
+                        t = c;
+                    }
+                }
+            }
+            if (!t) return false;
+            sess.x = t.x + 0.5;
+            sess.y = t.y + 0.5;
+            sess.stand = null;
+        }
+        if (dist(this.x, this.y, t.x + 0.5, t.y + 0.5) <= 1.6) {
+            sess.cool = (sess.cool ?? 0) - dt;
+            if (sess.cool <= 0) {
+                w.extinguishTile(t);
+                sess.work++;
+                if (sess.water) {
+                    for (let dy = -1; dy <= 1; dy++) {
+                        for (let dx = -1; dx <= 1; dx++) {
+                            const n = w.getTile(t.x + dx, t.y + dy);
+                            if (n?.isBurning) w.extinguishTile(n);
+                        }
+                    }
+                }
+                sess.cool = sess.water ? 0.4 : 0.8;
+                this.gainXp(2);
+                ai.vfx?.spawnBurst?.((t.x + 0.5) * w.tileSize, (t.y + 0.5) * w.tileSize - 4, 3, { color: '#caf0f8', minSpeed: 6, maxSpeed: 16, size: 1.5, life: 0.5, gravity: -18 });
+            }
+            return true;
+        }
+        if (sess.time > 20) return false;
+        // Approach from a tile next to the fire that is not burning itself.
+        const st = sess.stand ? w.getTile(Math.floor(sess.stand.x), Math.floor(sess.stand.y)) : null;
+        if (!st || st.isBurning) {
+            sess.stand = null;
+            let bd = Infinity;
+            const sail = this.canSail(ai);
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (dx === 0 && dy === 0) continue;
+                    const n = w.getTile(t.x + dx, t.y + dy);
+                    if (!n || n.isBurning || !isTileWalkable(w, n.x, n.y, false, sail)) continue;
+                    const dd = Math.hypot(n.x + 0.5 - this.x, n.y + 0.5 - this.y);
+                    if (dd < bd) {
+                        bd = dd;
+                        sess.stand = { x: n.x + 0.5, y: n.y + 0.5 };
+                    }
+                }
+            }
+            if (!sess.stand) return false; // surrounded by flames: someone else takes it from another side
+        }
+        this._moveToward(dt, ai, sess.stand.x, sess.stand.y);
+        return true;
+    }
+
     _stateIdle(dt, ai, village) {
+        if (this.memory.session && village && this._runSession(dt, ai, village)) return;
         this._followPath(dt, ai);
 
         if (this.stateTimer > 0) return;
+
 
         if (!village) {
             this._pickRandomStep(ai, this.x, this.y, 4);
@@ -1001,11 +1643,18 @@ export class Entity {
                 }
             }
             const threat = ai.findNearestEnemyFor(this, 16);
-            const shelters = village.buildings.filter((b) =>
+            // Dispersed evacuation spreads people thinner (maxPerShelter) and away from the threat (evadeDist).
+            const evac = village.activeDefense === 'dispersed_evacuation' ? DEFENSIVE_DOCTRINES.dispersed_evacuation : null;
+            const perShelter = evac?.maxPerShelter ?? 3;
+            let shelters = village.buildings.filter((b) =>
                 b.constructed && !b.ruined &&
                 (b.type === BuildingType.HOUSE || b.type === BuildingType.TEMPLE || b.type === BuildingType.KEEP) &&
-                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
+                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, perShelter)
             );
+            if (evac && threat) {
+                const far = shelters.filter((b) => dist(buildingCenter(b).x, buildingCenter(b).y, threat.x, threat.y) >= evac.evadeDist);
+                if (far.length > 0) shelters = far;
+            }
             let pick = null;
             if (shelters.length > 0) {
                 if (threat) {
@@ -1020,6 +1669,7 @@ export class Entity {
                 const ring = buildingRingPoint(pick, ang, 0.8);
                 const sx = ring.x;
                 const sy = ring.y;
+                if (distToBuilding(this.x, this.y, pick) <= 2.0) this.shelterTimer = SHELTER_SECONDS;
                 if (dist(this.x, this.y, sx, sy) > 1.8) {
                     this._navigateTo(ai, sx, sy, 72);
                     this.memory.intent = 'evacuate';
@@ -1039,10 +1689,10 @@ export class Entity {
         const onWarDuty = this.campaignId != null || ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || Boolean(village.activeDefense) || village.reliefTargetVillageId !== null));
         if (!onWarDuty && typeof village.claimJob === 'function') {
             const prefMap = {
-                builder: ['build', 'rebuild_ruin'],
+                builder: ['build', 'rebuild_ruin', 'firefight'],
                 farmer: ['farm', 'forage_food'],
                 lumberjack: ['replant_tree', 'chop_wood', 'hunt_game', 'build'],
-                miner: ['mine_ore', 'chop_wood'],
+                miner: ['mine_ore', 'quarry', 'smith', 'chop_wood'],
                 fisher: ['fish', 'forage_food'],
                 herder: ['tend_corral', 'hunt_game', 'farm', 'forage_food'],
                 scholar: ['study'],
@@ -1091,17 +1741,14 @@ export class Entity {
                             return;
                         }
                     }
-                    this.path = [{ x: job.x, y: job.y }];
+                    this._walkTo(ai, job.x, job.y);
                     this.memory.intent = 'patrol';
                     this.memory.intentReason = 'Decree: patrol';
                     this.stateTimer = 2.8;
                     return;
                 }
-                if (job.kind === 'study' || job.kind === 'heal') {
-                    this.path = [{ x: job.x, y: job.y }];
-                    this.memory.intent = job.kind;
-                    this.memory.intentReason = `Decree: ${job.kind}`;
-                    this.stateTimer = 3.0;
+                if (job.kind === 'study' || job.kind === 'heal' || job.kind === 'firefight' || job.kind === 'smith') {
+                    this._startSession(dt, ai, village, job);
                     return;
                 }
                 if (job.kind === 'replant_tree') {
@@ -1113,10 +1760,11 @@ export class Entity {
                             t.type = TileType.FOREST;
                             t.vegetation = 0.9;
                             t.resourceAmount = 5;
+                            if (village.treeDebt > 0) village.treeDebt--;
                             ai.world.markDirty(t);
                             ai.vfx?.spawnBurst?.(job.x * ai.world.tileSize, job.y * ai.world.tileSize, 3, { color: '#74d680', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.55, gravity: -12 });
                         } else {
-                            this.path = [{ x: job.x, y: job.y }];
+                            this._walkTo(ai, job.x, job.y);
                         }
                         this.memory.intent = 'replant';
                         this.memory.intentReason = 'Replanting forest reserve';
@@ -1133,23 +1781,25 @@ export class Entity {
                 }
                 if (job.kind === 'hunt_game') {
                     const prey = job.targetEntityId ? ai.getEntity(job.targetEntityId) : null;
-                    if (prey && prey.isAlive() && prey.corralId === null) {
+                    if (ai.isHuntableGame(prey) && !this._isSkippedTarget(`e:${prey.id}`)) {
                         this.state = EntityState.DEFEND;
                         this.target = { kind: 'hunt', entityId: prey.id, x: prey.x, y: prey.y };
+                        this.memory.huntTime = 0;
                         this.memory.intent = 'hunt';
                         this.memory.intentReason = 'Hunting wild game';
                         this.stateTimer = 8.0;
                         return;
                     }
                 }
-                if (job.kind === 'chop_wood' || job.kind === 'forage_food' || job.kind === 'mine_ore' || job.kind === 'farm' || job.kind === 'fish') {
+                if (job.kind === 'chop_wood' || job.kind === 'forage_food' || job.kind === 'mine_ore' || job.kind === 'quarry' || job.kind === 'farm' || job.kind === 'fish') {
                     this.state = EntityState.GATHER;
                     this.memory.intent = job.kind;
                     this.memory.intentReason = `Decree: ${job.kind}`;
-                    const resKind =
-                        job.kind === 'chop_wood' ? 'wood' :
-                        job.kind === 'mine_ore' ? 'iron' : 'food';
-                    this.target = { kind: 'resource', x: job.x, y: job.y, resourceType: resKind };
+                    const resKind = job.resourceType ||
+                        (job.kind === 'chop_wood' ? 'wood' :
+                        job.kind === 'mine_ore' ? 'iron' :
+                        job.kind === 'quarry' ? 'stone' : 'food');
+                    this.target = { kind: 'resource', x: job.x, y: job.y, resourceType: resKind, mineId: job.buildingId ?? null };
                     this.stateTimer = 4.5;
                     return;
                 }
@@ -1186,6 +1836,14 @@ export class Entity {
                     this.stateTimer = 1.8;
                     return;
                 }
+                if (activeCampaign.phase === 'returning') {
+                    // Raid party heading home with the loot.
+                    this._navigateTo(ai, village.centerX + 0.5, village.centerY + 1.5, 160);
+                    this.memory.intent = 'raid_return';
+                    this.memory.intentReason = 'Carrying raid loot home';
+                    this.stateTimer = 2.0;
+                    return;
+                }
                 if (activeCampaign.phase === 'naval') {
                     // Board assigned Warship for amphibious invasion!
                     const ship = ai.vessels.find((s) => s.id === activeCampaign.vesselId);
@@ -1199,7 +1857,7 @@ export class Entity {
                 }
                 // Marching or Assaulting: acquire enemy unit OR priority enemy building!
                 const distToCity = dist(this.x, this.y, targetCity.centerX + 0.5, targetCity.centerY + 0.5);
-                if (distToCity <= 14 || activeCampaign.phase === 'assaulting') {
+                if (distToCity <= 14 || activeCampaign.phase === 'assaulting' || activeCampaign.phase === 'raiding') {
                     // Snipe Leader / Hunt Backline / Siege Priority Target!
                     let enemy = null;
                     if (activeCampaign.tactic?.snipeLeader) {
@@ -1270,11 +1928,30 @@ export class Entity {
             }
         }
 
+        // 1a. Soldiers holding back from a monster too strong to take on alone regroup at the hall
+        // (towers cover it) until the village musters enough force or the beast moves off.
+        if (isCombatUnit && this.memory.holdFromId != null) {
+            const beast = ai.getEntity(this.memory.holdFromId);
+            if (!beast || !beast.isAlive() || dist(this.x, this.y, beast.x, beast.y) > 10 || village.monsterEngageIds?.has(beast.id)) {
+                this.memory.holdFromId = null;
+            } else {
+                const hall = village.getTownHall?.();
+                const ang = (this.id * 2.39996) % (Math.PI * 2);
+                const rally = hall ? buildingRingPoint(hall, ang, 1.2) : { x: village.centerX + 0.5, y: village.centerY + 1.5 };
+                this._navigateTo(ai, rally.x, rally.y, 84);
+                this.memory.intent = 'regroup';
+                this.memory.intentReason = 'Regrouping against a monster';
+                this.stateTimer = 1.5;
+                return;
+            }
+        }
+
         // 1b. Active Home Defense & Allied Relief Force when city is under attack or at war!
         if (isCombatUnit && (village.activeDefense || village.reliefTargetVillageId !== null || village.isAtWar())) {
             const defDoc = village.activeDefense;
             const reliefCity = village.reliefTargetVillageId !== null ? ai.getVillage(village.reliefTargetVillageId) : null;
-            if (reliefCity && reliefCity.id !== village.id && this.id % 5 < 2) {
+            // A reliefRatio share of the garrison marches to the ally's aid.
+            if (reliefCity && reliefCity.id !== village.id && (this.id % 50) < DEFENSIVE_DOCTRINES.allied_reinforcement.reliefRatio * 50) {
                 const invader = ai._findEnemyNearPoint(reliefCity.centerX + 0.5, reliefCity.centerY + 0.5, reliefCity, 14);
                 if (invader) {
                     this.state = EntityState.DEFEND;
@@ -1290,9 +1967,23 @@ export class Entity {
                 this.stateTimer = 2.5;
                 return;
             }
+            if (defDoc === 'dispersed_evacuation') {
+                // A beast beyond the village's strength: guard the shelters, do not charge it.
+                const hall = village.getTownHall?.();
+                const ang = (this.id * 2.39996) % (Math.PI * 2);
+                const post = hall ? buildingRingPoint(hall, ang, 1.4) : { x: village.centerX + 0.5, y: village.centerY + 1.5 };
+                this._navigateTo(ai, post.x, post.y, 84);
+                this.memory.intent = 'guard_shelter';
+                this.memory.intentReason = 'Guarding the shelters';
+                this.stateTimer = 2.0;
+                return;
+            }
             if (defDoc) {
-                const sallyR = defDoc === 'counter_sally' ? 18 : (defDoc === 'guerrilla_harass' ? 14 : 10);
-                const invader = ai._findEnemyNearPoint(village.centerX + 0.5, village.centerY + 0.5, village, sallyR);
+                const sallyR = DEFENSIVE_DOCTRINES[defDoc]?.sallyRange ?? 10;
+                // Against monsters, only the ones the village rallied against (not wildlife passing by).
+                const monsters = village.monsterThreatIds;
+                const invader = ai._findEnemyNearPoint(village.centerX + 0.5, village.centerY + 0.5, village, sallyR,
+                    (e) => e.villageId !== null || Boolean(monsters?.has(e.id)));
                 if (invader) {
                     this.state = EntityState.DEFEND;
                     this.target = { kind: 'entity', entityId: invader.id, x: invader.x, y: invader.y };
@@ -1325,7 +2016,7 @@ export class Entity {
             if (work) {
                 if (distToBuilding(this.x, this.y, work) > 1.8) {
                     const sp = this._buildingStandPoint(ai, work);
-                    this.path = [sp];
+                    this._walkTo(ai, sp.x, sp.y);
                     this.memory.intent = 'commute';
                     this.memory.intentReason = `Working at ${work.type}`;
                     this.stateTimer = 2.8;
@@ -1333,7 +2024,18 @@ export class Entity {
                 } else {
                     const diligentBonus = (this.personality === 'diligent' || this.personality === 'ambitious') ? 6 : 4;
                     this.gainSkillXp(diligentBonus);
-                    if (this.personality === 'scholar' || this.personality === 'wise') {
+                    // Miners at their mine go down the shaft (its veins, else stone) and haul it home.
+                    if (this.profession === 'miner' && (work.type === BuildingType.MINE || work.type === BuildingType.QUARRY)) {
+                        const vein = work.type === BuildingType.MINE ? village.mineVeinKind(ai.world, work, ai.aiTick * 0.05) : null;
+                        this.state = EntityState.GATHER;
+                        this.memory.intent = vein ? 'mine_ore' : 'quarry';
+                        this.memory.intentReason = vein ? `Mining ${vein}` : 'Quarrying';
+                        this.target = { kind: 'resource', ...buildingDoorPoint(work), resourceType: vein || 'stone', mineId: work.id };
+                        this.stateTimer = 0.9;
+                        return;
+                    }
+                    // Scholars and the wise (trait) put in research at their workplace.
+                    if (this.personality === 'scholar' || this.traits.includes('wise')) {
                         village.addTech(1.5, ai.world);
                     }
                 }
@@ -1348,7 +2050,8 @@ export class Entity {
             if (civic.length > 0 && simRandom() < 0.75) {
                 const dest = civic[Math.floor(simRandom() * civic.length)];
                 const ang = (this.id * 1.618) % (Math.PI * 2);
-                this.path = [buildingRingPoint(dest, ang, 0.35)];
+                const tour = buildingRingPoint(dest, ang, 0.35);
+                this._walkTo(ai, tour.x, tour.y);
                 this.stateTimer = 2.8 + simRandom() * 2.2;
                 return;
             }
@@ -1359,10 +2062,12 @@ export class Entity {
             const posts = village.buildings.filter((b) =>
                 b.constructed && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.BARRACKS || b.type === BuildingType.HARBOR)
             );
-            if (posts.length > 0 && simRandom() < 0.72) {
+            const patrolChance = (this.personality && PERSONALITY_DEFS[this.personality]?.preferPatrol) ? 0.92 : 0.72;
+            if (posts.length > 0 && simRandom() < patrolChance) {
                 const post = posts[Math.floor(simRandom() * posts.length)];
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
-                this.path = [buildingRingPoint(post, ang, 0.5)];
+                const beat = buildingRingPoint(post, ang, 0.5);
+                this._walkTo(ai, beat.x, beat.y);
                 this.stateTimer = 2.4 + simRandom() * 2.2;
                 return;
             }
@@ -1390,7 +2095,8 @@ export class Entity {
         const nursery = village.buildings.find((b) => (b.type === BuildingType.NURSERY || b.type === BuildingType.TEMPLE) && b.constructed);
         if (this.race === RaceId.ELF && nursery && this.role === 'worker' && simRandom() < 0.32) {
             const ang = (this.id * 1.91) % (Math.PI * 2);
-            this.path = [buildingRingPoint(nursery, ang, 0.4)];
+            const grove = buildingRingPoint(nursery, ang, 0.4);
+            this._walkTo(ai, grove.x, grove.y);
             this.memory.intent = 'sing';
             this.memory.intentReason = 'Grove Singing';
             this.stateTimer = 2.8;
@@ -1427,7 +2133,8 @@ export class Entity {
             const ang = (this.id * 1.91) % (Math.PI * 2);
             this.memory.intent = 'study';
             this.memory.intentReason = 'Studying';
-            this.path = [buildingRingPoint(site, ang, 0.4)];
+            const seat = buildingRingPoint(site, ang, 0.4);
+            this._walkTo(ai, seat.x, seat.y);
             // Grant tech & XP only once the citizen actually arrives at the knowledge site
             if (distToBuilding(this.x, this.y, site) <= 2.2) {
                 village.addTech(0.6, ai.world);
@@ -1437,8 +2144,9 @@ export class Entity {
             return;
         }
 
-        // Dispersed stroll across the village radius (never clumping at center)
-        this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, 6.5);
+        // Dispersed stroll across the village radius (never clumping at center); explorers roam wider.
+        const roam = (this.personality && PERSONALITY_DEFS[this.personality]?.wanderRadius) || 6.5;
+        this._pickRandomStep(ai, village.centerX + 0.5, village.centerY + 0.5, roam);
         this.stateTimer = 1.6 + simRandom() * 2.0;
     }
 
@@ -1640,19 +2348,58 @@ export class Entity {
         // Move toward resource and harvest
         if (dist(this.x, this.y, this.target.x, this.target.y) < 1.15) {
             if (this.stateTimer <= 0) {
+                const hTile = ai.world.getTile(Math.floor(this.target.x), Math.floor(this.target.y));
+                let rt = this.target.resourceType;
+                const atMine = this.target.mineId != null;
+                // An ore node someone else just dug out: break rock instead (mountain) or look elsewhere.
+                if (!atMine && (rt === 'iron' || rt === 'gold' || rt === 'crystal') && hTile && hTile.resource !== rt &&
+                    !(rt === 'gold' && hTile.resource === 'pearl')) {
+                    if (hTile.type !== TileType.MOUNTAIN) {
+                        this.target = null;
+                        this.stateTimer = 0.3;
+                        return;
+                    }
+                    rt = 'stone';
+                    this.target.resourceType = 'stone';
+                }
+                // Forest keepers (elves) leave a tree with one harvest left to recover: look elsewhere.
+                if (!atMine && rt === 'wood' && hTile?.type === TileType.FOREST && (hTile.resourceAmount ?? 4) <= 1 && raceCulture(this.race)?.forestKeeper) {
+                    this.memory.skipTargets.set(`t:${hTile.x},${hTile.y}`, 20);
+                    this.target = null;
+                    this.stateTimer = 0.3;
+                    return;
+                }
+                // Race gatherSpeed (dwarves: faster miners, ore included), era tools and work ethic.
                 const techGather = village.techNode?.gatherMult ?? 1;
-                const amt = Math.max(1, Math.round(2 * this.raceDef.gatherSpeed * techGather));
-                const rt = this.target.resourceType;
-                if (rt === 'wood') this.inventory.wood += amt;
+                const rate = this.raceDef.gatherSpeed * techGather * this._gatherMult();
+                const amt = Math.max(1, Math.round(2 * rate));
+                if (atMine) {
+                    // Working a mine shaft: its ore veins (iron / gold / crystal deposits by the mine),
+                    // otherwise rock with the odd seam of iron.
+                    const mine = village.buildings.find((b) => b.id === this.target.mineId);
+                    const now = ai.aiTick * 0.05;
+                    const isOre = rt === 'iron' || rt === 'gold' || rt === 'crystal';
+                    if (isOre && mine && village.drawFromVein?.(ai.world, mine, rt, now)) this.inventory[rt] += Math.max(1, Math.round(rate));
+                    else if (rt === 'iron') this.inventory.iron += Math.max(1, Math.round(rate));
+                    else {
+                        this.inventory.stone += amt;
+                        if (simRandom() < 0.3 * rate) {
+                            const vein = mine ? village.mineVeinKind?.(ai.world, mine, now) : null;
+                            if (vein && village.drawFromVein(ai.world, mine, vein, now)) this.inventory[vein] += 1;
+                            else this.inventory.iron += 1;
+                        }
+                    }
+                } else if (rt === 'wood') this.inventory.wood += amt;
                 else if (rt === 'stone') this.inventory.stone += amt;
-                else if (rt === 'iron') this.inventory.iron += 2;
-                else if (rt === 'gold') this.inventory.gold += 2;
-                else if (rt === 'crystal') this.inventory.crystal += 1;
+                else if (rt === 'iron') this.inventory.iron += amt;
+                else if (rt === 'gold') this.inventory.gold += amt;
+                else if (rt === 'crystal') this.inventory.crystal += Math.max(1, Math.round(rate));
                 else if (rt === 'herb') this.inventory.herb += amt;
                 else this.inventory.food += amt;
                 // Actually deplete harvested tile (Elves preserve living forest roots!)
-                const hTile = ai.world.getTile(Math.floor(this.target.x), Math.floor(this.target.y));
-                if (hTile && (hTile.type === TileType.FOREST || hTile.resource)) {
+                // Felling a tree is noticed by forest wardens (ents) nearby.
+                if (rt === 'wood' && hTile?.type === TileType.FOREST) this.memory.lastChopTick = ai.world.tickCount;
+                if (!atMine && hTile && (hTile.type === TileType.FOREST || hTile.resource)) {
                     ai.world.consumeResource(hTile, this.race === RaceId.ELF);
                 }
                 this.gainXp(rt === 'gold' || rt === 'crystal' ? 8 : 3);
@@ -1702,7 +2449,7 @@ export class Entity {
 
         const dSite = distToBuilding(this.x, this.y, blueprint);
         if (dSite < 1.35) {
-            const finished = blueprint.addWork(dt * 12);
+            const finished = blueprint.addWork(dt * 12 * this._buildMult(village));
             if (finished) {
                 targetVillage.recalcMaxPop();
                 targetVillage.addTech(12, ai.world);
@@ -1756,9 +2503,67 @@ export class Entity {
             return;
         }
 
+        // Sheltering from a monster: leave once it is dead or well away.
+        if (reason === 'shelter') {
+            const foe = this.memory.shelterFromId != null ? ai.getEntity(this.memory.shelterFromId) : null;
+            if (!foe || !foe.isAlive() || dist(this.x, this.y, foe.x, foe.y) > 14) {
+                this.memory.shelterFromId = null;
+                this.memory.shelterId = null;
+                this.memory.shelterTravel = 0;
+                this.memory.shelterTotal = 0;
+                this.shelterTimer = 0;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.4;
+                return;
+            }
+        }
+        // Cured: quarantine is over.
+        if (reason === 'quarantine' && !this.infected) {
+            this.memory.quarantineSpot = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.4;
+            return;
+        }
+
         // Choose real destination (preferring uncrowded spots & spread personal offset around building!)
         let dest = null;
-        if (this.hp < this.maxHp * 0.65) {
+        let spot = null;
+        if (reason === 'shelter') {
+            // Stuck on the way (blocked route, or 20 s without getting inside): give up sheltering and
+            // ignore this monster for a while.
+            this.memory.shelterTravel = this.shelterTimer > 0 ? 0 : (this.memory.shelterTravel ?? 0) + dt;
+            this.memory.shelterTotal = (this.memory.shelterTotal ?? 0) + dt;
+            // ...or 30 s in all: a beast that lingers without attacking is ignored for a while.
+            if ((this.memory.noProgress ?? 0) >= REST_STALL_SECONDS || this.memory.shelterTravel > 20 || this.memory.shelterTotal > 30) {
+                this.memory.shelterTravel = 0;
+                this.memory.shelterTotal = 0;
+                this.memory.ignoreThreatId = this.memory.shelterFromId;
+                this.memory.ignoreThreatTimer = 10;
+                this.memory.shelterFromId = null;
+                this.memory.shelterId = null;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.4;
+                return;
+            }
+            dest = this._pickShelter(ai, village);
+            // No shelter within reach (out in the wilds): run straight away from the monster instead.
+            if (!dest || distToBuilding(this.x, this.y, dest) > SHELTER_MAX_TILES) {
+                dest = null;
+                const foe = ai.getEntity(this.memory.shelterFromId);
+                const dx = this.x - foe.x;
+                const dy = this.y - foe.y;
+                const d = Math.hypot(dx, dy) || 1;
+                const raw = this._clampToMap(ai, this.x + (dx / d) * 6, this.y + (dy / d) * 6, 1);
+                spot = isTileWalkable(ai.world, Math.floor(raw.x), Math.floor(raw.y), this.isFireImmune(), this.canSail(ai))
+                    ? raw : (this._nearestWalkable(ai, raw.x, raw.y, 3) || raw);
+            }
+        } else if (reason === 'quarantine') {
+            dest = village.buildings.find((b) =>
+                b.constructed && !b.ruined &&
+                (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY || b.type === BuildingType.TEMPLE)
+            ) || null;
+            if (!dest) spot = this._quarantineSpot(ai, village);
+        } else if (this.hp < this.maxHp * 0.65) {
             dest = village.buildings.find((b) =>
                 b.constructed && !b.ruined &&
                 (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY) &&
@@ -1772,14 +2577,21 @@ export class Entity {
                 !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
             );
         }
-        if (!dest && this.homeBuildingId !== null) {
+        if (!dest && !spot && this.homeBuildingId !== null) {
             dest = village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined);
         }
+        // No usable house/tavern/hospital: rest beside the Town Hall. The point is measured against the
+        // spot a person can actually stand on (footprints are blocked), and always lies on the map.
+        if (!dest && !spot) dest = village.buildings.find((b) => b.type === BuildingType.TOWN_HALL && !b.ruined) || null;
         const restAng = (this.id * 2.39996) % (Math.PI * 2);
-        const restPt = dest ? buildingRingPoint(dest, restAng, 0.85) : null;
-        const hx = restPt ? restPt.x : village.centerX + 0.5 + Math.cos(restAng) * 1.35;
-        const hy = restPt ? restPt.y : village.centerY + 0.5 + Math.sin(restAng) * 1.35;
-        if (dist(this.x, this.y, hx, hy) < 1.95 || (dest && distToBuilding(this.x, this.y, dest) <= 1.35)) {
+        const goal = spot || this._restGoal(ai, village, dest, restAng);
+        const hx = goal.x;
+        const hy = goal.y;
+        // Safety net: a resting citizen that has made no headway for a while rests/eats where it stands.
+        const stalled = (this.memory?.noProgress ?? 0) >= REST_STALL_SECONDS && (reason === 'eat' || reason === 'sleep' || reason === 'quarantine' || this.hunger > 70);
+        const arrived = dist(this.x, this.y, hx, hy) < 1.95 || (dest && distToBuilding(this.x, this.y, dest) <= 1.35);
+        if (reason === 'shelter' && dest && (arrived || distToBuilding(this.x, this.y, dest) <= 2.0)) this.shelterTimer = SHELTER_SECONDS;
+        if (stalled || arrived) {
             if (this.hunger > 15 && (village.resources.meat ?? 0) > 0) {
                 village.resources.meat--;
                 if (village.resources.food > 0) village.resources.food--;
@@ -1791,7 +2603,7 @@ export class Entity {
                 village.resources.food--;
                 this.hunger = Math.max(0, this.hunger - 55);
                 this.restWaitTimer = 0;
-            } else if (this.hunger >= 25 && village.resources.food <= 0) {
+            } else if (this.hunger >= 25 && village.resources.food <= 0 && reason !== 'shelter' && reason !== 'quarantine') {
                 // v26.0 ANTI-CLUMPING FIX: break out of infinite REST trap when pantry is empty!
                 this.restWaitTimer += dt;
                 if (this.restWaitTimer >= 2.0) {
@@ -1805,8 +2617,9 @@ export class Entity {
                 }
             }
             this.hp = Math.min(this.maxHp, this.hp + dt * 18);
-            // A night's sleep only ends once the citizen is actually rested.
-            const rested = reason !== 'sleep' || (this.memory?.fatigue ?? 0) < 20;
+            // A night's sleep only ends once the citizen is actually rested; shelter and quarantine end
+            // on their own conditions (monster gone / cured, checked above).
+            const rested = (reason !== 'sleep' || (this.memory?.fatigue ?? 0) < 20) && reason !== 'shelter' && reason !== 'quarantine';
             if (rested && (this.hunger < 25 || village.resources.food <= 0) && this.hp >= this.maxHp * 0.85) {
                 this.restWaitTimer = 0;
                 this.state = EntityState.IDLE;
@@ -1815,6 +2628,25 @@ export class Entity {
         } else {
             this._moveToward(dt, ai, hx, hy);
         }
+    }
+
+    /** Walkable, on-map stand point for resting at `dest` (or around the village centre without one). */
+    _restGoal(ai, village, dest, ang) {
+        const w = ai.world;
+        const raw = dest
+            ? buildingRingPoint(dest, ang, 0.85)
+            : { x: village.centerX + 0.5 + Math.cos(ang) * 1.35, y: village.centerY + 0.5 + Math.sin(ang) * 1.35 };
+        let p = this._clampToMap(ai, raw.x, raw.y);
+        const fixed = this._resolveGoal(ai, p.x, p.y);
+        if (fixed) p = this._clampToMap(ai, fixed.x, fixed.y);
+        if (!isTileWalkable(w, Math.floor(p.x), Math.floor(p.y), this.isFireImmune(), this.canSail(ai))) {
+            if (dest) {
+                const door = buildingDoorPoint(dest);
+                if (isTileWalkable(w, Math.floor(door.x), Math.floor(door.y), this.isFireImmune(), this.canSail(ai))) return door;
+            }
+            p = this._nearestWalkable(ai, p.x, p.y, 3) || p;
+        }
+        return p;
     }
 
     _stateDefend(dt, ai) {
@@ -1826,6 +2658,13 @@ export class Entity {
             : null;
         const atkRange = this.getAttackRange(ai);
         const atkCd = clsDef?.cooldown ?? 0.85;
+        // A raid party heading home breaks off the plunder (it still fights back when attacked).
+        if (camp?.isRaid && camp.phase === 'returning' && this.target?.kind === 'building') {
+            this.target = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0;
+            return;
+        }
 
         // Battlemage AoE Heal Pulse for injured comrades nearby!
         if (this.unitClass === CombatClass.BATTLEMAGE && this.healPulseCooldown <= 0 && village) {
@@ -1911,7 +2750,13 @@ export class Entity {
         // ===== BRANCH C: SUSTAINABLE WILD GAME HUNTING =====
         if (this.target?.kind === 'hunt') {
             const prey = this.target.entityId ? ai.getEntity(this.target.entityId) : null;
-            if (!prey || !prey.isAlive() || prey.corralId !== null) {
+            // Stop when the animal is gone or corralled, its species fell to its wildlife minimum, or
+            // it kept out of reach for HUNT_GIVE_UP_SECONDS (blacklisted for a while).
+            this.memory.huntTime = (this.memory.huntTime ?? 0) + dt;
+            const gaveUp = this.memory.huntTime > HUNT_GIVE_UP_SECONDS;
+            if (!prey || !ai.isHuntableGame(prey) || gaveUp) {
+                if (prey && gaveUp) this.memory.skipTargets.set(`e:${prey.id}`, 40);
+                this.memory.huntTime = 0;
                 this.target = null;
                 this.state = EntityState.IDLE;
                 this.stateTimer = 0.5;
@@ -1924,7 +2769,7 @@ export class Entity {
                 if (this.attackCooldown <= 0) {
                     this.facing = prey.x >= this.x ? 1 : -1;
                     const dmg = Math.max(14, this.getDamage(ai));
-                    const killed = prey.takeDamage(dmg, { trueDamage: true });
+                    const killed = prey.takeDamage(dmg, { trueDamage: true, source: this });
                     if (hasRanged) {
                         ai.vfx?.spawnProjectile?.(this.x * ai.world.tileSize, this.y * ai.world.tileSize - 3, prey.x * ai.world.tileSize, prey.y * ai.world.tileSize - 2, 'arrow');
                     } else {
@@ -1964,8 +2809,19 @@ export class Entity {
 
         const d = dist(this.x, this.y, enemy.x, enemy.y);
 
-        // Give up on a foe we have not managed to hit for ~6 s (unreachable, outrunning us...) and ignore it for a while.
+        // Do not chase a beast out of town into the wilds (it is not hunting us any more).
         const mem = this.memory;
+        if (!enemy.raceDef.isCivilized && village && enemy.combatTargetId !== this.id && !this.campaignId &&
+            dist(enemy.x, enemy.y, village.centerX + 0.5, village.centerY + 0.5) > Math.max(20, village.getUrbanRadius() + 6)) {
+            mem.ignoreThreatId = enemy.id;
+            mem.ignoreThreatTimer = 8;
+            this.target = null;
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.5;
+            return;
+        }
+
+        // Give up on a foe we have not managed to hit for ~6 s (unreachable, outrunning us...) and ignore it for a while.
         if (mem.defendTargetId !== enemy.id) {
             mem.defendTargetId = enemy.id;
             mem.defendNoHitTimer = 0;
@@ -1992,14 +2848,15 @@ export class Entity {
             return;
         }
 
-        if (d <= atkRange) {
+        // Giants (Crabzilla, Kraken, dragons...) are wider than a person: reach their body edge.
+        if (d <= this.getReachTo(enemy, ai)) {
             if (this.attackCooldown <= 0) {
                 this.facing = enemy.x >= this.x ? 1 : -1;
                 const dmg = this.getDamage(ai);
                 this.chargeReady = false;
                 const pierce = tac?.armorPierce ?? 0;
                 const moraleShock = (tac?.snipeLeader && enemy.role === 'leader') ? 22 : undefined;
-                const killed = enemy.takeDamage(dmg, { armorPierce: pierce, moraleShock });
+                const killed = enemy.takeDamage(dmg, { armorPierce: pierce, moraleShock, source: this });
                 mem.defendNoHitTimer = 0;
 
                 // Visual ranged projectile or melee slash
@@ -2068,12 +2925,10 @@ export class Entity {
                 if (found) { pen = found; break; }
             }
             if (!pen) {
+                // Pen gone: the animal goes wild where it stands.
                 this.corralId = null;
-        /** Scout role memory: intel carried back physically to Town Hall before reporting to King */
-        this.scoutPhase = 'depart'; // 'depart' | 'explore' | 'return'
-        this.scoutMemory = [];
-        this.scoutGoal = null;
-        this.scoutTimer = 0;
+                this.homeX = this.x;
+                this.homeY = this.y;
             } else {
                 const pp = buildingDoorPoint(pen);
                 const cx = pp.x;
@@ -2085,112 +2940,706 @@ export class Entity {
                 return;
             }
         }
-        // Peaceful wild animals flee nearby predators & herd together softly
-        if (
-            this.race === RaceId.SHEEP ||
-            this.race === RaceId.CHICKEN ||
-            this.race === RaceId.CRAB ||
-            this.race === RaceId.DEER ||
-            this.race === RaceId.RABBIT ||
-            this.race === RaceId.PENGUIN ||
-            this.race === RaceId.TURTLE
-        ) {
-            // Peaceful animals flee nearby predators & herd together softly
-            const predator = ai.findNearestPredator(this, 5.0);
-            if (predator) {
-                const dx = this.x - predator.x;
-                const dy = this.y - predator.y;
-                const len = Math.hypot(dx, dy) || 1;
-                this._stepDirect(dt, ai, this.x + (dx / len) * 2.5, this.y + (dy / len) * 2.5);
+
+        const beh = raceBehavior(this.race);
+        const m = this.memory;
+        if (this.homeX == null) {
+            this.homeX = this.x;
+            this.homeY = this.y;
+        }
+        this._tickCreatureTimers(dt, beh);
+
+        // 0. Forest wardens walk up to burning forest and put it out (before fleeing the flames).
+        if (beh.forestWarden && this._wardForest(dt, ai)) return;
+
+        // 1. Danger map: burning ground and fresh god-power impact zones (fearless creatures only mind fire).
+        const fireImmune = this.isFireImmune();
+        const zones = !beh.fearless;
+        if ((zones || !fireImmune) && ai.dangerAt(this.x, this.y, fireImmune, zones) > 0) {
+            const src = ai.dangerSource(this.x, this.y, fireImmune, zones);
+            if (src) {
+                this._fleeFrom(dt, ai, beh, src.x, src.y, 'flee_danger');
                 return;
             }
-            const t = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
-            if (t && (t.type === TileType.GRASS || t.type === TileType.SAND) && this.hp < this.maxHp) {
-                this.hp = Math.min(this.maxHp, this.hp + dt * 2.5);
-            }
-            this._followPath(dt, ai);
-            if (this.stateTimer <= 0) {
-                const mate = ai.findNearestSameRace(this, 8);
-                if (mate && dist(this.x, this.y, mate.x, mate.y) > 2.2) {
-                    this.path = [{ x: mate.x, y: mate.y }];
-                } else {
-                    this._pickRandomStep(ai, this.x, this.y, 3);
-                }
-                this.stateTimer = 2.0 + simRandom() * 2.5;
-            }
+        }
+
+        // 2. Threat response: courage (from aggression) vs the power of nearby threats.
+        const threat = this._assessThreats(ai, beh);
+        if (threat?.flee) {
+            if (beh.group === 'herd') this._raiseHerdAlarm(ai, beh, threat.x, threat.y);
+            this._fleeFrom(dt, ai, beh, threat.x, threat.y, 'flee');
             return;
         }
-
-        // Injured wolves retreat briefly from danger
-        if (this.race === RaceId.WOLF && this.hp < this.maxHp * 0.25) {
-            const threat = ai.findNearestEnemyFor(this, 5.0);
-            if (threat) {
-                const dx = this.x - threat.x;
-                const dy = this.y - threat.y;
-                const len = Math.hypot(dx, dy) || 1;
-                this._stepDirect(dt, ai, this.x + (dx / len) * 2, this.y + (dy / len) * 2);
-                return;
-            }
+        // A herd member saw a threat: the whole herd runs from it.
+        if (beh.group === 'herd' && m.alarmTimer > 0) {
+            this._fleeFrom(dt, ai, beh, m.alarmX, m.alarmY, 'flee_herd');
+            return;
         }
+        m.fleeAng = null;
 
-        // All hostile monsters, predators, & mythic bosses seek prey / enemies using raceDef range
-        const chaseRange =
-            this.race === RaceId.DEMON ||
-            this.race === RaceId.DRAGON ||
-            this.race === RaceId.CRABZILLA ||
-            this.race === RaceId.HYDRA ||
-            this.race === RaceId.FROSTWYRM ||
-            this.race === RaceId.PHOENIX ||
-            this.race === RaceId.KRAKEN
-                ? 11.5
-                : 7.5;
-        const target = ai.findNearestEnemyFor(this, chaseRange);
+        // 3. Targets: ships (kraken), retaliation, guardian duty, forest wardens, pack / own prey.
+        if (beh.shipHunter && this._huntShips(dt, ai, beh)) return;
+        const target = this._chooseCreatureTarget(ai, beh);
         if (target) {
-            this.state = EntityState.DEFEND;
-            const d = dist(this.x, this.y, target.x, target.y);
-            if (d < 1.05) {
-                if (this.attackCooldown <= 0) {
-                    this.facing = target.x >= this.x ? 1 : -1;
-                    const killed = target.takeDamage(this.getDamage(ai));
-                    this._emitBloodHit(ai, target);
-                    ai.audio?.playHit();
-                    if (killed) this.awardKill();
-                    if (this.race === RaceId.ZOMBIE && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && simRandom() < 0.55) {
-                        target.infected = true;
-                    }
-                    if (this.race === RaceId.SCORPION || this.race === RaceId.HYDRA) {
-                        target.poisonTimer = 4.0;
-                        ai.audio?.playPoisonHiss?.();
-                    }
-                    if (this.race === RaceId.FROSTWYRM) {
-                        target.frozenTimer = 1.6;
-                        ai.audio?.playFrostShatter?.();
-                        const ft = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
-                        if (ft && ft.type !== TileType.LAVA) {
-                            ft.type = TileType.SNOW;
-                            ai.world.markDirty(ft);
-                        }
-                    }
-                    if (this.race === RaceId.DRAGON) {
-                        const targetTile = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
-                        if (targetTile && !targetTile.isWater()) {
-                            ai.world.igniteTile(targetTile, 45);
-                        }
-                    }
-                    this.attackCooldown = this.race === RaceId.DRAGON ? 0.65 : this.race === RaceId.DEMON ? 0.75 : 0.9;
-                }
-            } else {
-                this._moveToward(dt, ai, target.x, target.y);
-            }
+            this._engageTarget(dt, ai, beh, target);
             return;
         }
 
+        // 4. Idle: lair, shade, flock / pack cohesion, home-range wandering.
         this.state = EntityState.IDLE;
-        this._followPath(dt, ai);
-        if (this.stateTimer <= 0) {
-            this._pickRandomStep(ai, this.x, this.y, 5);
-            this.stateTimer = 1.8 + simRandom() * 2.0;
+        this.combatTargetId = null;
+        this._creatureIdle(dt, ai, beh);
+    }
+
+    /** Creature timers: grudge, herd alarm and flight stamina (recovers 0.5 s per s). */
+    _tickCreatureTimers(dt, beh) {
+        const m = this.memory;
+        if (m.attackedTimer > 0) m.attackedTimer = Math.max(0, m.attackedTimer - dt);
+        if (m.alarmTimer > 0) m.alarmTimer = Math.max(0, m.alarmTimer - dt);
+        if (m.fearTimer > 0) m.fearTimer = Math.max(0, m.fearTimer - dt);
+        m.stamina = Math.min(beh.stamina, (m.stamina ?? beh.stamina) + dt * 0.5);
+        if (m.winded && m.stamina >= beh.stamina * 0.5) m.winded = false;
+    }
+
+    /** Rough fighting power (HP x damage) used by creature threat assessment. */
+    _combatPower() {
+        let p = Math.max(1, this.hp) * Math.max(2, this.raceDef.damage);
+        if (this.raceDef.isCivilized) {
+            if (this.isChild()) p *= 0.3;
+            else if (this.role === 'soldier' || this.role === 'leader') p *= 1.5;
         }
+        return p;
+    }
+
+    /**
+     * Threats within alertRange: anything hostile to this creature, whoever hit it recently and, for
+     * skittish prey, citizens out hunting (noticed at HUNTER_NOTICE_FRACTION of the range). Returns null when there are none, else the power-weighted
+     * threat centre and whether to flee: skittish prey always flees; others flee below fleeHp or when
+     * the threats' power exceeds own power (plus 70% of nearby kin) x courage. Fearless never flee.
+     */
+    _assessThreats(ai, beh) {
+        const m = this.memory;
+        const range = beh.alertRange;
+        const attacker = m.attackedTimer > 0 ? m.lastAttackerId : null;
+        let pow = 0;
+        let sx = 0;
+        let sy = 0;
+        let kin = 0;
+        ai._forEntitiesInRadius(this.x, this.y, range, (o) => {
+            if (o.id === this.id || !o.isAlive() || o.onVesselId != null) return;
+            const d = dist(this.x, this.y, o.x, o.y);
+            if (d > range) return;
+            if (o.race === this.race && o.corralId === null && o.villageId === null) {
+                kin += o._combatPower();
+                return;
+            }
+            // Hunters stalk: prey only notices them at HUNTER_NOTICE_FRACTION of its alert range.
+            const isThreat = o.id === attacker || ai._isHostilePair(o, this) ||
+                (beh.skittish && o.raceDef.isCivilized && o.target?.kind === 'hunt' && d <= range * HUNTER_NOTICE_FRACTION);
+            if (!isThreat) return;
+            const p = o._combatPower();
+            pow += p;
+            sx += o.x * p;
+            sy += o.y * p;
+        });
+        if (pow <= 0) return null;
+        let flee = false;
+        if (!beh.fearless) {
+            if (beh.skittish) flee = true;
+            else if (this.hp < this.maxHp * beh.fleeHp) flee = true;
+            else if (pow > (this._combatPower() + kin * 0.7) * beh.courage) flee = true;
+        }
+        return { flee, x: sx / pow, y: sy / pow };
+    }
+
+    /** Shared alarm: herd members within groupRange flee from (tx, ty) for the next 2.5 s. */
+    _raiseHerdAlarm(ai, beh, tx, ty) {
+        ai._forEntitiesInRadius(this.x, this.y, beh.groupRange, (o) => {
+            if (o.id === this.id || o.race !== this.race || !o.isAlive() || o.corralId !== null) return;
+            if (dist(this.x, this.y, o.x, o.y) > beh.groupRange) return;
+            const om = o.memory;
+            if (om.alarmTimer > 1.5) return;
+            om.alarmX = tx;
+            om.alarmY = ty;
+            om.alarmTimer = 2.5;
+        });
+    }
+
+    /** One flight step away from (fx, fy) along the best scored escape direction; drains stamina. */
+    _fleeFrom(dt, ai, beh, fx, fy, intent = 'flee') {
+        const m = this.memory;
+        this.state = EntityState.IDLE;
+        this.combatTargetId = null;
+        m.intent = intent;
+        // Remember where the danger was: wandering avoids that spot for a while (no walking straight back).
+        m.fearX = fx;
+        m.fearY = fy;
+        m.fearTimer = CREATURE_FEAR_SECONDS;
+        m.stamina = Math.max(0, (m.stamina ?? beh.stamina) - dt * 1.5);
+        if (m.stamina <= 0) m.winded = true;
+        this.path = [];
+        const pick = this._pickFleePoint(ai, beh, fx, fy);
+        if (!pick) {
+            m.fleeAng = null;
+            return;
+        }
+        m.fleeAng = pick.ang;
+        this._stepDirect(dt, ai, pick.x, pick.y);
+    }
+
+    /** True if this creature may stand at (x, y): inside the map and walkable for its habitat. */
+    _canStandAt(ai, x, y, fireImmune, sail) {
+        const w = ai.world;
+        if (x < 0.5 || y < 0.5 || x > w.width - 0.5 || y > w.height - 0.5) return false;
+        return isTileWalkable(w, Math.floor(x), Math.floor(y), fireImmune, sail);
+    }
+
+    /**
+     * Scored flee direction instead of a straight line: 12 headings, each scored on moving away from
+     * the threat, a walkable step now and further on (no walking into walls / dead ends / the map edge),
+     * staying out of water (land animals), danger (fire, impact zones), drifting back toward the home
+     * range, favoured ground, and keeping the previous heading (no jitter). Null when cornered.
+     */
+    _pickFleePoint(ai, beh, fx, fy) {
+        const m = this.memory;
+        const w = ai.world;
+        let ax = this.x - fx;
+        let ay = this.y - fy;
+        const al = Math.hypot(ax, ay);
+        if (al < 0.01) {
+            const a = (this.id * 2.39996) % (Math.PI * 2);
+            ax = Math.cos(a);
+            ay = Math.sin(a);
+        } else {
+            ax /= al;
+            ay /= al;
+        }
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
+        const land = this.habitat === HABITAT.LAND;
+        const zones = !beh.fearless;
+        const favored = this.raceDef.favoredBiomes || [];
+        const hx = this.homeX ?? this.x;
+        const hy = this.homeY ?? this.y;
+        const hr = beh.lairRadius > 0 ? beh.lairRadius : beh.homeRadius;
+        const dHome = dist(this.x, this.y, hx, hy);
+        const isWaterAt = (x, y) => Boolean(w.getTile(Math.floor(x), Math.floor(y))?.isWater());
+        let best = null;
+        let bestScore = -Infinity;
+        for (let k = 0; k < 12; k++) {
+            const ang = (k * Math.PI) / 6;
+            const dx = Math.cos(ang);
+            const dy = Math.sin(ang);
+            const x1 = this.x + dx * 1.2;
+            const y1 = this.y + dy * 1.2;
+            if (!this._canStandAt(ai, x1, y1, fireImmune, sail)) continue;
+            const x2 = this.x + dx * 3;
+            const y2 = this.y + dy * 3;
+            const ok2 = this._canStandAt(ai, x2, y2, fireImmune, sail);
+            let score = (dx * ax + dy * ay) * 3;
+            if (!ok2) score -= 2.5;
+            else if (!this._canStandAt(ai, this.x + dx * 5, this.y + dy * 5, fireImmune, sail)) score -= 1;
+            if (land) {
+                if (isWaterAt(x1, y1)) score -= 2;
+                if (ok2 && isWaterAt(x2, y2)) score -= 1.5;
+            }
+            score -= ai.dangerAt(x1, y1, fireImmune, zones) * 3;
+            if (ok2) {
+                score -= ai.dangerAt(x2, y2, fireImmune, zones) * 1.5;
+                if (dHome > hr * 0.6) score += ((dHome - dist(x2, y2, hx, hy)) / 3) * 0.8;
+                const t2 = w.getTile(Math.floor(x2), Math.floor(y2));
+                if (t2 && favored.includes(t2.type)) score += 0.4;
+            }
+            if (m.fleeAng != null) score += Math.cos(ang - m.fleeAng) * 0.8;
+            if (score > bestScore) {
+                bestScore = score;
+                best = ok2 ? { x: x2, y: y2, ang } : { x: x1, y: y1, ang };
+            }
+        }
+        return best;
+    }
+
+    /** Diurnal creatures rest at night, nocturnal ones by day (nf: world night factor, 1 = midnight). */
+    _isResting(beh, nf) {
+        if (beh.activity === 'diurnal') return nf > 0.7;
+        if (beh.activity === 'nocturnal') return nf < 0.3;
+        return false;
+    }
+
+    /**
+     * Picks the creature's foe: whoever hit it (retaliators), a monster attacking citizens / peaceful
+     * animals nearby (guardians), a woodcutter in its grove (forest wardens), the pack leader's prey
+     * (packs), else the nearest pursuable enemy. Bosses only chase within 2 x lairRadius of the lair
+     * and notice intruders 4 tiles further while at home; resting predators and undead in daylight
+     * notice less.
+     */
+    _chooseCreatureTarget(ai, beh) {
+        const m = this.memory;
+        if (beh.retaliate && m.attackedTimer > 0 && m.lastAttackerId != null) {
+            const foe = ai.getEntity(m.lastAttackerId);
+            if (foe && foe.isAlive() && foe.onVesselId == null && foe.race !== this.race && !foe.sheltered) {
+                const d = dist(this.x, this.y, foe.x, foe.y);
+                if (d < 9 && this._canPursue(ai, foe, d)) return foe;
+            }
+        }
+        if (beh.guardian) {
+            const monster = this._findMonsterAttackingAllies(ai, 7);
+            if (monster) return monster;
+        }
+        if (beh.forestWarden) {
+            const cutter = this._findWoodcutter(ai, 6);
+            if (cutter) return cutter;
+        }
+
+        const nf = ai.world.getNightFactor?.() ?? 0;
+        let range = beh.chaseRange;
+        if (this._isResting(beh, nf)) range *= 0.7;
+        if (beh.undead && nf < 0.4) range = Math.min(range, 5);
+        const lair = beh.lairRadius > 0;
+        const leash = beh.lairRadius * 2;
+        if (lair && dist(this.x, this.y, this.homeX, this.homeY) <= beh.lairRadius) range += 4;
+        const accept = (o, d) => this._canPursue(ai, o, d) && (!lair || dist(o.x, o.y, this.homeX, this.homeY) <= leash);
+
+        if (beh.group === 'pack') {
+            const shared = this._packTarget(ai, beh, range + 4, accept);
+            if (shared) return shared;
+        }
+        return ai.findNearestEnemyFor(this, range, false, accept);
+    }
+
+    /**
+     * Pack focus: the lowest-id packmate (within groupRange) that is fighting leads; the others adopt
+     * its target. Null when this creature leads or the leader's target is not one it may pursue.
+     */
+    _packTarget(ai, beh, maxD, accept) {
+        let leader = null;
+        ai._forEntitiesInRadius(this.x, this.y, beh.groupRange, (o) => {
+            if (o.id === this.id || o.race !== this.race || !o.isAlive() || o.state !== EntityState.DEFEND || o.combatTargetId == null) return;
+            if (dist(this.x, this.y, o.x, o.y) > beh.groupRange) return;
+            if (!leader || o.id < leader.id) leader = o;
+        });
+        if (!leader) return null;
+        if (this.state === EntityState.DEFEND && this.combatTargetId != null && this.id < leader.id) return null;
+        const t = ai.getEntity(leader.combatTargetId);
+        if (!t || !t.isAlive() || !ai._isHostilePair(this, t)) return null;
+        const d = dist(this.x, this.y, t.x, t.y);
+        return d <= maxD && accept(t, d) ? t : null;
+    }
+
+    /** Guardian duty: nearest hostile creature within range that is attacking a citizen or a peaceful creature. */
+    _findMonsterAttackingAllies(ai, range) {
+        let best = null;
+        let bestD = Infinity;
+        ai._forEntitiesInRadius(this.x, this.y, range, (o) => {
+            if (o.race === this.race || !o.isAlive() || o.raceDef.isCivilized || !o.raceDef.isHostile) return;
+            if (o.state !== EntityState.DEFEND || o.combatTargetId == null) return;
+            const victim = ai.getEntity(o.combatTargetId);
+            if (!victim || !victim.isAlive() || (!victim.raceDef.isCivilized && victim.raceDef.isHostile)) return;
+            const d = dist(this.x, this.y, o.x, o.y);
+            if (d > range || d >= bestD || !this._canPursue(ai, o, d)) return;
+            best = o;
+            bestD = d;
+        });
+        return best;
+    }
+
+    /** Forest warden: nearest citizen that felled a tree within the last 5 s inside the grove (range). */
+    _findWoodcutter(ai, range) {
+        const now = ai.world.tickCount;
+        let best = null;
+        let bestD = Infinity;
+        ai._forEntitiesInRadius(this.x, this.y, range, (o) => {
+            if (!o.isAlive() || !o.raceDef.isCivilized || o.onVesselId != null) return;
+            const last = o.memory?.lastChopTick;
+            if (last == null || now - last > 100) return;
+            const d = dist(this.x, this.y, o.x, o.y);
+            if (d > range || d >= bestD || !this._canPursue(ai, o, d)) return;
+            best = o;
+            bestD = d;
+        });
+        return best;
+    }
+
+    /** Most wounded ally within range: a citizen or peaceful creature neither side is hostile to. */
+    _findWoundedAlly(ai, range) {
+        let best = null;
+        let bestMissing = 0;
+        ai._forEntitiesInRadius(this.x, this.y, range, (o) => {
+            if (o.id === this.id || !o.isAlive() || o.hp >= o.maxHp || o.onVesselId != null) return;
+            if (!o.raceDef.isCivilized && o.raceDef.isHostile) return;
+            if (dist(this.x, this.y, o.x, o.y) > range) return;
+            if (ai._isHostilePair(this, o) || ai._isHostilePair(o, this)) return;
+            const missing = 1 - o.hp / o.maxHp;
+            if (missing > bestMissing) {
+                bestMissing = missing;
+                best = o;
+            }
+        });
+        return best;
+    }
+
+    /** Chase / attack the chosen foe; packmates close in from their own side of the prey (surround). */
+    _engageTarget(dt, ai, beh, target) {
+        this.state = EntityState.DEFEND;
+        this.combatTargetId = target.id;
+        const d = dist(this.x, this.y, target.x, target.y);
+        const reach = this.getReachTo(target, ai);
+        if (this._chaseStalled(dt, target, d, reach)) {
+            this._giveUpTarget(target);
+            this.state = EntityState.IDLE;
+            this.combatTargetId = null;
+            this.path = [];
+            this.stateTimer = 0;
+            return;
+        }
+        if (d < reach) {
+            if (this.attackCooldown <= 0) this._creatureStrike(ai, beh, target);
+            return;
+        }
+        if (beh.group === 'pack' && d > reach + 1.2 && this._packmatesOn(ai, beh, target.id) > 0) {
+            const ang = (this.id * 2.39996) % (Math.PI * 2);
+            const off = Math.min(1.2, d * 0.4);
+            this._moveToward(dt, ai, target.x + Math.cos(ang) * off, target.y + Math.sin(ang) * off);
+            return;
+        }
+        this._moveToward(dt, ai, target.x, target.y);
+    }
+
+    /** Number of packmates within groupRange fighting the same target. */
+    _packmatesOn(ai, beh, targetId) {
+        let n = 0;
+        ai._forEntitiesInRadius(this.x, this.y, beh.groupRange, (o) => {
+            if (o.id !== this.id && o.race === this.race && o.isAlive() && o.combatTargetId === targetId && o.state === EntityState.DEFEND) n++;
+        });
+        return n;
+    }
+
+    /** A landed creature hit and its species' on-hit effects (race behaviour `onHit`). */
+    _creatureStrike(ai, beh, target) {
+        this.facing = target.x >= this.x ? 1 : -1;
+        const killed = target.takeDamage(this.getDamage(ai), { source: this });
+        this._emitBloodHit(ai, target);
+        ai.audio?.playHit();
+        if (killed) this.awardKill();
+        const fx = beh.onHit;
+        if (fx) {
+            if (fx.infect && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && simRandom() < fx.infect) {
+                target.infected = true;
+            }
+            if (fx.poison) {
+                target.poisonTimer = fx.poison;
+                ai.audio?.playPoisonHiss?.();
+            }
+            if (fx.freeze) {
+                target.frozenTimer = fx.freeze;
+                ai.audio?.playFrostShatter?.();
+                const ft = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
+                if (fx.snow && ft && ft.type !== TileType.LAVA) {
+                    ft.type = TileType.SNOW;
+                    ai.world.markDirty(ft);
+                }
+            }
+            if (fx.ignite) {
+                const tt = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
+                if (tt && !tt.isWater()) ai.world.igniteTile(tt, fx.ignite);
+            }
+            if (fx.slow) target.slowTimer = Math.max(target.slowTimer, fx.slow);
+        }
+        // A forest warden's blow drives a woodcutter out of the grove: it drops the tree it was felling.
+        if (beh.forestWarden && target.raceDef.isCivilized && target.isAlive()) target._abandonWoodcutting();
+        this.attackCooldown = beh.attackCooldown;
+        if (this.memory) {
+            this.memory.chaseNoGain = 0;
+            this.memory.chaseTime = 0;
+        }
+    }
+
+    /** Citizen hit by a forest warden: stops felling, blacklists that tree for 30 s and re-decides. */
+    _abandonWoodcutting() {
+        const m = this.memory;
+        if (!m) return;
+        m.lastChopTick = null;
+        if (this.target?.kind === 'resource' && this.target.resourceType === 'wood') {
+            m.skipTargets.set(`t:${Math.floor(this.target.x)},${Math.floor(this.target.y)}`, 30);
+            this.target = null;
+            this.path = [];
+            this.state = EntityState.IDLE;
+            this.stateTimer = 0.3;
+        }
+    }
+
+    /**
+     * Forest warden firefighting: walks up to the nearest burning forest tile within 7 tiles and puts
+     * it (and burning forest right next to it) out. True while busy with a fire.
+     */
+    _wardForest(dt, ai) {
+        const w = ai.world;
+        if (w.burningTiles.size === 0) return false;
+        const tx = Math.floor(this.x);
+        const ty = Math.floor(this.y);
+        const R = 7;
+        let best = null;
+        let bestD = Infinity;
+        for (let oy = -R; oy <= R; oy++) {
+            for (let ox = -R; ox <= R; ox++) {
+                const t = w.getTile(tx + ox, ty + oy);
+                if (!t || !t.isBurning || t.type !== TileType.FOREST) continue;
+                const d = dist(this.x, this.y, t.x + 0.5, t.y + 0.5);
+                if (d < bestD && d <= R) {
+                    bestD = d;
+                    best = t;
+                }
+            }
+        }
+        if (!best) return false;
+        this.state = EntityState.IDLE;
+        this.combatTargetId = null;
+        this.memory.intent = 'firefight';
+        if (bestD <= 1.75) {
+            for (let oy = -1; oy <= 1; oy++) {
+                for (let ox = -1; ox <= 1; ox++) {
+                    const t = w.getTile(best.x + ox, best.y + oy);
+                    if (t?.isBurning && t.type === TileType.FOREST) w.extinguishTile(t);
+                }
+            }
+            ai.vfx?.spawnBurst?.((best.x + 0.5) * w.tileSize, (best.y + 0.5) * w.tileSize, 4, { color: '#90e0ef', minSpeed: 4, maxSpeed: 14, size: 1.5, life: 0.5, gravity: 20 });
+            return true;
+        }
+        // Stop next to the flames rather than walking into them.
+        const cx = best.x + 0.5;
+        const cy = best.y + 0.5;
+        const k = 1.2 / Math.max(0.01, bestD);
+        this._moveToward(dt, ai, cx + (this.x - cx) * k, cy + (this.y - cy) * k);
+        return true;
+    }
+
+    /**
+     * Ship hunter (kraken): attacks the nearest vessel within 9 tiles (and within 2 x lairRadius of
+     * its lair); a sunk vessel is wrecked and its passengers washed ashore. True while engaged.
+     */
+    _huntShips(dt, ai, beh) {
+        if (!ai.vessels || ai.vessels.length === 0) return false;
+        const leash = beh.lairRadius > 0 ? beh.lairRadius * 2 : Infinity;
+        let best = null;
+        let bestD = 9;
+        for (const s of ai.vessels) {
+            const d = dist(this.x, this.y, s.x, s.y);
+            if (d < bestD && dist(s.x, s.y, this.homeX ?? this.x, this.homeY ?? this.y) <= leash) {
+                bestD = d;
+                best = s;
+            }
+        }
+        if (!best) return false;
+        this.state = EntityState.DEFEND;
+        this.combatTargetId = null;
+        this.memory.intent = 'hunt_ship';
+        const reach = this.getAttackRange(ai) + this.getBodyRadius() + (best.isLarge ? 0.6 : 0.3);
+        if (bestD < reach) {
+            if (this.attackCooldown <= 0) {
+                this.facing = best.x >= this.x ? 1 : -1;
+                const sunk = best.takeDamage(this.getDamage(ai));
+                ai.audio?.playHit?.();
+                ai.vfx?.spawnBurst?.(best.x * ai.world.tileSize, best.y * ai.world.tileSize, 5, { color: '#caf0f8', minSpeed: 8, maxSpeed: 24, size: 1.5, life: 0.5, gravity: 40 });
+                this.attackCooldown = beh.attackCooldown;
+                if (sunk) {
+                    ai.vfx?.spawnExplosion?.(best.x * ai.world.tileSize, best.y * ai.world.tileSize, 0.7);
+                    ai.world.logEvent('☠', 'event.shipwreck', `${ai.getVillage(best.villageId)?.name ?? this.name}`, best.x, best.y);
+                    ai._discardVessel(best);
+                    this.awardKill();
+                }
+            }
+        } else {
+            this._moveToward(dt, ai, best.x, best.y);
+        }
+        return true;
+    }
+
+    /** Idle creature: return to the lair, seek shade (undead by day), keep with the group, wander. */
+    _creatureIdle(dt, ai, beh) {
+        const m = this.memory;
+        if (beh.grazer && this.hp < this.maxHp) {
+            const t = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
+            if (t && (t.type === TileType.GRASS || t.type === TileType.SAND)) this.hp = Math.min(this.maxHp, this.hp + dt * 2.5);
+        }
+        if (beh.lairRadius > 0) {
+            if (dist(this.x, this.y, this.homeX, this.homeY) > beh.lairRadius) {
+                m.intent = 'return_lair';
+                this._moveToward(dt, ai, this.homeX, this.homeY, 120);
+                return;
+            }
+            if (this.hp < this.maxHp) this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.01 * dt);
+        }
+        const nf = ai.world.getNightFactor?.() ?? 0;
+        // Undead lurk in forest shade through the day.
+        if (beh.undead && nf < 0.4 && this._isShaded(ai)) {
+            m.intent = 'lurk';
+            this.path = [];
+            return;
+        }
+        if (beh.undead && nf < 0.4 && !this._isShaded(ai)) {
+            if (this.stateTimer <= 0 || !m.shade) {
+                m.shade = this._nearestTileOfType(ai, TileType.FOREST, 8);
+                this.stateTimer = 2;
+            }
+            if (m.shade) {
+                m.intent = 'seek_shade';
+                this._moveToward(dt, ai, m.shade.x + 0.5, m.shade.y + 0.5);
+                return;
+            }
+        } else {
+            m.shade = null;
+        }
+        this._followPath(dt, ai);
+        // Sea creatures keep swimming: a new patrol leg as soon as the last one is reached.
+        if (this.stateTimer <= 0 || (this.path.length === 0 && this.isAquatic())) {
+            const resting = this._isResting(beh, nf);
+            this._chooseWanderGoal(ai, beh, resting);
+            this.stateTimer = (1.8 + simRandom() * 2.0) * (resting ? 2 : 1);
+        }
+    }
+
+    /**
+     * Next wander leg: back toward home when outside the home range (lair radius for bosses; 60%
+     * while resting), toward the group centre for herds / packs that drifted apart, toward a distant
+     * mate for solitary breeders (the pair then shares a home), else a biome-weighted step.
+     */
+    _chooseWanderGoal(ai, beh, resting) {
+        const m = this.memory;
+        const hr = (beh.lairRadius > 0 ? beh.lairRadius : beh.homeRadius) * (resting ? 0.6 : 1);
+        if (dist(this.x, this.y, this.homeX, this.homeY) > hr) {
+            m.intent = 'return_home';
+            this._pickRandomStep(ai, this.homeX, this.homeY, Math.max(2, hr * 0.4), beh);
+            const goal = this.path[0];
+            if (goal) this._navigateTo(ai, goal.x, goal.y, 240);
+            // Home cut off (water rose, town walls, too far round): settle a new home range here.
+            if (this.path.length === 0) {
+                this.homeX = this.x;
+                this.homeY = this.y;
+            }
+            return;
+        }
+        m.intent = 'wander';
+        if (beh.group) {
+            const c = this._groupCentroid(ai, beh);
+            if (c && dist(this.x, this.y, c.x, c.y) > (beh.group === 'pack' ? 4 : 2.5)) {
+                this._walkTo(ai, c.x + (simRandom() - 0.5) * 2, c.y + (simRandom() - 0.5) * 2);
+                return;
+            }
+        } else if (this.raceDef.rangeTiles > 0 && this.age >= this.maxAge * 0.14) {
+            // Solitary breeders drift toward a distant mate so pairs can form; the pair shares a home.
+            const mate = ai.findNearestSameRace(this, 16);
+            if (mate && mate.corralId === null && dist(this.x, this.y, mate.x, mate.y) > 3 && simRandom() < 0.5) {
+                this._walkTo(ai, mate.x + (simRandom() - 0.5) * 2, mate.y + (simRandom() - 0.5) * 2);
+                if (mate.homeX != null) {
+                    this.homeX = (this.homeX + mate.homeX) * 0.5;
+                    this.homeY = (this.homeY + mate.homeY) * 0.5;
+                }
+                return;
+            }
+        }
+        this._pickRandomStep(ai, this.x, this.y, resting ? 2.5 : (beh.group === 'herd' ? 3 : 5), beh);
+    }
+
+    /** Centre of this creature's group (same race, wild) within groupRange (x1.5 for packs), or null. */
+    _groupCentroid(ai, beh) {
+        const r = beh.group === 'pack' ? beh.groupRange * 1.5 : beh.groupRange;
+        let sx = 0;
+        let sy = 0;
+        let n = 0;
+        ai._forEntitiesInRadius(this.x, this.y, r, (o) => {
+            if (o.id === this.id || o.race !== this.race || !o.isAlive() || o.corralId !== null) return;
+            if (dist(this.x, this.y, o.x, o.y) > r) return;
+            sx += o.x;
+            sy += o.y;
+            n++;
+        });
+        return n > 0 ? { x: sx / n, y: sy / n } : null;
+    }
+
+    /** Nearest walkable tile of `type` within maxR (ring search, closest tile of the first ring hit), or null. */
+    _nearestTileOfType(ai, type, maxR = 8) {
+        const w = ai.world;
+        const tx = Math.floor(this.x);
+        const ty = Math.floor(this.y);
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
+        for (let r = 1; r <= maxR; r++) {
+            let best = null;
+            let bestD = Infinity;
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const t = w.getTile(tx + dx, ty + dy);
+                    if (!t || t.type !== type || t.isBurning || !isTileWalkable(w, t.x, t.y, fireImmune, sail)) continue;
+                    const d = dx * dx + dy * dy;
+                    if (d < bestD) {
+                        bestD = d;
+                        best = { x: t.x, y: t.y };
+                    }
+                }
+            }
+            if (best) return best;
+        }
+        return null;
+    }
+
+    /**
+     * Target filter for creatures: skips blacklisted targets and ones standing where this creature
+     * cannot go (deep water for land animals, land for sea creatures) unless already within reach.
+     * Wild predators (those with a prey list, unlike prey-null monsters) do not stalk people inside a
+     * town's territory: they take lone travellers and livestock-free game in the wilds instead.
+     */
+    _canPursue(ai, other, d) {
+        if (this._isSkippedTarget(`e:${other.id}`)) return false;
+        // People sheltering inside a building are out of reach.
+        if (other.sheltered) return false;
+        if (d < this.getReachTo(other, ai)) return true;
+        const t = ai.world.getTile(Math.floor(other.x), Math.floor(other.y));
+        if (!t) return false;
+        if (other.raceDef?.isCivilized && t.zoneOwner != null && Array.isArray(this.raceDef.prey)) return false;
+        return isTileWalkable(ai.world, t.x, t.y, this.isFireImmune(), this.canSail(ai));
+    }
+
+    /**
+     * Give-up timer for a creature's chase of `target`. Stalled time grows while the creature neither
+     * gets closer (best distance improved by >= 0.5 tile) nor moves 0.5 tile itself, i.e. it is stuck
+     * at a river bank / wall; outrunning prey keeps it running and does not count. True after
+     * CREATURE_GIVE_UP_SECONDS stalled, or CREATURE_CHASE_MAX_SECONDS without landing a hit.
+     */
+    _chaseStalled(dt, target, d, reach) {
+        const m = this.memory;
+        if (!m) return false;
+        if (m.chaseTargetId !== target.id) {
+            m.chaseTargetId = target.id;
+            m.chaseBest = d;
+            m.chaseNoGain = 0;
+            m.chaseTime = 0;
+            m.chaseX = this.x;
+            m.chaseY = this.y;
+            return false;
+        }
+        if (d < reach) return false;
+        m.chaseTime += dt;
+        if (m.chaseTime >= CREATURE_CHASE_MAX_SECONDS) return true;
+        if (d < m.chaseBest - 0.5 || Math.hypot(this.x - m.chaseX, this.y - m.chaseY) >= 0.5) {
+            m.chaseBest = Math.min(m.chaseBest, d);
+            m.chaseX = this.x;
+            m.chaseY = this.y;
+            m.chaseNoGain = 0;
+            return false;
+        }
+        m.chaseNoGain += dt;
+        return m.chaseNoGain >= CREATURE_GIVE_UP_SECONDS;
+    }
+
+    /** Blacklists a target for CREATURE_BLACKLIST_SECONDS (see _canPursue). */
+    _giveUpTarget(target) {
+        const m = this.memory;
+        if (!m) return;
+        m.skipTargets.set(`e:${target.id}`, CREATURE_BLACKLIST_SECONDS);
+        m.chaseTargetId = null;
+        m.chaseNoGain = 0;
+        m.chaseTime = 0;
     }
 
     // =========================================================================
@@ -2198,9 +3647,12 @@ export class Entity {
     // =========================================================================
     _findNearestResource(ai, village) {
         const world = ai.world;
+        const gate = village.getGateNeeds ? village.getGateNeeds(ai.aiTick) : { short: {} };
         const needFood = village.resources.food < Math.max(20, village.population * 3.5);
-        const needWood = village.resources.wood < 32;
-        const needStone = village.resources.stone < 24;
+        const needWood = village.resources.wood < 32 || Boolean(gate.short.wood);
+        const needStone = village.resources.stone < 24 || Boolean(gate.short.stone);
+        const keeper = Boolean(raceCulture(this.race)?.forestKeeper);
+        const greedy = Boolean(this.personality && PERSONALITY_DEFS[this.personality]?.preferRare);
 
         // Check Farm buildings first ONLY when food is genuinely low
         if (needFood) {
@@ -2232,13 +3684,13 @@ export class Entity {
             if (t.resource) {
                 if (t.resource === 'crystal') {
                     resType = 'crystal';
-                    value = (needWood || needStone) ? 14 : 34;
+                    value = gate.short.crystal ? 56 : ((needWood || needStone) ? 14 : 34);
                 } else if (t.resource === 'gold') {
                     resType = 'gold';
-                    value = (needWood || needStone) ? 12 : 30;
+                    value = gate.short.gold ? 56 : ((needWood || needStone) ? 12 : 30);
                 } else if (t.resource === 'iron') {
                     resType = 'iron';
-                    value = (needWood || needStone) ? 12 : 26;
+                    value = gate.short.iron ? 60 : ((needWood || needStone) ? 12 : 26);
                 } else if (t.resource === 'herb') {
                     resType = 'herb';
                     value = (village.resources.herb ?? 0) < 10 ? 28 : 14;
@@ -2256,17 +3708,20 @@ export class Entity {
                     value = needFood ? 36 : 4;
                 }
             } else if (t.type === TileType.FOREST) {
+                // Forest keepers (elves) let a tree with one harvest left recover.
+                if (keeper && (t.resourceAmount ?? 4) <= 1) continue;
                 resType = 'wood';
                 value = needWood ? 36 : 10;
             } else if (t.type === TileType.MOUNTAIN) {
                 resType = 'stone';
-                value = village.resources.stone < 10 ? 54 : (needStone ? 42 : 12);
+                value = village.resources.stone < 10 || gate.short.stone ? 54 : (needStone ? 42 : 12);
             } else if (t.type === TileType.GRASS && needFood) {
                 resType = 'food';
                 value = 24;
             }
 
             if (resType) {
+                if (greedy && (resType === 'gold' || resType === 'crystal' || resType === 'iron')) value += 14; // greedy: rare ore
                 const score = value - d * 0.85;
                 if (score > bestScore) {
                     bestScore = score;
@@ -2274,23 +3729,45 @@ export class Entity {
                 }
             }
         }
+        // Surveyed deposits of whatever blocks the next era (random sampling rarely hits an ore node).
+        if (village.getResourceSurvey && (gate.short.iron || gate.short.gold || gate.short.crystal || gate.short.stone)) {
+            const survey = village.getResourceSurvey(world, ai.aiTick * 0.05);
+            const consider = (list, resType, value) => {
+                for (let i = 0; i < Math.min(3, list.length); i++) {
+                    const n = list[i];
+                    if (this._isSkippedTarget(`t:${n.x},${n.y}`)) continue;
+                    const score = value - dist(this.x, this.y, n.x + 0.5, n.y + 0.5) * 0.85;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = { kind: 'resource', resourceType: resType, x: n.x + 0.5, y: n.y + 0.5 };
+                    }
+                }
+            };
+            if (gate.short.iron) consider(survey.iron, 'iron', 60);
+            if (gate.short.gold) consider(survey.gold, 'gold', 56);
+            if (gate.short.crystal) consider(survey.crystal, 'crystal', 56);
+            if (gate.short.stone) consider(survey.rock, 'stone', 54);
+        }
         return best;
     }
 
-    isAquatic() {
-        return this.race === RaceId.KRAKEN || this.race === RaceId.SEA_SERPENT || this.race === RaceId.REEF_SHARK;
+    /** Movement domain from race data: 'land' | 'amphibious' | 'aquatic' | 'flying'. */
+    get habitat() {
+        return this.raceDef?.habitat || HABITAT.LAND;
     }
 
+    isAquatic() {
+        return this.habitat === HABITAT.AQUATIC;
+    }
+
+    /**
+     * Deep-water movement mode passed to the walkability / A* helpers: SWIM_ONLY for aquatic races
+     * (water only), true for amphibious and flying races, otherwise the village's boats.
+     */
     canSail(ai = null) {
-        if (
-            this.race === RaceId.DRAGON ||
-            this.race === RaceId.CRABZILLA ||
-            this.race === RaceId.PHOENIX ||
-            this.race === RaceId.GRIFFIN ||
-            this.race === RaceId.FROSTWYRM ||
-            this.race === RaceId.KRAKEN ||
-            this.race === RaceId.WISP
-        ) return true;
+        const hab = this.habitat;
+        if (hab === HABITAT.AQUATIC) return SWIM_ONLY;
+        if (hab !== HABITAT.LAND) return true;
         if (ai && this.villageId !== null) {
             return Boolean(ai.getVillage(this.villageId)?.hasBoats);
         }
@@ -2323,7 +3800,137 @@ export class Entity {
         return buildingApproachPoint(b, this.x, this.y, (x, y) => isTileWalkable(w, x, y, fireImmune, sail));
     }
 
+    /** Clamps a point to the playable map (half a tile inside the border). */
+    _clampToMap(ai, x, y, margin = 0.5) {
+        const w = ai.world;
+        return {
+            x: Math.max(margin, Math.min(w.width - margin, x)),
+            y: Math.max(margin, Math.min(w.height - margin, y)),
+        };
+    }
+
+    /** Centre of the nearest walkable tile within `radius` tiles of (x, y), or null. */
+    _nearestWalkable(ai, x, y, radius = 2) {
+        const w = ai.world;
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
+        const cx = Math.floor(x);
+        const cy = Math.floor(y);
+        let best = null;
+        let bestD = Infinity;
+        for (let dy = -radius; dy <= radius; dy++) {
+            for (let dx = -radius; dx <= radius; dx++) {
+                const tx = cx + dx;
+                const ty = cy + dy;
+                if (!isTileWalkable(w, tx, ty, fireImmune, sail)) continue;
+                const d = Math.hypot(tx + 0.5 - x, ty + 0.5 - y);
+                if (d < bestD) {
+                    bestD = d;
+                    best = { x: tx + 0.5, y: ty + 0.5 };
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Sets a single hand-picked waypoint (leisure, play, patrol, visits): clamped to the map, moved off
+     * building footprints and onto a walkable tile. Blocked straight-line steps toward it are routed
+     * around by `_followPath`. Returns false (path left empty) when no walkable spot is nearby.
+     */
+    _walkTo(ai, x, y) {
+        const w = ai.world;
+        let p = this._clampToMap(ai, x, y);
+        const fixed = this._resolveGoal(ai, p.x, p.y);
+        if (fixed) p = this._clampToMap(ai, fixed.x, fixed.y);
+        if (!isTileWalkable(w, Math.floor(p.x), Math.floor(p.y), this.isFireImmune(), this.canSail(ai))) {
+            p = this._nearestWalkable(ai, p.x, p.y, 2);
+            if (!p) {
+                this.path = [];
+                return false;
+            }
+        }
+        this.path = [p];
+        this.pathGoal = null;
+        if (this.memory) this.memory.blockedReplans = 0;
+        return true;
+    }
+
+    /**
+     * The straight step toward the next waypoint is blocked (building corner, water): route around it
+     * with A* to the path's final goal. After repeated failures the path is dropped and an idle
+     * citizen re-decides at once instead of freezing until its timer runs out.
+     */
+    _detourBlocked(ai, goal) {
+        if (!this.raceDef.isCivilized || !this.memory) return;
+        const m = this.memory;
+        if ((m.blockedReplans ?? 0) < 2) {
+            m.blockedReplans = (m.blockedReplans ?? 0) + 1;
+            let gx = goal.x;
+            let gy = goal.y;
+            const fixed = this._resolveGoal(ai, gx, gy);
+            if (fixed) {
+                gx = fixed.x;
+                gy = fixed.y;
+            }
+            const p = findPath(ai.world, this.x, this.y, gx, gy, this.isFireImmune(), 120, this.canSail(ai));
+            if (p.length > 0) {
+                this.path = p;
+                return;
+            }
+        }
+        m.blockedReplans = 0;
+        this.path = [];
+        if (this.state === EntityState.IDLE) this.stateTimer = 0;
+    }
+
+    /**
+     * Generic no-progress safeguard for citizens: time spent trying to move without getting 0.5 tile
+     * away from the last progress anchor. Every NO_PROGRESS_REPLAN seconds the route is dropped and
+     * re-planned (idle citizens also re-decide); `_stateRest` uses the same counter as a safety net.
+     */
+    _trackProgress(dt) {
+        const m = this.memory;
+        const tried = this._triedMove === true;
+        this._triedMove = false;
+        if (m.progressX === undefined) {
+            m.progressX = this.x;
+            m.progressY = this.y;
+            m.noProgress = 0;
+            m.noProgressReplans = 0;
+        }
+        if (Math.hypot(this.x - m.progressX, this.y - m.progressY) >= 0.5) {
+            m.progressX = this.x;
+            m.progressY = this.y;
+            m.noProgress = 0;
+            m.noProgressReplans = 0;
+            return;
+        }
+        if (!tried) {
+            m.noProgress = Math.max(0, m.noProgress - dt * 0.5);
+            return;
+        }
+        m.noProgress += dt;
+        if (m.noProgress >= NO_PROGRESS_REPLAN * (m.noProgressReplans + 1)) {
+            m.noProgressReplans++;
+            if (this.state !== EntityState.DEFEND) {
+                this.path = [];
+                this.pathGoal = null;
+                this.pathCooldown = 0;
+                m.blockedReplans = 0;
+                if (this.state === EntityState.IDLE) this.stateTimer = 0;
+            }
+        }
+    }
+
+    /** A* options for citizens: route around live danger zones (god-power impacts) as well. */
+    _pathOptions(ai, options) {
+        if (!this.raceDef.isCivilized || !ai.dangerZones || ai.dangerZones.length === 0) return options;
+        return { ...(options || {}), dangerZones: ai.dangerZones };
+    }
+
     _navigateTo(ai, gx, gy, maxNodes = 84, options = null) {
+        options = this._pathOptions(ai, options);
         const w = ai.world;
         const fixed = this._resolveGoal(ai, gx, gy);
         if (fixed) {
@@ -2350,12 +3957,15 @@ export class Entity {
             gx = fixed.x;
             gy = fixed.y;
         }
+        // Goals off the map are unreachable (findPath returns nothing): aim at the nearest in-bounds point.
+        gx = Math.max(0.5, Math.min(ai.world.width - 0.5, gx));
+        gy = Math.max(0.5, Math.min(ai.world.height - 0.5, gy));
         const fireImmune = this.isFireImmune();
         const sail = this.canSail(ai);
-        // Direct steering if close and walkable
+        // Direct steering if close and walkable; a blocked straight step (e.g. a footprint corner in
+        // between) falls through to A* instead of standing still.
         if (dist(this.x, this.y, gx, gy) <= 1.8 && isTileWalkable(ai.world, Math.floor(gx), Math.floor(gy), fireImmune, sail)) {
-            this._stepDirect(dt, ai, gx, gy);
-            return;
+            if (this._stepDirect(dt, ai, gx, gy) || !this.raceDef.isCivilized) return;
         }
 
         // A route computed for a different goal is stale: drop it and re-plan.
@@ -2363,7 +3973,7 @@ export class Entity {
             this.path = [];
         }
         if (this.path.length === 0 && this.pathCooldown <= 0) {
-            this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, maxNodes, sail, options);
+            this.path = findPath(ai.world, this.x, this.y, gx, gy, fireImmune, maxNodes, sail, this._pathOptions(ai, options));
             this.pathGoal = { x: gx, y: gy };
             this.pathCooldown = 0.65 + simRandom() * 0.35;
         }
@@ -2384,17 +3994,24 @@ export class Entity {
             wp = { x: fixed.x, y: fixed.y };
             this.path[0] = wp;
         }
-        this._stepDirect(dt, ai, wp.x, wp.y);
+        const goal = this.path[this.path.length - 1];
+        if (!this._stepDirect(dt, ai, wp.x, wp.y)) {
+            this._detourBlocked(ai, goal);
+            return;
+        }
         if (dist(this.x, this.y, wp.x, wp.y) < 0.25) {
             this.path.shift();
+            if (this.memory) this.memory.blockedReplans = 0;
         }
     }
 
+    /** One straight step toward (tx, ty). Returns false when the step is blocked (the path is dropped). */
     _stepDirect(dt, ai, tx, ty) {
         const dx = tx - this.x;
         const dy = ty - this.y;
         const d = Math.hypot(dx, dy);
-        if (d < 0.02) return;
+        if (d < 0.02) return true;
+        this._triedMove = true;
 
         // Real-world physics: swimming in shallow water is slower unless riding a boat
         const sail = this.canSail(ai);
@@ -2408,8 +4025,13 @@ export class Entity {
         const ny = this.y + (dy / d) * step;
 
         // Units caught inside a footprint (site laid out under them) may always walk out of it.
-        const canStep = isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail) ||
+        let canStep = isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail) ||
             (curTile?.blocked && isTerrainWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail));
+        // Nobody walks into flames (but anyone may always walk out of them); citizens re-route via A*.
+        if (canStep && !curTile?.isBurning && !this.isFireImmune()) {
+            const next = ai.world.getTile(Math.floor(nx), Math.floor(ny));
+            if (next?.isBurning) canStep = false;
+        }
         if (canStep) {
             if (Math.abs(dx) > 0.02) this.facing = dx >= 0 ? 1 : -1;
             this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, nx));
@@ -2425,47 +4047,158 @@ export class Entity {
                     gravity: 0,
                 });
             }
-        } else {
-            this.path = [];
+            return true;
         }
+        this.path = [];
+        return false;
     }
 
-    _pickRandomStep(ai, cx, cy, radius) {
+    /**
+     * Random wander leg within `radius` of (cx, cy), restricted by habitat. With creature behaviour
+     * `beh`, up to 4 valid candidates are scored (favoured biome, inside the home range, no danger)
+     * and the best one is taken; without it (citizens) the first valid one.
+     */
+    _pickRandomStep(ai, cx, cy, radius, beh = null) {
         const sail = this.canSail(ai);
-        const allowWater =
-            this.race === RaceId.CRAB ||
-            this.race === RaceId.DRAGON ||
-            this.race === RaceId.CRABZILLA ||
-            this.race === RaceId.KRAKEN ||
-            this.race === RaceId.TURTLE;
-        const aquaticOnly = this.isAquatic();
+        const hab = this.habitat;
+        const w = ai.world;
 
-        // Kraken swims strictly in water tiles; land units prefer dry land
+        // Amphibious creatures stranded far from the shore head back to it first; with no shore in
+        // reach at all they roam like land animals until they find one (instead of freezing).
+        let leashed = hab === HABITAT.AMPHIBIOUS;
+        if (leashed && this._shoreDistance(ai, this.x, this.y, SHORE_LEASH + 1) > SHORE_LEASH) {
+            const shore = this._nearestShoreTile(ai, 14, true);
+            if (shore) {
+                this.path = [{ x: shore.x + 0.5, y: shore.y + 0.5 }];
+                return;
+            }
+            if (!this._nearestShoreTile(ai, 14)) leashed = false;
+        }
+
+        // Habitat decides which tiles a wander step may end on: aquatic = water only, land = dry land
+        // only, amphibious = land or water near the shore, flying = anything (land preferred).
+        let best = null;
+        let bestScore = -Infinity;
+        let valid = 0;
         for (let attempt = 0; attempt < 12; attempt++) {
             const tx = Math.floor(cx + (simRandom() - 0.5) * radius * 2);
             const ty = Math.floor(cy + (simRandom() - 0.5) * radius * 2);
-            const tile = ai.world.getTile(tx, ty);
+            const tile = w.getTile(tx, ty);
             if (!tile) continue;
-            if (aquaticOnly && !tile.isWater()) continue;
-            if (!allowWater && tile.isWater()) continue;
-            if (isTileWalkable(ai.world, tx, ty, this.isFireImmune(), sail || allowWater)) {
-                this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
-                return;
+            const water = tile.isWater();
+            if (hab === HABITAT.AQUATIC && !water) continue;
+            if (hab === HABITAT.LAND && water) continue;
+            if (hab === HABITAT.FLYING && water && attempt < 6) continue;
+            if (leashed && this._shoreDistance(ai, tx, ty, SHORE_LEASH + 1) > SHORE_LEASH) continue;
+            if (isTileWalkable(w, tx, ty, this.isFireImmune(), sail)) {
+                if (!beh) {
+                    this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
+                    return;
+                }
+                const score = this._wanderScore(ai, beh, tile);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = { x: tx + 0.5, y: ty + 0.5 };
+                }
+                if (++valid >= 4) break;
             }
         }
+        if (best) this.path = [best];
     }
 
-    /** If a non-sailing unit is stranded on water (e.g. terrain lowered beneath it), swim back to nearest dry land! */
+    /** Wander-candidate score: favoured biome, staying inside the home range, avoiding danger. */
+    _wanderScore(ai, beh, tile) {
+        const fireImmune = this.isFireImmune();
+        let s = simRandom();
+        if (this.raceDef.favoredBiomes?.includes(tile.type)) s += 2;
+        const hr = beh.lairRadius > 0 ? beh.lairRadius : beh.homeRadius;
+        const dh = dist(tile.x + 0.5, tile.y + 0.5, this.homeX ?? this.x, this.homeY ?? this.y);
+        if (dh > hr) s -= (dh - hr) * 0.5;
+        s -= ai.dangerAt(tile.x + 0.5, tile.y + 0.5, fireImmune, !beh.fearless) * 3;
+        if (this._fearedSpot(tile.x + 0.5, tile.y + 0.5)) s -= 4;
+        // Undead keep to forest shade by day.
+        if (beh.undead && (ai.world.getNightFactor?.() ?? 1) < 0.4) s += tile.type === TileType.FOREST ? 4 : -4;
+        return s;
+    }
+
+    /** True if (x, y) lies near the spot this creature fled from within the last CREATURE_FEAR_SECONDS. */
+    _fearedSpot(x, y) {
+        const m = this.memory;
+        return m?.fearTimer > 0 && dist(x, y, m.fearX, m.fearY) < CREATURE_FEAR_RADIUS;
+    }
+
+    /**
+     * Chebyshev distance (tiles) from tile (tx, ty) to the nearest tile of the other kind (land <->
+     * water), i.e. to the shore line; returns maxR + 1 when there is none within maxR.
+     */
+    _shoreDistance(ai, x, y, maxR = 4) {
+        const w = ai.world;
+        const tx = Math.floor(x);
+        const ty = Math.floor(y);
+        const here = w.getTile(tx, ty);
+        if (!here) return maxR + 1;
+        const water = here.isWater();
+        for (let r = 1; r <= maxR; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const t = w.getTile(tx + dx, ty + dy);
+                    if (t && t.isWater() !== water) return r;
+                }
+            }
+        }
+        return maxR + 1;
+    }
+
+    /**
+     * Nearest tile within maxR that lies on the shore line (land next to water or water next to land);
+     * with `avoidFear`, shore near the spot the creature last fled from is skipped.
+     */
+    _nearestShoreTile(ai, maxR = 14, avoidFear = false) {
+        const w = ai.world;
+        const tx = Math.floor(this.x);
+        const ty = Math.floor(this.y);
+        const here = w.getTile(tx, ty);
+        if (!here) return null;
+        const water = here.isWater();
+        const sail = this.canSail(ai);
+        for (let r = 1; r <= maxR; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const t = w.getTile(tx + dx, ty + dy);
+                    if (t && t.isWater() !== water && isTileWalkable(w, t.x, t.y, this.isFireImmune(), sail) &&
+                        !(avoidFear && this._fearedSpot(t.x + 0.5, t.y + 0.5))) return { x: t.x, y: t.y };
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * If a unit is stranded outside its habitat (e.g. terrain changed beneath it), move it back: land
+     * units off deep water to the nearest dry land, aquatic creatures off land into the nearest water.
+     * Amphibious and flying creatures are at home on both.
+     */
     _rescueFromWater(dt, ai) {
         const cur = ai.world.getTile(Math.floor(this.x), Math.floor(this.y));
-        if (!cur || !cur.isWater()) return false;
-        if (
-            this.race === RaceId.CRAB ||
-            this.race === RaceId.DRAGON ||
-            this.race === RaceId.CRABZILLA ||
-            this.race === RaceId.KRAKEN ||
-            this.race === RaceId.TURTLE
-        ) return false;
+        if (!cur) return false;
+        const hab = this.habitat;
+        if (hab === HABITAT.AQUATIC) {
+            if (cur.isWater()) return false;
+            const sea = this._nearestWaterTile(ai, 20);
+            if (!sea) return false;
+            const dx = sea.x + 0.5 - this.x;
+            const dy = sea.y + 0.5 - this.y;
+            const d = Math.hypot(dx, dy) || 1;
+            const step = Math.min(d, this.getSpeed(ai) * 0.65 * dt);
+            this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, this.x + (dx / d) * step));
+            this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, this.y + (dy / d) * step));
+            this.path = [];
+            return true;
+        }
+        if (!cur.isWater()) return false;
+        if (hab !== HABITAT.LAND) return false;
         // Citizens with boats are allowed to sail across deep water intentionally
         if (this.canSail(ai) && this.path.length > 0) return false;
 
@@ -2483,5 +4216,22 @@ export class Entity {
             }
         }
         return false;
+    }
+
+    /** Nearest water tile within maxR (ring search), or null. */
+    _nearestWaterTile(ai, maxR = 20) {
+        const w = ai.world;
+        const tx = Math.floor(this.x);
+        const ty = Math.floor(this.y);
+        for (let r = 1; r <= maxR; r++) {
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                    const t = w.getTile(tx + dx, ty + dy);
+                    if (t && t.isWater() && !t.blocked) return { x: t.x, y: t.y };
+                }
+            }
+        }
+        return null;
     }
 }

@@ -10,6 +10,25 @@ import { RaceId } from './race.js';
 import { dist } from './pathfinding.js';
 import { simRandom } from './simContext.js';
 
+/** Simulated seconds between casting Meteor and its impact (matches the VFX fall time at 1x). */
+export const METEOR_FALL_SECONDS = 0.9;
+
+/**
+ * Danger zones (see AISystem.addDanger) left by destructive powers so creatures scatter from the
+ * impact area: [radius in tiles (null = brush radius + 3), seconds].
+ */
+const POWER_DANGER = Object.freeze({
+    lightning: [3.5, 4],
+    meteor: [6.5, 5],
+    earthquake: [null, 4],
+    tnt: [null, 4],
+    nuke: [12, 8],
+    plague: [null, 6],
+    acid: [null, 4],
+    ufo: [5, 5],
+    crabzilla: [5, 4],
+});
+
 const TRIGGER_COOLDOWN_MS = Object.freeze({
     lightning: 180,
     meteor: 260,
@@ -98,6 +117,9 @@ export class GodPowers {
             const resType = toolId.slice(4);
             return this._paintResource(tx, ty, r, resType, wx, wy);
         }
+
+        const danger = POWER_DANGER[toolId];
+        if (danger) this.ai.addDanger?.(tx + 0.5, ty + 0.5, danger[0] ?? r + 3, danger[1]);
 
         switch (toolId) {
             case 'rain':
@@ -302,8 +324,10 @@ export class GodPowers {
 
     _meteor(cx, cy, wx, wy) {
         this.audio?.playFire();
-        this.vfx.spawnMeteor(wx, wy, () => {
-            this.audio?.playExplosion(1.6);
+        // The falling meteor is purely visual; the impact runs on the simulation clock after the
+        // ~0.9 s fall, so it also happens headless or when rendering is skipped.
+        this.vfx?.spawnMeteor?.(wx, wy, () => this.audio?.playExplosion(1.6));
+        this.ai.scheduleSimEvent(METEOR_FALL_SECONDS, () => {
             const w = this.world;
             for (let dy = -4; dy <= 4; dy++) {
                 for (let dx = -4; dx <= 4; dx++) {
@@ -419,10 +443,11 @@ export class GodPowers {
     }
 
     _crabzilla(cx, cy, wx, wy) {
-        const prevMax = this.ai.maxEntities;
-        this.ai.maxEntities = Math.max(prevMax, this.ai.entities.length + 1);
+        // Crabzilla is a wildlife-budget creature: lift that cap (not the citizens') for this one spawn.
+        const prevMax = this.ai.maxWildlifeEntities;
+        this.ai.maxWildlifeEntities = Math.max(prevMax, this.ai.entities.length + 1);
         this.ai.spawnEntity(RaceId.CRABZILLA, cx + 0.5, cy + 0.5);
-        this.ai.maxEntities = prevMax;
+        this.ai.maxWildlifeEntities = prevMax;
 
         this.vfx.spawnExplosion(wx, wy, 1.5);
         this.vfx.addShake(15);

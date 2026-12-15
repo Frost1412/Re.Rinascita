@@ -630,8 +630,18 @@ test('v12.0 Full System Parity: SaveManager v4 (family/trust/decree/vessels), ch
     v1.leaderId = p1.id;
     child.leaderStats = { stewardship: 6, wisdom: 6, warfare: 6, diplomacy: 6 };
     p2.leaderStats = { stewardship: 6, wisdom: 6, warfare: 6, diplomacy: 6 };
+    // A1: children are never crowned — a minor offspring loses to an adult even with the bloodline bonus...
+    const regent = v1.electNewLeader([p2, child], w, true);
+    assert.strictEqual(regent.id, p2.id, 'A child must never be chosen as heir while an adult exists');
+    assert.notStrictEqual(child.role, 'leader');
+    // ...but once of age, the monarch's offspring wins a close succession via the bloodline bonus.
+    v1.leaderId = p1.id;
+    p2.role = 'worker';
+    child.age = child.maxAge * 0.2;
     const heir = v1.electNewLeader([p2, child], w, true);
-    assert.strictEqual(heir.id, child.id, 'Monarch child should win close succession via bloodline bonus');
+    assert.strictEqual(heir.id, child.id, 'Monarch offspring should win close succession via bloodline bonus');
+    child.age = 0;
+    child.role = 'worker';
 
     // SaveManager v4 round-trip preserves decree, trust, profession, skillLevel, spouse, parents & vessels
     const mockEngine = { world: w, ai, camera: { fitToWorld() {} } };
@@ -1010,6 +1020,9 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
     ai.villages.push(orcCity, humanCity);
     ai.villageMap.set(orcCity.id, orcCity);
     ai.villageMap.set(humanCity.id, humanCity);
+    // A5 peace-buying and refugee exodus are covered in npcAiA5.mjs; this siege is fought to the end.
+    ai._tryBuyPeace = () => false;
+    humanCity.exodusDone = true;
 
     // Spawn 16 Orc soldiers (including Siege & Vanguard) + 12 Human citizens (3 soldiers + 9 workers)
     for (let i = 0; i < 16; i++) {
@@ -1058,8 +1071,10 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
     ai2.villages.push(v2);
     ai2.villageMap.set(v2.id, v2);
     const leader2 = new Entity('human', 12, 12, v2.id);
+    leader2.age = leader2.maxAge * 0.3; // A1: only adults may lead / serve (children are demoted)
     leader2.role = 'leader';
     const guard2 = new Entity('human', 11, 12, v2.id);
+    guard2.age = guard2.maxAge * 0.3;
     guard2.role = 'soldier';
     const hungry = new Entity('human', 12.2, 12.2, v2.id);
     hungry.age = hungry.maxAge * 0.3;
@@ -1141,10 +1156,13 @@ test('v27.0 Split Wildlife Budget, Eternal Corral Ranching, Real Hunting & Wildl
     ai._updateCorralRanching(); // Restocks 2 starter stock
     const initialHerd = ai.entities.filter((e) => e.isAlive() && e.corralId === corral.id);
     assert.strictEqual(initialHerd.length, 2, 'Empty corral must restock 2 breeding stock');
-    for (let cycle = 0; cycle < 8; cycle++) {
-        for (const a of ai.entities) if (a.corralId === corral.id) a.age = a.maxAge * 0.7;
-        ai._updateCorralRanching();
-    }
+    // Pinned rolls: breeding is a 55% chance per cycle, and 8 straight misses (~0.2%) made this flaky.
+    withRandom([0.3], () => {
+        for (let cycle = 0; cycle < 8; cycle++) {
+            for (const a of ai.entities) if (a.corralId === corral.id) a.age = a.maxAge * 0.7;
+            ai._updateCorralRanching();
+        }
+    });
     const finalHerd = ai.entities.filter((e) => e.isAlive() && e.corralId === corral.id);
     assert.ok(v.resources.meat > 0, `Corral ranching must harvest meat sustainably (got ${v.resources.meat})`);
     assert.ok(finalHerd.length >= 2, `Corral must always retain >= 2 breeding stock (got ${finalHerd.length})`);
@@ -1201,6 +1219,7 @@ test('v28.0 Mandatory Town Hall Demolition, Direct Land Annexation, Tribe A Buil
     const ai = new AISystem(w, new AudioEngine());
     const orc = new Village('orc', 10, 20, w);
     const human = new Village('human', 26, 20, w); // dist = 16 <= 28 -> Direct Land Annexation!
+    human.exodusDone = true; // A5: the last human town's refugees have already left (exodus tested in npcAiA5.mjs)
     orc.setRelation(human.id, 'war');
     human.setRelation(orc.id, 'war');
     ai.villages.push(orc, human);
@@ -1608,11 +1627,16 @@ test('Soak: multi-race total war keeps every cross-object invariant', () => {
     w.generate('continents', 4242);
     const ai = new AISystem(w, null);
     ai.seedStarterWorld();
-    const races = new Set(ai.villages.map((v) => v.race));
+    // Villages are founded during the run (none exist right after seeding), so collect the races of
+    // every village seen; the end state may legitimately be a single conqueror.
+    const races = new Set();
+    let maxVillages = 0;
     let sawCampaign = false;
     for (let i = 0; i < 2500; i++) {
         w.step();
         ai.step(0.15);
+        for (const v of ai.villages) races.add(v.race);
+        maxVillages = Math.max(maxVillages, ai.villages.length);
         if (i === 200) {
             for (const a of ai.villages) for (const b of ai.villages) if (a.kingdomId !== b.kingdomId) a.setRelation(b.id, 'war');
         }
@@ -1622,7 +1646,7 @@ test('Soak: multi-race total war keeps every cross-object invariant', () => {
             assert.deepStrictEqual(violations, [], `Invariant violations at step ${i + 1}`);
         }
     }
-    assert.ok(races.size >= 2 || ai.villages.length >= 2, 'Several civilizations were simulated');
+    assert.ok(races.size >= 2 || maxVillages >= 2, 'Several civilizations were simulated');
     assert.ok(sawCampaign, 'Total war launched at least one campaign');
 });
 
@@ -1714,8 +1738,10 @@ test('H13 Workers ignore unreachable threats, give up hitless fights and leave D
         ai._removeEntity(kraken);
 
         // Give-up timer: a foe that is never hit is dropped after ~6 s and ignored for a while.
+        // (A4: a lone civilian now runs from a wolf instead of fighting it, so a soldier is used here.)
         const wolf = ai.spawnEntity('wolf', 12.5, 20.5);
         const g = adult(ai, 'human', 8.5, 20.5, v.id);
+        g.role = 'soldier';
         g.state = 'defend';
         g.target = { kind: 'entity', entityId: wolf.id, x: wolf.x, y: wolf.y };
         g.stateTimer = 99;
@@ -1740,7 +1766,8 @@ test('H13 Workers ignore unreachable threats, give up hitless fights and leave D
         s.hunger = 92;
         tick(ai, s);
         assert.strictEqual(s.state, 'rest');
-        assert.strictEqual(s.memory.restReason, 'eat');
+        // A4: facing a wolf she cannot beat alone she eats in a shelter instead of at home.
+        assert.ok(['eat', 'shelter'].includes(s.memory.restReason), s.memory.restReason);
     });
 });
 
@@ -3218,6 +3245,11 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 });
 (await import('./p4Sprites.mjs')).default(test);
 (await import('./p6Buildings.mjs')).default(test);
+(await import('./npcAiA1.mjs')).default(test);
+(await import('./npcAiA2.mjs')).default(test);
+(await import('./npcAiA3.mjs')).default(test);
+(await import('./npcAiA4.mjs')).default(test);
+(await import('./npcAiA5.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

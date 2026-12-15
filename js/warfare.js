@@ -226,6 +226,22 @@ export const OFFENSIVE_TACTICS = Object.freeze({
     },
 });
 
+/**
+ * Raid party tactic (race culture `raids`, i.e. orcs): 3-5 fast warriors strike an enemy outpost's
+ * farms, granary, market and storehouses for loot and carry it home, between (and besides) the full
+ * waves. Not part of any race's wave repertoire, so it never touches the wave tactic memory.
+ */
+export const RAID_TACTIC = Object.freeze({
+    id: 'orc_raid', race: RaceId.ORC, formation: 'wedge', raid: true,
+    dmgMult: 1.1, speedMult: 1.3, siegeMult: 1.2,
+    focusBuildings: ['market', 'granary', 'storage_pit', 'farm', 'windmill', 'corral', 'house'],
+    minTier: 1,
+});
+/** Raid party size and how much each raider can carry home. */
+export const RAID_MIN_PARTY = 3;
+export const RAID_MAX_PARTY = 5;
+export const RAID_LOOT_PER_RAIDER = 12;
+
 export const RACE_TACTIC_IDS = Object.freeze({
     [RaceId.HUMAN]: ['human_phalanx', 'human_pincer', 'human_siege_barrage', 'human_royal_crusade', 'human_amphibious'],
     [RaceId.ELF]:   ['elf_silver_volley', 'elf_shadow_ambush', 'elf_starlight_snipe', 'elf_crescent', 'elf_verdant_storm'],
@@ -244,8 +260,6 @@ export const DEFENSIVE_DOCTRINES = Object.freeze({
     dispersed_evacuation: { id: 'dispersed_evacuation', evadeDist: 9,     maxPerShelter: 3,      sallyRange: 8 },
     allied_reinforcement: { id: 'allied_reinforcement', reliefRatio: 0.42,                       sallyRange: 12 },
 });
-
-export const ALL_DEFENSIVE_DOCTRINE_IDS = Object.freeze(Object.keys(DEFENSIVE_DOCTRINES));
 
 /**
  * Computes soldier HP, Damage, and Armor bonuses unlocked by a village's military buildings & tech era.
@@ -327,8 +341,33 @@ export function routeCrossesDeepWater(world, ax, ay, bx, by) {
     return false;
 }
 
+/** Recent tactics a village remembers (newest last) and the repeat penalty by recency (newest first). */
+export const TACTIC_MEMORY = 4;
+const TACTIC_REPEAT_PENALTY = Object.freeze([24, 14, 7, 3]);
+
 /**
- * Context-aware offensive tactic picker: chooses among the 5 unique tactics of the attacker's race!
+ * Records how a campaign wave with `tacticId` ended ('win' = city taken, 'loss' = wave broken or
+ * stalled out, null = called off): keeps the village's recent-tactic memory (lastTacticId and
+ * tacticHistory) and a small per-tactic win/loss tally the picker learns from.
+ */
+export function recordTacticOutcome(village, tacticId, outcome = null) {
+    if (!village || !tacticId) return;
+    village.lastTacticId = tacticId;
+    const hist = Array.isArray(village.tacticHistory) ? village.tacticHistory : (village.tacticHistory = []);
+    hist.push(tacticId);
+    if (hist.length > TACTIC_MEMORY) hist.splice(0, hist.length - TACTIC_MEMORY);
+    if (outcome === 'win' || outcome === 'loss') {
+        const rec = (village.tacticRecord ||= {});
+        const r = (rec[tacticId] ||= { win: 0, loss: 0 });
+        r[outcome]++;
+    }
+}
+
+/**
+ * Context-aware offensive tactic picker: chooses among the 5 unique tactics of the attacker's race.
+ * Score = random flair (0..14) + situational fit (sea crossing, enemy towers / walls, capital,
+ * numbers) + a little learning from past wins / losses, minus a repeat penalty that fades over the
+ * last TACTIC_MEMORY waves, so a race cycles through its repertoire instead of one favourite.
  */
 export function chooseOffensiveTactic(village, targetVillage, ai, lastTacticId = null) {
     const pool = RACE_TACTIC_IDS[village.race] || RACE_TACTIC_IDS[RaceId.HUMAN];
@@ -346,11 +385,18 @@ export function chooseOffensiveTactic(village, targetVillage, ai, lastTacticId =
     ).length;
     const crossesSea = routeCrossesDeepWater(ai.world, village.centerX, village.centerY, targetVillage.centerX, targetVillage.centerY);
 
+    const hist = Array.isArray(village.tacticHistory) ? village.tacticHistory : [];
+    const recent = hist.length > 0 ? hist : (lastTacticId ? [lastTacticId] : []);
     let best = allowed[0];
     let bestScore = -Infinity;
     for (const tac of allowed) {
         let score = 10 + simRandom() * 14;
-        if (lastTacticId && tac.id === lastTacticId) score -= 18; // Adapt tactic between waves!
+        // Adapt between waves: the newer the use, the bigger the penalty.
+        for (let k = 0; k < recent.length; k++) {
+            if (recent[recent.length - 1 - k] === tac.id) score -= TACTIC_REPEAT_PENALTY[k] ?? 0;
+        }
+        const rec = village.tacticRecord?.[tac.id];
+        if (rec) score += Math.max(-8, Math.min(8, (rec.win - rec.loss) * 3));
         if (crossesSea && tac.preferNaval) score += 28;
         if (enemyTowers + enemyWalls >= 2 && (tac.siegeMult || 1) >= 1.6) score += 22;
         if (enemyTowers >= 2 && (tac.towerResist || 0) >= 0.3) score += 14;
@@ -375,13 +421,21 @@ export function chooseDefensiveDoctrine(village, attackers, defenders, ai) {
         b.constructed && !b.ruined && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET)
     ).length;
     const hasAllies = ai.villages.some((o) =>
-        o.id !== village.id && (o.kingdomId === village.kingdomId || village.getRelationTier(o.kingdomId) === 'allied') && o.population >= 8
+        o.id !== village.id && o.population >= 8 && (o.kingdomId === village.kingdomId ||
+            (ai._isCoalitionPartner ? ai._isCoalitionPartner(village, o) : village.getRelationTier(o.kingdomId) === 'allied'))
     );
 
+    // Hopelessly outnumbered with nothing to hold: scatter the people into the shelters and let the
+    // garrison guard them rather than throwing everyone at the horde (unless allies can come).
+    if (!hasAllies && attackers.length >= 6 && ratio < 0.3 && towers === 0 && (village.captureProgress || 0) < 22) {
+        return DEFENSIVE_DOCTRINES.dispersed_evacuation;
+    }
     if (hallHpRatio < 0.65 || (village.captureProgress || 0) >= 22) {
         return DEFENSIVE_DOCTRINES.militia_levy;
     }
-    if (hasAllies && ratio < 0.85 && simRandom() < 0.55) {
+    // Trade-first cultures (humans) lean on their alliances before anything else.
+    const allyCall = village.race === RaceId.HUMAN ? 0.85 : 0.55;
+    if (hasAllies && ratio < 0.85 && simRandom() < allyCall) {
         return DEFENSIVE_DOCTRINES.allied_reinforcement;
     }
     if (village.race === RaceId.ORC && ratio >= 0.7) {
@@ -399,6 +453,31 @@ export function chooseDefensiveDoctrine(village, attackers, defenders, ai) {
     return ratio < 0.6 ? DEFENSIVE_DOCTRINES.guerrilla_harass : DEFENSIVE_DOCTRINES.fortress_stand;
 }
 
+
+/**
+ * Defence against monsters (no war needed). `monsterPow` is the summed threat power of the beasts
+ * near town, `defenderPow` the standing soldiers', `levyPow` what drafting up to MONSTER_MAX_DRAFT of
+ * the adult workers would add. Returns the doctrine and the militia power to raise:
+ * - beyond even a full levy -> dispersed_evacuation (shelter, guard the shelters, let towers work);
+ * - soldiers alone too weak -> militia_levy sized to reach MONSTER_ENGAGE_ODDS x the threat;
+ * - otherwise the race's usual stance (counter sally / fortress / guerrilla).
+ */
+export const MONSTER_ENGAGE_ODDS = 1.3;
+export const MONSTER_MAX_DRAFT = 0.6;
+
+export function chooseMonsterDoctrine(village, monsterPow, defenderPow, levyPow) {
+    if (defenderPow + levyPow < monsterPow * 0.8) {
+        return { doctrine: DEFENSIVE_DOCTRINES.dispersed_evacuation, militiaPow: 0, engage: false };
+    }
+    if (defenderPow < monsterPow * MONSTER_ENGAGE_ODDS) {
+        return { doctrine: DEFENSIVE_DOCTRINES.militia_levy, militiaPow: monsterPow * MONSTER_ENGAGE_ODDS - defenderPow, engage: true };
+    }
+    const doctrine =
+        village.race === RaceId.ELF ? DEFENSIVE_DOCTRINES.guerrilla_harass :
+        village.race === RaceId.DWARF ? DEFENSIVE_DOCTRINES.fortress_stand :
+        DEFENSIVE_DOCTRINES.counter_sally;
+    return { doctrine, militiaPow: 0, engage: true };
+}
 
 /**
  * Active coordinated military Campaign (ArmyGroup) belonging to an attacking village.
@@ -523,6 +602,8 @@ export class ArmyGroup {
         for (const b of live) {
             let score = 0;
             const idx = order.indexOf(b.type);
+            // Raiders want the stores, not the walls: only the plunder targets are worth their time.
+            if (this.tactic.raid && idx < 0) continue;
             if (idx >= 0) score += (order.length - idx) * 18;
             if (b.type === BuildingType.TOWN_HALL) {
                 score += liveTowers === 0 ? 90 : 36; // Focus down Town Hall immediately once towers fall!

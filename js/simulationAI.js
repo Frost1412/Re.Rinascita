@@ -4,11 +4,11 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId, MEAT_FAUNA_RACES } from './race.js';
+import { RACES, RaceId, MEAT_FAUNA_RACES, WILD_BREEDING_RACES, habitatCrossesDeepWater, raceBehavior, raceCulture, homelandScore, PERSONALITY_DEFS } from './race.js';
 const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
 import { Building, BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, occupyFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
 import { Village } from './village.js';
-import { Entity, EntityState } from './entity.js';
+import { Entity, EntityState, BOSS_THREAT_MULT } from './entity.js';
 import { Vessel } from './vessel.js';
 import { dist, isTileWalkable } from './pathfinding.js';
 import {
@@ -16,10 +16,74 @@ import {
     CombatClass,
     assignCombatClass,
     chooseDefensiveDoctrine,
+    chooseMonsterDoctrine,
     chooseOffensiveTactic,
+    recordTacticOutcome,
+    DEFENSIVE_DOCTRINES,
+    RAID_TACTIC,
+    RAID_MIN_PARTY,
+    RAID_MAX_PARTY,
+    RAID_LOOT_PER_RAIDER,
+    MONSTER_MAX_DRAFT,
     routeCrossesDeepWater,
 } from './warfare.js';
 import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simContext.js';
+
+/** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
+const ADULT_AGE_MIN = 0.15;
+const ADULT_AGE_SPAN = 0.15;
+/** Spawned (not born) wildlife and monsters start at a random age in [0, WILD_SPAWN_AGE_MAX) of their lifespan. */
+const WILD_SPAWN_AGE_MAX = 0.45;
+/** Wildlife breeding: max births per ecosystem cycle (12 s), mate distance, parent cooldown base (s). */
+const WILD_BIRTHS_PER_CYCLE = 4;
+const WILD_MATE_RANGE = 7;
+const WILD_BREED_COOLDOWN_BASE = 15;
+/** Migration-floor order: non-hostile species (prey, guardians) before predators. */
+const WILD_MIGRATION_ORDER = Object.freeze([
+    ...WILD_BREEDING_RACES.filter((r) => !RACES[r].isHostile),
+    ...WILD_BREEDING_RACES.filter((r) => RACES[r].isHostile),
+]);
+/** Share of the wildlife entity budget the bred species may fill together (rest: sea predators, monsters). */
+const WILD_CAPACITY_SHARE = 0.85;
+/** Seconds between ecosystem cycles (the colonize timer that calls _updateWildlifeEcosystem). */
+const WILD_CYCLE_SECONDS = 12;
+/** Slimes split on a violent death while their generation is below this (at most two splits per lineage). */
+export const SLIME_MAX_SPLITS = 2;
+/** HP per second a burning footprint tile takes off its building. */
+export const FIRE_BUILDING_DPS = 3;
+/** Raid parties (race culture `raids`): reach, plunder rate per raider per second, time at the target. */
+export const RAID_RANGE = 52;
+/** A stateless people needs this many adults to found a new homeland; at most this many go. */
+export const DIASPORA_MIN_ADULTS = 3;
+export const DIASPORA_MAX_SETTLERS = 14;
+/** Grown-ups a fleeing last town needs to found a refuge (see _tryExodus); its children grow up there. */
+export const EXODUS_MIN_ADULTS = 1;
+/** A last town overrun down to this many people sends its refugees away. */
+export const EXODUS_POP = 8;
+/**
+ * Buying peace from a bigger enemy kingdom. Trade-first realms (humans) offer tribute once a war has
+ * run TRIBUTE_AFTER_SECONDS (war timer) at the base price; any other realm that is not a blood
+ * hegemon later and dearer (diplomats 30 s / x1.5, expansionists 50 s / x1.75).
+ */
+export const TRIBUTE_AFTER_SECONDS = 10;
+export const TRIBUTE_TERMS = Object.freeze({
+    diplomatic: Object.freeze({ after: 30, priceMult: 1.5 }),
+    expansionist: Object.freeze({ after: 50, priceMult: 1.75 }),
+});
+/** Tribute price: base plus this much per head of the paying kingdom (gold first, then spare food). */
+export const TRIBUTE_BASE = 10;
+export const TRIBUTE_PER_OWN_HEAD = 1.2;
+/** What a tribute is paid in, in order. */
+export const TRIBUTE_GOODS = Object.freeze(['gold', 'iron', 'food', 'stone']);
+/** Ticks a bought truce holds: neither side may declare war on the other meanwhile. */
+export const TRUCE_TICKS = 2000;
+/** Imperial war odds against a target whose alliance (allies, or a trader's pact partners) outnumbers the aggressor. */
+export const ALLIANCE_DETERRENCE = 0.4;
+export const RAID_PLUNDER_RATE = 1.2;
+export const RAID_PLUNDER_SECONDS = 20;
+/** Ticks between two raids of a village, and how long a raided market's caravans stay home. */
+export const RAID_COOLDOWN_TICKS = 600;
+export const RAID_CARAVAN_TICKS = 600;
 
 export class AISystem {
     /**
@@ -47,7 +111,14 @@ export class AISystem {
 
         this.maxEntities = 260;
         this.maxCivilizedEntities = 260;
-        this.maxWildlifeEntities = 96;
+        /**
+         * Wild animals & monsters (corral livestock excluded): reserved so citizens never take these slots.
+         * Sized so meat game (whose capacities are budget-bound on every map) carries a huntable
+         * surplus above its floors.
+         */
+        this.maxWildlifeEntities = 116;
+        /** Corral livestock owned by villages. */
+        this.maxLivestockEntities = 48;
         this._speciesCounts = new Map();
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
@@ -58,6 +129,10 @@ export class AISystem {
         /** @type {Map<number, ArmyGroup>} Active coordinated war campaigns */
         this.campaigns = new Map();
         this.warfareTimer = 0;
+        /** @type {{t: number, fn: () => void}[]} Pending timed simulation events (see scheduleSimEvent) */
+        this.simEvents = [];
+        /** @type {{x: number, y: number, r: number, t: number}[]} Short-lived danger zones creatures avoid (see addDanger) */
+        this.dangerZones = [];
 
         /** Per-world id counters for entities/buildings/villages/vessels/campaigns (reset with the world). */
         this.ids = new IdCounters();
@@ -87,20 +162,25 @@ export class AISystem {
     _getCategoryCounts() {
         let civilized = 0;
         let wildlife = 0;
+        let livestock = 0;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
             if (!e.isAlive()) continue;
             if (e.raceDef?.isCivilized) civilized++;
+            // Corral livestock belongs to a village and has its own budget, so ranching can never
+            // take the wildlife slots (nor citizens' slots).
+            else if (e.corralId !== null) livestock++;
             else wildlife++;
         }
-        return { civilized, wildlife };
+        return { civilized, wildlife, livestock };
     }
 
-    _canSpawnRace(raceId) {
-        const isCiv = Boolean(RACES[raceId]?.isCivilized);
-        const { civilized, wildlife } = this._getCategoryCounts();
-        if (isCiv) return civilized < this.maxEntities;
-        return wildlife < this.maxWildlifeEntities;
+    /** @param {boolean} [livestock] spawning corral livestock (own budget: maxLivestockEntities) */
+    _canSpawnRace(raceId, livestock = false) {
+        const counts = this._getCategoryCounts();
+        if (livestock) return counts.livestock < this.maxLivestockEntities;
+        if (RACES[raceId]?.isCivilized) return counts.civilized < this.maxEntities;
+        return counts.wildlife < this.maxWildlifeEntities;
     }
 
     _getSpeciesCount(raceId) {
@@ -115,7 +195,7 @@ export class AISystem {
 
     /** Adds an entity to the simulation (respects split civilized/wildlife budgets); returns it, or null when at the cap. */
     _registerEntity(entity) {
-        if (!this._canSpawnRace(entity.race)) return null;
+        if (!this._canSpawnRace(entity.race, entity.corralId !== null)) return null;
         this.entities.push(entity);
         this.entityMap.set(entity.id, entity);
         if (entity.isAlive()) {
@@ -150,7 +230,11 @@ export class AISystem {
     }
 
     /** Disbands a campaign: members drop their orders (state IDLE, no target) and the ArmyGroup is deleted. */
-    _disbandCampaign(campaignId) {
+    /**
+     * Ends a campaign: members return to civilian duty with one last field ration (no starving march
+     * home); the attacker remembers the tactic and how the wave ended ('win' | 'loss' | null).
+     */
+    _disbandCampaign(campaignId, outcome = null) {
         const camp = this.campaigns.get(campaignId);
         if (!camp) return;
         for (const mid of camp.memberIds) {
@@ -159,9 +243,127 @@ export class AISystem {
                 e.campaignId = null;
                 e.state = EntityState.IDLE;
                 e.target = null;
+                e.hunger = Math.min(e.hunger, 50);
             }
         }
+        const attacker = this.villageMap.get(camp.villageId);
+        if (attacker && camp.isRaid) {
+            // Raid parties keep no wave-tactic memory. Survivors carry their loot home whether they
+            // walked back or the war ended under them (peace, the target fell); a routed party drops it.
+            if (outcome !== 'loss' && camp.memberIds.some((id) => this.entityMap.get(id)?.isAlive())) this._deliverRaidLoot(attacker, camp);
+        } else if (attacker) {
+            recordTacticOutcome(attacker, camp.tacticId, outcome);
+            if (attacker.activeTactic === camp.tacticId) attacker.activeTactic = null;
+        }
         this.campaigns.delete(campaignId);
+    }
+
+    /**
+     * A raid party home with its loot: the stores take it in, the warriors earn renown (XP, morale)
+     * and the raiding culture's spirits lift (stability).
+     */
+    _deliverRaidLoot(attacker, camp) {
+        let total = 0;
+        for (const [k, n] of Object.entries(camp.loot || {})) {
+            if (n <= 0) continue;
+            attacker.resources[k] = (attacker.resources[k] || 0) + n;
+            total += n;
+        }
+        attacker.raidLoot = (attacker.raidLoot || 0) + total;
+        attacker.raidsHome = (attacker.raidsHome || 0) + 1;
+        attacker.stability = Math.min(100, (attacker.stability ?? 75) + (total > 0 ? 3 : 1));
+        for (const mid of camp.memberIds) {
+            const e = this.entityMap.get(mid);
+            if (!e) continue;
+            e.gainXp(total > 0 ? 10 : 3);
+            if (e.memory) e.memory.morale = Math.min(100, (e.memory.morale ?? 70) + 8);
+        }
+        if (total > 0) this.world.logEvent('war', 'event.raidHome', `${attacker.name} (+${Math.round(total)})`, attacker.centerX, attacker.centerY);
+    }
+
+    /**
+     * Weakest enemy outpost for a raid: villages at war with `v` within RAID_RANGE tiles, scored by
+     * garrison (population, towers), capital status and distance; markets (caravan goods) attract.
+     */
+    _pickRaidTarget(v) {
+        // Raiders leave the town a war wave is marching on to the wave and hit the outposts around it.
+        const waveTargets = new Set();
+        for (const c of this.campaigns.values()) if (c.villageId === v.id && !c.isRaid) waveTargets.add(c.targetVillageId);
+        let best = null;
+        let bestScore = Infinity;
+        for (const o of this.villages) {
+            if (o.kingdomId === v.kingdomId || !v.isAtWarWith(o.id) || waveTargets.has(o.id)) continue;
+            const d = dist(v.centerX, v.centerY, o.centerX, o.centerY);
+            if (d > RAID_RANGE) continue;
+            const towers = o.countActive(BuildingType.WATCHTOWER) + o.countActive(BuildingType.TURRET);
+            const score = o.population + towers * 6 + (o.isCapital ? 8 : 0) + d * 0.35 - (o.countActive(BuildingType.MARKET) > 0 ? 6 : 0);
+            if (score < bestScore) {
+                bestScore = score;
+                best = o;
+            }
+        }
+        return best;
+    }
+
+    /** Raid upkeep every warfare update: loot while at the target, then carry it home. */
+    _advanceRaid(cid, camp, attacker, target, dt) {
+        if (camp.phase === 'staging') {
+            let staged = 0;
+            for (const mid of camp.memberIds) {
+                const e = this.entityMap.get(mid);
+                if (e && dist(e.x, e.y, camp.stageX, camp.stageY) <= 6) staged++;
+            }
+            if (camp.timer >= 3.5 || staged >= Math.ceil(camp.memberIds.length * 0.6)) {
+                camp.phase = 'marching';
+                camp.timer = 0;
+            }
+            return;
+        }
+        let near = 0;
+        let sx = 0;
+        let sy = 0;
+        for (const mid of camp.memberIds) {
+            const e = this.entityMap.get(mid);
+            if (!e) continue;
+            sx += e.x;
+            sy += e.y;
+            if (dist(e.x, e.y, target.centerX + 0.5, target.centerY + 0.5) <= 10) near++;
+        }
+        if (camp.memberIds.length > 0) {
+            camp.anchorX = sx / camp.memberIds.length;
+            camp.anchorY = sy / camp.memberIds.length;
+        }
+        if (camp.phase === 'marching') {
+            if (near > 0) {
+                camp.phase = 'raiding';
+                camp.timer = 0;
+            }
+        } else if (camp.phase === 'raiding') {
+            // Plunder the stores (caravan goods first where a market trades), up to what they can carry.
+            const carried = Object.values(camp.loot).reduce((a, b) => a + b, 0);
+            let room = camp.lootCap - carried;
+            let take = near * RAID_PLUNDER_RATE * dt;
+            const hasMarket = target.countActive(BuildingType.MARKET) > 0;
+            const order = hasMarket ? ['gold', 'food', 'wood', 'stone'] : ['food', 'gold', 'wood', 'stone'];
+            for (const k of order) {
+                if (take <= 0 || room <= 0) break;
+                const n = Math.min(take, room, Math.max(0, (target.resources[k] || 0) - 2));
+                if (n <= 0) continue;
+                target.resources[k] -= n;
+                camp.loot[k] = (camp.loot[k] || 0) + n;
+                take -= n;
+                room -= n;
+            }
+            if (hasMarket && near > 0) target.caravanRaidedUntil = this.aiTick + RAID_CARAVAN_TICKS;
+            if (room <= 0.5 || camp.timer >= RAID_PLUNDER_SECONDS) {
+                camp.phase = 'returning';
+                camp.timer = 0;
+            }
+        } else if (camp.phase === 'returning') {
+            if (dist(camp.anchorX, camp.anchorY, attacker.centerX + 0.5, attacker.centerY + 0.5) <= 7 || camp.timer >= 45) {
+                this._disbandCampaign(cid, 'raid_home');
+            }
+        }
     }
 
     /** Finds the nearest walkable land tile centre around (x, y) for unloading passengers. */
@@ -363,7 +565,126 @@ export class AISystem {
         this.warfareTimer = 0;
         this._speciesCounts.clear();
         this._buildingSig = null;
+        this.simEvents = [];
+        this.dangerZones = [];
+        this._wildlifeCalls = 0;
+        this._wildHabitat = null;
+        this._wildCaps = null;
         if (this.world?.tiles) syncBuildingTiles(this.world, this.villages);
+    }
+
+    /**
+     * Runs `fn` after `delay` simulated seconds, from inside step(): simulation effects of god powers
+     * (e.g. a meteor impact) must not depend on the renderer / VFX callbacks running.
+     */
+    scheduleSimEvent(delay, fn) {
+        this.simEvents.push({ t: delay, fn });
+    }
+
+    /**
+     * Danger map: marks a circular zone (god-power impact, explosion) that creatures flee from and
+     * avoid for `seconds` simulated seconds. Burning tiles are read live from the world (dangerAt).
+     */
+    addDanger(x, y, radius, seconds = 4) {
+        if (this.dangerZones.length >= 32) this.dangerZones.shift();
+        this.dangerZones.push({ x, y, r: radius, t: seconds });
+    }
+
+    _tickDangerZones(dt) {
+        if (this.dangerZones.length === 0) return;
+        for (const z of this.dangerZones) z.t -= dt;
+        this.dangerZones = this.dangerZones.filter((z) => z.t > 0);
+    }
+
+    /**
+     * Danger score at (x, y): danger zones covering the point (1 at the centre, fading to 0 at the
+     * edge; skipped when `zones` is false, e.g. for fearless bosses) plus, for non-fire-immune creatures, burning tiles underfoot (2) and next to it (1 each).
+     */
+    dangerAt(x, y, fireImmune = false, zones = true) {
+        let d = 0;
+        for (let i = 0; zones && i < this.dangerZones.length; i++) {
+            const z = this.dangerZones[i];
+            const dd = Math.hypot(x - z.x, y - z.y);
+            if (dd < z.r) d += 1 - dd / z.r;
+        }
+        if (!fireImmune && this.world.burningTiles.size > 0) {
+            const tx = Math.floor(x);
+            const ty = Math.floor(y);
+            for (let oy = -1; oy <= 1; oy++) {
+                for (let ox = -1; ox <= 1; ox++) {
+                    const t = this.world.getTile(tx + ox, ty + oy);
+                    if (t?.isBurning) d += ox === 0 && oy === 0 ? 2 : 1;
+                }
+            }
+        }
+        return d;
+    }
+
+    /** Centre of the danger around (x, y) (zones in range, burning tiles within 2 tiles), or null. */
+    dangerSource(x, y, fireImmune = false, zones = true) {
+        let sx = 0;
+        let sy = 0;
+        let n = 0;
+        for (const z of zones ? this.dangerZones : []) {
+            if (Math.hypot(x - z.x, y - z.y) < z.r) {
+                sx += z.x * 2;
+                sy += z.y * 2;
+                n += 2;
+            }
+        }
+        if (!fireImmune && this.world.burningTiles.size > 0) {
+            const tx = Math.floor(x);
+            const ty = Math.floor(y);
+            for (let oy = -2; oy <= 2; oy++) {
+                for (let ox = -2; ox <= 2; ox++) {
+                    const t = this.world.getTile(tx + ox, ty + oy);
+                    if (t?.isBurning) {
+                        sx += t.x + 0.5;
+                        sy += t.y + 0.5;
+                        n++;
+                    }
+                }
+            }
+        }
+        return n > 0 ? { x: sx / n, y: sy / n } : null;
+    }
+
+    /** Wild (non-corral) live count of a species, cached per AI tick. */
+    getWildSpeciesCount(raceId) {
+        const key = `${this.aiTick}:${this.entities.length}`;
+        if (this._wildCountKey !== key || !this._wildCountCache) {
+            this._wildCountKey = key;
+            const c = new Map();
+            for (let i = 0; i < this.entities.length; i++) {
+                const e = this.entities[i];
+                if (e.isAlive() && e.corralId === null && !e.raceDef?.isCivilized) c.set(e.race, (c.get(e.race) || 0) + 1);
+            }
+            this._wildCountCache = c;
+        }
+        return this._wildCountCache.get(raceId) || 0;
+    }
+
+    /**
+     * True if citizens may hunt this animal: wild meat game whose species stays above its wildlife
+     * minimum (wildFloor) after the kill, so hunting never pushes a species into the migration floor.
+     */
+    isHuntableGame(e) {
+        if (!e || !e.isAlive() || e.corralId !== null) return false;
+        const def = RACES[e.race];
+        if (!def || (def.meatYield ?? 0) <= 0 || def.isCivilized) return false;
+        return this.getWildSpeciesCount(e.race) > (def.wildFloor ?? 3);
+    }
+
+    _runSimEvents(dt) {
+        if (this.simEvents.length === 0) return;
+        const due = [];
+        for (const ev of this.simEvents) {
+            ev.t -= dt;
+            if (ev.t <= 0) due.push(ev);
+        }
+        if (due.length === 0) return;
+        this.simEvents = this.simEvents.filter((ev) => ev.t > 0);
+        for (const ev of due) ev.fn();
     }
 
     /** Populates a freshly generated world with small starter groups & wildlife. */
@@ -449,6 +770,26 @@ export class AISystem {
         const fireImmune = def?.fireImmune ?? false;
         const favored = def?.favoredBiomes || [TileType.GRASS];
 
+        // Civilised races: the best-scoring homeland (homelandScore: forest for elves, mountains
+        // for dwarves, open plains and coast for humans, grass / ash for orcs) of 120 samples.
+        if (raceCulture(raceId)) {
+            let best = null;
+            let bestScore = -Infinity;
+            for (let i = 0; i < 120; i++) {
+                const tx = 6 + Math.floor(simRandom() * (w - 12));
+                const ty = 6 + Math.floor(simRandom() * (h - 12));
+                const tile = this.world.getTile(tx, ty);
+                if (!tile || !tile.isLand() || !isTileWalkable(this.world, tx, ty, fireImmune)) continue;
+                if (this.entities.some((e) => e.race !== raceId && dist(e.x, e.y, tx, ty) < 18)) continue;
+                const sc = homelandScore(raceId, this.world, tx, ty);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    best = { x: tx, y: ty };
+                }
+            }
+            if (best) return best;
+        }
+
         // Pass 1: strongly prefer each race's ideal homeland biome (e.g., Elves->Forest, Dwarves->Mountain, Humans->Grass, Orcs->Sand/Ash)
         for (let i = 0; i < 180; i++) {
             const tx = 6 + Math.floor(simRandom() * (w - 12));
@@ -489,10 +830,13 @@ export class AISystem {
         return null;
     }
 
-    /** Spawns a single entity near tile coordinates (tx, ty). */
-    spawnEntity(raceId, tx, ty, villageId = null) {
+    /**
+     * Spawns a single entity near tile coordinates (tx, ty).
+     * @param {number|null} [corralId] spawn as livestock of this Corral (livestock budget)
+     */
+    spawnEntity(raceId, tx, ty, villageId = null, corralId = null) {
         this._activateContext();
-        if (!this._canSpawnRace(raceId)) return null;
+        if (!this._canSpawnRace(raceId, corralId !== null)) return null;
         const def = RACES[raceId];
         if (!def) return null;
 
@@ -505,23 +849,27 @@ export class AISystem {
             gx = door.x;
             gy = door.y;
         }
-        const allowWater =
-            raceId === RaceId.KRAKEN ||
-            raceId === RaceId.SEA_SERPENT ||
-            raceId === RaceId.REEF_SHARK ||
-            raceId === RaceId.CRAB ||
-            raceId === RaceId.TURTLE ||
-            raceId === RaceId.DRAGON ||
-            raceId === RaceId.CRABZILLA ||
-            raceId === RaceId.PHOENIX ||
-            raceId === RaceId.GRIFFIN ||
-            raceId === RaceId.FROSTWYRM ||
-            raceId === RaceId.WISP;
+        // Non-land habitats (amphibious, aquatic, flying) may be placed on deep water. Aquatic
+        // creatures dropped on land flop back to the nearest water (Entity._rescueFromWater).
+        const allowWater = habitatCrossesDeepWater(raceId);
         if (!isTileWalkable(this.world, Math.floor(gx), Math.floor(gy), def.fireImmune, allowWater)) {
             return null;
         }
 
-        return this._registerEntity(new Entity(raceId, gx, gy, villageId));
+        const e = new Entity(raceId, gx, gy, villageId);
+        // Spawned (not born) people — founders, replenishment, god spawns — arrive as young adults.
+        // Births construct their Entity directly and keep age 0.
+        if (def.isCivilized) e.age = e.maxAge * (ADULT_AGE_MIN + simRandom() * ADULT_AGE_SPAN);
+        // Spawned animals / monsters get a random age so a seeded cohort does not die on one tick.
+        // Wildlife births reset this to 0 (see _updateWildlifeEcosystem).
+        else {
+            e.age = e.maxAge * WILD_SPAWN_AGE_MAX * simRandom();
+            // Home range / lair anchor: where the creature was born or first appeared.
+            e.homeX = gx;
+            e.homeY = gy;
+        }
+        e.corralId = corralId;
+        return this._registerEntity(e);
     }
 
     getEntity(id) {
@@ -544,25 +892,10 @@ export class AISystem {
         return best;
     }
 
-    /** Counts living entities by race ID. */
+    /** Counts living entities by race ID (every race in RACES, zero when absent). */
     getPopulationByRace() {
-        const counts = {
-            human: 0,
-            elf: 0,
-            dwarf: 0,
-            orc: 0,
-            sheep: 0,
-            wolf: 0,
-            demon: 0,
-            zombie: 0,
-            chicken: 0,
-            bear: 0,
-            crab: 0,
-            skeleton: 0,
-            dragon: 0,
-            golem: 0,
-            crabzilla: 0,
-        };
+        const counts = {};
+        for (const id of Object.keys(RACES)) counts[id] = 0;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
             if (e.isAlive() && counts[e.race] !== undefined) {
@@ -605,6 +938,15 @@ export class AISystem {
             syncBuildingTiles(this.world, this.villages);
         }
         this._rebuildSpatialHash();
+        this._runSimEvents(dt);
+        this._tickDangerZones(dt);
+        let infectedCiv = 0;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (e.infected && e.raceDef?.isCivilized && e.isAlive()) infectedCiv++;
+        }
+        /** Infected citizens alive (healthy citizens keep their distance only while > 0). */
+        this._infectedCivCount = infectedCiv;
 
         // 1. Staggered AI updates (20% of units run full FSM update per tick with 5x dt)
         // Guarantees every unit updates cleanly every 5 ticks (~4 Hz decision rate) with ~80% lower CPU cost.
@@ -635,8 +977,10 @@ export class AISystem {
                     this.world.logEvent('festival', 'event.phoenixRebirth', e.name);
                     continue;
                 }
-                if (e.race === RaceId.SLIME && this._canSpawnRace(RaceId.SLIME)) {
-                    newSlimes.push({ x: e.x + 0.3, y: e.y });
+                // Slimes split in two on a violent death (not old age), at most SLIME_MAX_SPLITS times per lineage.
+                if (e.race === RaceId.SLIME && e.age < e.maxAge && (e.slimeGen ?? 0) < SLIME_MAX_SPLITS) {
+                    const gen = (e.slimeGen ?? 0) + 1;
+                    newSlimes.push({ x: e.x + 0.3, y: e.y, gen }, { x: e.x - 0.3, y: e.y, gen });
                 }
                 const deadTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
                 if (this.world.laws.bloodEffects && deadTile && deadTile.isLand() && deadTile.type !== TileType.LAVA) {
@@ -697,7 +1041,11 @@ export class AISystem {
             this.spawnEntity(RaceId.ZOMBIE, z.x, z.y, null);
         }
         for (const s of newSlimes) {
-            this.spawnEntity(RaceId.SLIME, s.x, s.y, null);
+            const child = this.spawnEntity(RaceId.SLIME, s.x, s.y, null);
+            if (child) {
+                child.slimeGen = s.gen;
+                child.age = 0;
+            }
         }
 
         // 3. Recompute village populations & group members in ONE O(N) pass
@@ -716,6 +1064,8 @@ export class AISystem {
                     if (e.isAlive()) membersByVillage.get(v.id).push(e);
                 } else {
                     e.villageId = null;
+                    e.homeBuildingId = null;
+                    e.workBuildingId = null;
                 }
             }
         }
@@ -775,6 +1125,17 @@ export class AISystem {
 
             // Assign roles & run Royal Succession / Stability / Assassination / Rebellion
             const members = membersByVillage.get(v.id) || [];
+            v._members = members;
+            // Children never hold adult roles (e.g. from an older save): send them back to play.
+            for (const m of members) {
+                if (m.isChild() && (m.role === 'soldier' || m.role === 'scout' || m.role === 'leader')) {
+                    if (m.role === 'leader' && v.leaderId === m.id) v.leaderId = null;
+                    m.role = 'worker';
+                    m.caste = 'worker';
+                    m.isBannerBearer = false;
+                    m.unitClass = null;
+                }
+            }
             const curLeader = members.find((m) => m.role === 'leader') || null;
             if (!curLeader && members.length > 0) {
                 v.electNewLeader(members, this.world, v.leaderName !== '');
@@ -796,8 +1157,9 @@ export class AISystem {
                 v.refreshTaskBoard(this.world, this);
             }
 
-            // Assign stable professions matching citizen personality
-            const profPool = ['builder', 'lumberjack', 'miner', 'farmer', 'fisher', 'scholar', 'healer'];
+            // Assign stable professions matching citizen personality, else from the race's culture
+            // pool (human farmers, dwarven miners, elven scholars and foresters, orc herders).
+            const profPool = raceCulture(v.race)?.professions || ['builder', 'lumberjack', 'miner', 'farmer', 'fisher', 'scholar', 'healer'];
             for (let mi = 0; mi < members.length; mi++) {
                 const m = members[mi];
                 if (m.role !== 'worker') continue;
@@ -813,8 +1175,8 @@ export class AISystem {
             let scoutCount = 0;
             for (const m of members) if (m.role === 'scout') scoutCount++;
             if (scoutCount < scoutCap && members.length >= 4) {
-                const candidate = members.find((m) => m.role === 'worker' && (m.personality === 'explorer' || m.personality === 'brave'))
-                    || members.find((m) => m.role === 'worker');
+                const candidate = members.find((m) => m.role === 'worker' && !m.isChild() && (m.personality === 'explorer' || m.personality === 'brave'))
+                    || members.find((m) => m.role === 'worker' && !m.isChild());
                 if (candidate) {
                     candidate.role = 'scout';
                     candidate.scoutPhase = 'depart';
@@ -833,10 +1195,16 @@ export class AISystem {
                 v.refreshRulerStatus(v.leaderRating);
 
                 // Royal Assassination / Coup when stability is critically low & ruler is weak!
-                const hasAmbitious = members.some((m) => m.id !== curLeader?.id && m.personality === 'ambitious');
-                const coupChance = (v.race === RaceId.ORC ? 0.18 : 0.08) * (hasAmbitious ? 2.0 : 1.0);
+                // Coups: the race's temper (aggression) and the most ambitious challenger's coupMult.
+                let coupMult = 1;
+                for (const m of members) {
+                    if (m.id === curLeader?.id) continue;
+                    const cm = m.personality ? PERSONALITY_DEFS[m.personality]?.coupMult : null;
+                    if (cm && cm > coupMult) coupMult = cm;
+                }
+                const coupChance = 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult;
                 if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
-                    const challengers = members.filter((m) => m.id !== curLeader.id);
+                    const challengers = members.filter((m) => m.id !== curLeader.id && !m.isChild());
                     challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
                     const usurper = challengers[0];
                     if (usurper) {
@@ -856,9 +1224,9 @@ export class AISystem {
                         v.refreshRulerStatus(usurper.getLeaderScore());
                     }
                 }
-                if (curLeader && curLeader.personality === 'charismatic') {
-                    v.stability = Math.min(100, v.stability + 1.5);
-                }
+                // A charismatic ruler (stabilityBonus) steadies the realm.
+                const stab = curLeader?.personality ? PERSONALITY_DEFS[curLeader.personality]?.stabilityBonus : 0;
+                if (stab) v.stability = Math.min(100, v.stability + stab);
             }
 
             // Civil War / Rebellion secession only when stability collapses critically (< 14) & world has room
@@ -891,15 +1259,41 @@ export class AISystem {
 
             // Dynamic Military Mobilization: 25% peace -> 42% war -> 50% Blood Feud total war!
             const inBloodFeud = v.bloodFeuds && v.bloodFeuds.size > 0 && v.isAtWar();
-            const soldierRatio = inBloodFeud ? 0.50 : (v.isAtWar() ? 0.42 : 0.25);
+            // Martial cultures (aggression) keep a bigger standing army in peace (orc 0.3, elf 0.2);
+            // at war every people mobilises alike.
+            const agg = RACES[v.race]?.aggression ?? 0.35;
+            const soldierRatio = inBloodFeud ? 0.50 : (v.isAtWar() ? 0.42 : 0.15 + agg * 0.2);
             const targetSoldiers = Math.max(1, Math.floor(members.length * soldierRatio));
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
                 if (soldierCount >= targetSoldiers) break;
-                if (m.role === 'worker') {
+                if (m.role === 'worker' && !m.isChild()) {
                     m.role = 'soldier';
                     if (m.caste !== 'noble') m.caste = 'soldier';
                     soldierCount++;
+                }
+            }
+            // Demobilisation: at peace (no war, no defence under way) the surplus above the peacetime
+            // quota goes back to civilian work, one soldier per second, rookies (fewest kills) first.
+            v._demobTimer = (v._demobTimer ?? 0) + dt;
+            if (v._demobTimer >= 1.0) {
+                v._demobTimer = 0;
+                if (!v.isAtWar() && !v.activeDefense && v.reliefTargetVillageId === null && soldierCount > targetSoldiers + 1) {
+                    let pick = null;
+                    for (const m of members) {
+                        if (m.role !== 'soldier' || m.campaignId != null || m.onVesselId != null || m.state === EntityState.DEFEND) continue;
+                        if (!pick || (m.kills ?? 0) < (pick.kills ?? 0) || ((m.kills ?? 0) === (pick.kills ?? 0) && m.id > pick.id)) pick = m;
+                    }
+                    if (pick) {
+                        pick.role = 'worker';
+                        if (pick.caste === 'soldier') pick.caste = 'worker';
+                        pick.isBannerBearer = false;
+                        pick.unitClass = null;
+                        pick.workBuildingId = null;
+                        pick.memory.holdFromId = null;
+                        pick.syncMilitaryStats(v);
+                        soldierCount--;
+                    }
                 }
             }
             // Assign 1 Banner Bearer (War Standard) + balanced Combat Classes & military stats!
@@ -926,6 +1320,10 @@ export class AISystem {
             v._assignTimer = (v._assignTimer ?? 1) + dt;
             const runAssignment = v._assignTimer >= 1.0;
             if (runAssignment) v._assignTimer = 0;
+            if (houses.length === 0 && runAssignment) {
+                // No house and no hall: nothing to live in, so drop stale (foreign / demolished) homes.
+                for (const m of members) if (m.homeBuildingId !== null) m.homeBuildingId = null;
+            }
             if (houses.length > 0 && runAssignment) {
                 const occupancy = new Map();
                 for (const m of members) {
@@ -943,9 +1341,10 @@ export class AISystem {
                     if (invalidHome || stuckInHall) {
                         const spouse = m.spouseId !== null ? this.entityMap.get(m.spouseId) : null;
                         const parent = (m.parentIds?.length > 0) ? this.entityMap.get(m.parentIds[0]) : null;
-                        if (spouse && spouse.villageId === v.id && spouse.homeBuildingId !== null && (!realHouses.length || spouse.homeBuildingId !== townHall?.id)) {
+                        // A spouse's / parent's home is only shared when it is one of this village's homes.
+                        if (spouse && spouse.villageId === v.id && houseIds.has(spouse.homeBuildingId) && (!realHouses.length || spouse.homeBuildingId !== townHall?.id)) {
                             m.homeBuildingId = spouse.homeBuildingId;
-                        } else if (parent && parent.villageId === v.id && parent.homeBuildingId !== null && (!realHouses.length || parent.homeBuildingId !== townHall?.id)) {
+                        } else if (parent && parent.villageId === v.id && houseIds.has(parent.homeBuildingId) && (!realHouses.length || parent.homeBuildingId !== townHall?.id)) {
                             m.homeBuildingId = parent.homeBuildingId;
                         } else {
                             // Pick the least-occupied House (spreads population evenly across all neighborhoods!)
@@ -1104,11 +1503,15 @@ export class AISystem {
             if (monuments > 0 && simRandom() < dt * 0.16) {
                 v.stability = Math.min(100, v.stability + 1);
             }
+            // Free hand-outs only keep young hamlets (and towns with no rock / forest in reach) going;
+            // grown villages live on what their quarrymen, miners and woodcutters bring in.
+            const youngHamlet = v.population < 10;
+            const survey = (v.resources.stone < 8 || v.resources.wood < 18) ? v.getResourceSurvey(this.world, this.aiTick * 0.05) : null;
             const mines = v.countActive(BuildingType.MINE);
-            if (mines > 0 && simRandom() < dt * 0.45) {
-                v.resources.stone += 1;
-            } else if (v.resources.stone < 8 && simRandom() < dt * 0.32) {
-                v.resources.stone += 1; // Local cobblestone / quarry scavenging so flat-land villages never stall!
+            if (mines > 0) {
+                v.runMines(this.world, dt, this.aiTick * 0.05); // stone, plus ore where a mine sits on veins
+            } else if (v.resources.stone < 8 && (youngHamlet || survey.rock.length === 0) && simRandom() < dt * 0.32) {
+                v.resources.stone += 1; // Local cobblestone scavenging so flat-land villages never stall!
             }
             if (workshops > 0 && simRandom() < dt * 0.28) {
                 v.resources.iron += 1;
@@ -1124,8 +1527,20 @@ export class AISystem {
                 v.stability = Math.min(100, v.stability + 0.5);
             }
             const woodMakers = v.countActive(BuildingType.WOOD_HUT) + v.countActive(BuildingType.NURSERY) + v.countActive(BuildingType.BOTANICAL_GARDEN);
-            if ((woodMakers > 0 || v.resources.wood < 18) && simRandom() < dt * (0.22 + woodMakers * 0.25)) {
+            if ((woodMakers > 0 || (v.resources.wood < 18 && (youngHamlet || survey.forest.length === 0))) && simRandom() < dt * (0.22 + woodMakers * 0.25)) {
                 v.resources.wood += 2;
+            }
+
+            // Forest keepers (elves) tend the groves they harvest: the nearest worked trees grow back.
+            if (raceCulture(v.race)?.forestKeeper && simRandom() < dt * 0.7) {
+                const grove = v.getResourceSurvey(this.world, this.aiTick * 0.05).forest;
+                for (const g of grove) {
+                    const gt = this.world.getTile(g.x, g.y);
+                    if (gt && gt.type === TileType.FOREST && (gt.resourceAmount ?? 4) < 5) {
+                        gt.resourceAmount = (gt.resourceAmount ?? 4) + 1;
+                        break;
+                    }
+                }
             }
 
             // Race-Unique Renewable Ecosystem Balance:
@@ -1199,7 +1614,7 @@ export class AISystem {
             }
             // Sustainable village pantry & farm harvest so growing cities never starve out
             const farms = v.countActive(BuildingType.FARM) + v.countActive(BuildingType.BAKERY) + v.countActive(BuildingType.GREENHOUSE) + v.countActive(BuildingType.NURSERY);
-            if ((farms > 0 || v.resources.food < 16) && simRandom() < dt * (0.28 + farms * 0.22)) {
+            if ((farms > 0 || (v.resources.food < 16 && (youngHamlet || v.countActive(BuildingType.FISHING_HUT) === 0))) && simRandom() < dt * (0.28 + farms * 0.22)) {
                 v.resources.food += farms > 0 ? 2 : 1;
             }
 
@@ -1231,10 +1646,29 @@ export class AISystem {
                                 kind
                             );
                             const camp = this.getCampaign(enemy.campaignId);
-                            const docBonus = v.activeDefense === 'fortress_stand' ? 1.18 : 1.0;
+                            const docBonus = v.activeDefense ? (DEFENSIVE_DOCTRINES[v.activeDefense]?.towerBonus ?? 1) : 1;
                             const dmg = def.attackDamage * (v.techLevel >= 6 ? 1.35 : 1) * docBonus;
                             enemy.takeDamage(dmg, { fromTower: true, tacticTowerResist: camp?.tactic?.towerResist || 0 });
                             b.attackCooldown = b.type === BuildingType.TURRET ? 1.15 : 1.4;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3.4. Fire burns buildings: every second each burning footprint tile scorches its building.
+        this._fireDamageTimer = (this._fireDamageTimer ?? 0) + dt;
+        if (this._fireDamageTimer >= 1.0) {
+            const secs = this._fireDamageTimer;
+            this._fireDamageTimer = 0;
+            if (this.world.burningTiles.size > 0 && this.world.buildingIndex) {
+                for (const t of this.world.burningTiles) {
+                    if (t.buildingId == null) continue;
+                    const b = this.world.buildingIndex.get(t.buildingId);
+                    if (b && b.constructed && !b.ruined && b.type !== BuildingType.BRIDGE) {
+                        if (b.takeDamage(FIRE_BUILDING_DPS * secs)) {
+                            const owner = this.villageMap.get(b.villageId);
+                            owner?.recalcMaxPop();
                         }
                     }
                 }
@@ -1271,6 +1705,7 @@ export class AISystem {
         if (this.colonizeTimer >= 12.0) {
             this.colonizeTimer = 0;
             this._tryOverseasColonization();
+            this._tryDiasporaHomeland();
             this._spawnAmbientOceanPredators();
             this._updateWildlifeEcosystem();
             this._updateCorralRanching();
@@ -1398,10 +1833,14 @@ export class AISystem {
                 }
             }
 
-            // 3. Overland Market Caravan trade between peaceful neighboring cities
-            if (v.countActive(BuildingType.MARKET) > 0 && simRandom() < 0.35) {
+            // 3. Overland Market Caravan trade between peaceful neighboring cities. Trade-first
+            // cultures (humans) send caravans to any peaceful neighbour, market or not, and farther.
+            // A town whose caravans were just raided waits for the roads to be safe again.
+            const tradeFirst = Boolean(raceCulture(v.race)?.tradeFirst);
+            if (v.countActive(BuildingType.MARKET) > 0 && (v.caravanRaidedUntil ?? 0) <= this.aiTick && simRandom() < (tradeFirst ? 0.6 : 0.35)) {
                 const partner = this.villages.find((o) =>
-                    o.id !== v.id && !v.isAtWarWith(o.id) && o.countActive(BuildingType.MARKET) > 0 && dist(v.centerX, v.centerY, o.centerX, o.centerY) < 38
+                    o.id !== v.id && !v.isAtWarWith(o.id) && (tradeFirst || o.countActive(BuildingType.MARKET) > 0) &&
+                    (o.caravanRaidedUntil ?? 0) <= this.aiTick && dist(v.centerX, v.centerY, o.centerX, o.centerY) < (tradeFirst ? 48 : 38)
                 );
                 if (partner) {
                     v.resources.gold += 3;
@@ -1436,102 +1875,185 @@ export class AISystem {
     }
 
     /**
-     * v27.0 Self-Sustaining Wildlife Ecosystem:
-     * 1) Natural Herd Reproduction: pairs of mature non-corraled animals breed up to wildCap.
-     * 2) Biome Ecological Floor: ensures meat-bearing fauna never go extinct in late-game empires.
+     * Self-sustaining wildlife ecosystem (every species in WILD_BREEDING_RACES):
+     * 1) Breeding: a mature, non-corralled pair of the same species within WILD_MATE_RANGE tiles, both
+     *    off their breeding cooldown (seconds, ticked down here), may have one young while the wild population is below the
+     *    species' carrying capacity (favoured-biome area / rangeTiles, clamped to [wildFloor, wildCap]).
+     * 2) Migration floor: species below wildFloor are topped up from their habitat (outer wilds first).
      */
     _updateWildlifeEcosystem() {
+        this._wildlifeCalls = (this._wildlifeCalls || 0) + 1;
+
+        // One pass: wild (non-corralled) animals per species and their breeding-ready adults.
+        const wildCount = new Map();
+        const ready = new Map();
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive() || e.corralId !== null || !(e.raceDef?.rangeTiles > 0)) continue;
+            wildCount.set(e.race, (wildCount.get(e.race) || 0) + 1);
+            if (e.breedCooldown > 0) e.breedCooldown = Math.max(0, e.breedCooldown - WILD_CYCLE_SECONDS);
+            if (e.age >= e.maxAge * 0.14 && e.age <= e.maxAge * 0.85 && !(e.breedCooldown > 0)) {
+                let list = ready.get(e.race);
+                if (!list) ready.set(e.race, (list = []));
+                list.push(e);
+            }
+        }
+
         const { wildlife } = this._getCategoryCounts();
         if (wildlife >= this.maxWildlifeEntities) return;
 
-        // 1. Natural Herd Reproduction
+        // 1. Breeding (rotating start so no species is always first in line for the per-call cap)
         let births = 0;
-        for (const rId of MEAT_FAUNA_RACES) {
-            if (births >= 3) break;
-            const def = RACES[rId];
-            if (!def || !this._canSpawnRace(rId)) continue;
-            const count = this._getSpeciesCount(rId);
-            if (count >= (def.wildCap ?? 12) || count < 2) continue;
-
-            const adults = [];
-            for (let i = 0; i < this.entities.length; i++) {
-                const e = this.entities[i];
-                if (!e.isAlive() || e.race !== rId || e.corralId !== null) continue;
-                if (e.age >= e.maxAge * 0.14 && e.age <= e.maxAge * 0.85) adults.push(e);
-            }
-            for (let i = 0; i < adults.length && births < 3; i++) {
+        const n = WILD_BREEDING_RACES.length;
+        for (let k = 0; k < n && births < WILD_BIRTHS_PER_CYCLE; k++) {
+            const rId = WILD_BREEDING_RACES[(this._wildlifeCalls + k) % n];
+            const count = wildCount.get(rId) || 0;
+            if (count < 2 || count >= this.getWildCapacity(rId)) continue;
+            if (!this._canSpawnRace(rId)) break;
+            const adults = ready.get(rId);
+            if (!adults || adults.length < 2) continue;
+            for (let i = 0; i < adults.length; i++) {
                 const a = adults[i];
-                const mate = adults.find((o, idx) => idx > i && dist(a.x, a.y, o.x, o.y) <= 6.5);
-                if (mate && simRandom() < 0.65) {
-                    const bx = Math.max(1.5, Math.min(this.world.width - 1.5, (a.x + mate.x) * 0.5 + (simRandom() - 0.5) * 0.9));
-                    const by = Math.max(1.5, Math.min(this.world.height - 1.5, (a.y + mate.y) * 0.5 + (simRandom() - 0.5) * 0.9));
-                    const baby = this.spawnEntity(rId, bx, by, null);
-                    if (baby) {
-                        baby.age = 0;
-                        births++;
-                        this.vfx?.spawnBurst?.(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 4, 2, { color: '#ff8fab', minSpeed: 4, maxSpeed: 10, size: 1.5, life: 0.6, gravity: -14 });
-                        break;
-                    }
-                }
+                const mate = adults.find((o, idx) => idx > i && dist(a.x, a.y, o.x, o.y) <= WILD_MATE_RANGE);
+                if (!mate || simRandom() >= 0.65) continue;
+                const bx = Math.max(1.5, Math.min(this.world.width - 1.5, (a.x + mate.x) * 0.5 + (simRandom() - 0.5) * 0.9));
+                const by = Math.max(1.5, Math.min(this.world.height - 1.5, (a.y + mate.y) * 0.5 + (simRandom() - 0.5) * 0.9));
+                const baby = this.spawnEntity(rId, bx, by, null);
+                if (!baby) break;
+                baby.age = 0;
+                baby.breedCooldown = 0;
+                const cooldown = WILD_BREED_COOLDOWN_BASE + a.raceDef.maxAge * 0.25;
+                a.breedCooldown = cooldown;
+                mate.breedCooldown = cooldown;
+                births++;
+                this.vfx?.spawnBurst?.(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 4, 2, { color: '#ff8fab', minSpeed: 4, maxSpeed: 10, size: 1.5, life: 0.6, gravity: -14 });
+                break;
             }
         }
 
-        // 2. Minimum Biome Ecological Floor (repopulates depleted habitats from outer wilds/belts)
-        this._repopulateBiomeFauna();
+        // 2. Migration floor (repopulates depleted habitats from outer wilds/belts)
+        this._repopulateBiomeFauna(wildCount);
     }
 
-    _repopulateBiomeFauna() {
+    /**
+     * Favoured-biome tile samples (every 2nd tile in x and y) per species, and the derived carrying
+     * capacities; refreshed every ~60 s (terrain and towns change).
+     */
+    _wildHabitatSamples() {
+        const calls = this._wildlifeCalls || 0;
+        if (this._wildHabitat && calls - this._wildHabitatAt < 5) return this._wildHabitat;
         const w = this.world;
-        const biomeCounts = {
-            [TileType.GRASS]: 0,
-            [TileType.FOREST]: 0,
-            [TileType.SAND]: 0,
-            [TileType.SNOW]: 0,
-        };
+        /** tile type -> sampled tiles of that type (flat index y * width + x) */
+        const byType = new Map();
         for (let y = 2; y < w.height - 2; y += 2) {
             for (let x = 2; x < w.width - 2; x += 2) {
                 const t = w.getTile(x, y);
-                if (t && biomeCounts[t.type] !== undefined) biomeCounts[t.type]++;
+                if (!t || t.paved || t.buildingId != null) continue;
+                let list = byType.get(t.type);
+                if (!list) byType.set(t.type, (list = []));
+                list.push(y * w.width + x);
             }
         }
+        const out = new Map();
+        for (const rId of WILD_BREEDING_RACES) {
+            let c = 0;
+            for (const b of RACES[rId].favoredBiomes || []) c += byType.get(b)?.length || 0;
+            out.set(rId, c);
+        }
+        this._wildHabitatTiles = byType;
+        this._wildHabitat = out;
+        this._wildHabitatAt = calls;
+        // Carrying capacity per species: favoured area / rangeTiles, clamped to [wildFloor, wildCap].
+        // When the species together would exceed WILD_CAPACITY_SHARE of the wildlife budget, the part
+        // above each floor is scaled down so that no prolific species can crowd the others out.
+        const caps = new Map();
+        let sum = 0;
+        let above = 0;
+        for (const rId of WILD_BREEDING_RACES) {
+            const def = RACES[rId];
+            const floor = def.wildFloor ?? 2;
+            const c = Math.max(floor, Math.min(def.wildCap ?? 12, Math.floor((out.get(rId) || 0) / def.rangeTiles)));
+            caps.set(rId, c);
+            sum += c;
+            above += c - floor;
+        }
+        const budget = Math.floor(this.maxWildlifeEntities * WILD_CAPACITY_SHARE);
+        if (sum > budget && above > 0) {
+            const k = Math.max(0, budget - (sum - above)) / above;
+            for (const rId of WILD_BREEDING_RACES) {
+                const floor = RACES[rId].wildFloor ?? 2;
+                caps.set(rId, floor + Math.floor((caps.get(rId) - floor) * k));
+            }
+        }
+        this._wildCaps = caps;
+        return out;
+    }
 
+    /** Carrying capacity of a wild species on this map (see _wildHabitatSamples). */
+    getWildCapacity(raceId) {
+        if (!RACES[raceId]?.rangeTiles) return 0;
+        this._wildHabitatSamples();
+        return this._wildCaps.get(raceId) || 0;
+    }
+
+    /**
+     * Habitat tile for a migrating animal: of up to 24 random sampled favoured-biome tiles, the one
+     * farthest from every town (the outer wilds), unclaimed territory first.
+     */
+    _pickMigrationSpot(def) {
+        const w = this.world;
+        const pool = [];
+        for (const b of def.favoredBiomes || []) {
+            const list = this._wildHabitatTiles?.get(b);
+            if (list) pool.push(list);
+        }
+        const total = pool.reduce((n, l) => n + l.length, 0);
+        if (total === 0) return null;
+        const pick = () => {
+            let k = Math.floor(simRandom() * total);
+            for (const l of pool) {
+                if (k < l.length) return l[k];
+                k -= l.length;
+            }
+            return pool[0][0];
+        };
+        let best = null;
+        let bestScore = -Infinity;
+        for (let attempt = 0; attempt < 24; attempt++) {
+            const idx = pick();
+            const tx = idx % w.width;
+            const ty = Math.floor(idx / w.width);
+            const t = w.getTile(tx, ty);
+            if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
+            let near = 60;
+            for (const v of this.villages) near = Math.min(near, dist(tx, ty, v.centerX, v.centerY));
+            const score = near + (t.zoneOwner == null ? 20 : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                best = { x: tx, y: ty };
+            }
+        }
+        return best;
+    }
+
+    _repopulateBiomeFauna(wildCount = null) {
+        const habitat = this._wildHabitatSamples();
         let spawned = 0;
-        for (const rId of MEAT_FAUNA_RACES) {
+        // Prey first, predators after (a predator migrating into an empty larder would starve the prey).
+        for (const rId of WILD_MIGRATION_ORDER) {
             if (spawned >= 4) break;
             if (!this._canSpawnRace(rId)) break;
             const def = RACES[rId];
             if (!def) continue;
-            const primaryBiome = def.favoredBiomes?.[0] ?? TileType.GRASS;
-            if ((biomeCounts[primaryBiome] || 0) < 4) continue;
+            if ((habitat.get(rId) || 0) < 4) continue;
 
             const floor = def.wildFloor ?? 4;
-            const cur = this._getSpeciesCount(rId);
+            const cur = wildCount ? (wildCount.get(rId) || 0) : this._getSpeciesCount(rId);
             if (cur >= floor) continue;
 
             const toSpawn = Math.min(2, floor - cur);
             for (let n = 0; n < toSpawn && spawned < 4; n++) {
-                let spot = null;
-                // Pass A: Prefer un-paved habitat tiles >= 8 tiles from any Town Hall
-                for (let attempt = 0; attempt < 30; attempt++) {
-                    const tx = 2 + Math.floor(simRandom() * (w.width - 4));
-                    const ty = 2 + Math.floor(simRandom() * (w.height - 4));
-                    const t = w.getTile(tx, ty);
-                    if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
-                    if (this.villages.some((v) => dist(tx, ty, v.centerX, v.centerY) < 8)) continue;
-                    spot = { x: tx, y: ty };
-                    break;
-                }
-                // Pass B: Outer city-belt fallback when empires cover the entire map (e.g. Year 1273!)
-                if (!spot) {
-                    for (let attempt = 0; attempt < 30; attempt++) {
-                        const tx = 2 + Math.floor(simRandom() * (w.width - 4));
-                        const ty = 2 + Math.floor(simRandom() * (w.height - 4));
-                        const t = w.getTile(tx, ty);
-                        if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
-                        spot = { x: tx, y: ty };
-                        break;
-                    }
-                }
+                const spot = this._pickMigrationSpot(def);
                 if (spot) {
                     const e = this.spawnEntity(rId, spot.x + 0.5, spot.y + 0.5, null);
                     if (e) {
@@ -1578,8 +2100,8 @@ export class AISystem {
                     let added = 0;
                     for (let k = 0; k < 2; k++) {
                         const sp = pool[k % pool.length];
-                        if (!this._canSpawnRace(sp)) break;
-                        const animal = this.spawnEntity(sp, door.x + (k === 0 ? -0.35 : 0.35), door.y, null);
+                        if (!this._canSpawnRace(sp, true)) break;
+                        const animal = this.spawnEntity(sp, door.x + (k === 0 ? -0.35 : 0.35), door.y, null, b.id);
                         if (animal) {
                             animal.corralId = b.id;
                             animal.age = animal.maxAge * 0.25;
@@ -1598,8 +2120,8 @@ export class AISystem {
                 if (herd.length >= 1 && herd.length < 5) {
                     const sp = herd[0].race || pool[0];
                     const breedChance = v.race === RaceId.ORC ? 0.72 : (v.race === RaceId.ELF ? 0.45 : 0.55);
-                    if (this._canSpawnRace(sp) && simRandom() < breedChance) {
-                        const baby = this.spawnEntity(sp, door.x + (simRandom() - 0.5) * 0.6, door.y, null);
+                    if (this._canSpawnRace(sp, true) && simRandom() < breedChance) {
+                        const baby = this.spawnEntity(sp, door.x + (simRandom() - 0.5) * 0.6, door.y, null, b.id);
                         if (baby) {
                             baby.corralId = b.id;
                             baby.age = 0;
@@ -2037,6 +2559,8 @@ export class AISystem {
             for (const v of this.villages) {
                 if (v.race === e.race && dist(e.x, e.y, v.centerX, v.centerY) < 12) {
                     e.villageId = v.id;
+                    e.homeBuildingId = null;
+                    e.workBuildingId = null;
                     break;
                 }
             }
@@ -2045,8 +2569,9 @@ export class AISystem {
         // Check clusters of 3+ remaining unhomed citizens of same race far from existing villages
         const stillFree = unhomed.filter((e) => e.villageId === null);
         for (const leader of stillFree) {
-            const tx = Math.floor(leader.x);
-            const ty = Math.floor(leader.y);
+            const site = this._bestHomelandNear(leader.race, Math.floor(leader.x), Math.floor(leader.y), 3);
+            const tx = site.x;
+            const ty = site.y;
             const tile = this.world.getTile(tx, ty);
             if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.zoneOwner !== null) continue;
 
@@ -2064,6 +2589,8 @@ export class AISystem {
                 this.villageMap.set(village.id, village);
                 for (const member of group) {
                     member.villageId = village.id;
+                    member.homeBuildingId = null;
+                    member.workBuildingId = null;
                 }
                 this.audio?.playVillageFounded();
                 this.world.logEvent('🏰', 'event.village', `${village.name} (${village.race})`, tx, ty);
@@ -2072,16 +2599,45 @@ export class AISystem {
         }
     }
 
-    /** Finds nearest unclaimed habitable land spot across water or open frontier (14..52 tiles). */
+    /**
+     * Best town-centre tile for `raceId` within `r` tiles of (x, y) by homelandScore (unclaimed,
+     * walkable land); (x, y) itself when nothing scores higher.
+     */
+    _bestHomelandNear(raceId, x, y, r) {
+        let best = { x, y };
+        if (!raceCulture(raceId)) return best;
+        let bestScore = homelandScore(raceId, this.world, x, y);
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (!dx && !dy) continue;
+                const t = this.world.getTile(x + dx, y + dy);
+                if (!t || !t.isLand() || t.type === TileType.LAVA || t.zoneOwner !== null || t.blocked) continue;
+                const sc = homelandScore(raceId, this.world, x + dx, y + dy) - Math.hypot(dx, dy) * 0.3;
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    best = { x: x + dx, y: y + dy };
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Finds an unclaimed habitable land spot across water or open frontier (14..54 tiles) for a
+     * colony: near (distance) and suited to the race (homelandScore), coast a little preferred.
+     * Mountain sites are open to races whose homeland is the mountains (dwarves).
+     */
     _findColonizationTarget(v) {
         const w = this.world;
         let best = null;
         let bestDist = Infinity;
+        const mountainFolk = (raceCulture(v.race)?.homeland?.centre?.mountain ?? 0) > 0;
         for (let ty = 4; ty < w.height - 4; ty += 3) {
             for (let tx = 4; tx < w.width - 4; tx += 3) {
                 const tile = w.getTile(tx, ty);
                 if (!tile || !tile.isLand()) continue;
-                if (tile.type === TileType.LAVA || tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW) continue;
+                if (tile.type === TileType.LAVA || tile.type === TileType.SNOW) continue;
+                if (tile.type === TileType.MOUNTAIN && !mountainFolk) continue;
                 if (tile.zoneOwner !== null) continue;
                 const dFromHome = dist(tx, ty, v.centerX, v.centerY);
                 if (dFromHome < 14 || dFromHome > 54) continue;
@@ -2100,7 +2656,7 @@ export class AISystem {
                     w.getTile(tx, ty + 1)?.isWater() ||
                     w.getTile(tx, ty - 1)?.isWater()
                 ) ? -4 : 0;
-                const score = dFromHome + coastBonus;
+                const score = dFromHome + coastBonus - homelandScore(v.race, w, tx, ty) * 1.5;
                 if (score < bestDist) {
                     bestDist = score;
                     best = { x: tx, y: ty };
@@ -2172,6 +2728,123 @@ export class AISystem {
         }
     }
 
+    /**
+     * A people without a town of its own (every village of its race conquered or lost) but with at
+     * least DIASPORA_MIN_ADULTS adults living on, scattered in foreign towns or homeless, sets out
+     * to found a new homeland on the land its culture favours (homelandScore), well away from every
+     * other realm: one exodus per cycle, at most DIASPORA_MAX_SETTLERS people.
+     */
+    _tryDiasporaHomeland() {
+        if (this.villages.length >= 18) return null;
+        for (const race of [RaceId.HUMAN, RaceId.ELF, RaceId.DWARF, RaceId.ORC]) {
+            if (this.villages.some((v) => v.race === race)) continue;
+            const people = this.entities.filter((e) => e.isAlive() && e.race === race && e.onVesselId == null && e.role !== 'leader');
+            const home = this._foundHomeland(race, people, DIASPORA_MIN_ADULTS);
+            if (home) return home;
+        }
+        return null;
+    }
+
+    /**
+     * Refugees: when a town of a civilised people none of whose towns stands safe (the last, or all
+     * under attack) is overrun by `invaderCount` invaders (capture
+     * under way, its hall below half, or down to EXODUS_POP people and outnumbered) its children, elders and half its working
+     * adults (workers first, at least EXODUS_MIN_ADULTS) flee once and found a homeland elsewhere, so the people outlive the town. Called while
+     * invaders are in town. Returns the new village or null.
+     */
+    _tryExodus(v, invaderCount = 0) {
+        if (v.exodusDone || !raceCulture(v.race)) return null;
+        const hall = v.getTownHall?.();
+        const overrun = (v.captureProgress || 0) > 0 || (hall && hall.hp < hall.maxHp * 0.5) ||
+            (v.population <= EXODUS_POP && invaderCount >= v.population);
+        if (!overrun) return null;
+        // Only where no town of the people stands safe (every other one is itself under attack).
+        if (this.villages.some((o) => o !== v && o.race === v.race && !o.activeDefense)) return null;
+        const members = this.entities.filter((e) => e.isAlive() && e.villageId === v.id && e.race === v.race && e.onVesselId == null);
+        // Half the grown-ups (at least EXODUS_MIN_ADULTS) go with them: workers first, then soldiers as
+        // escort, the ruler only when no one else is left to lead them.
+        const rank = (e) => (e.role === 'worker' ? 0 : (e.role === 'leader' ? 2 : 1));
+        const grown = members.filter((e) => !e.isChild() && !e.isElder())
+            .sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+        const flee = [
+            ...members.filter((e) => e.isChild() || e.isElder()),
+            ...grown.slice(0, Math.max(EXODUS_MIN_ADULTS, Math.ceil(grown.length / 2))),
+        ];
+        v.exodusDone = true;
+        const home = this._foundHomeland(v.race, flee, EXODUS_MIN_ADULTS);
+        if (home) this.world.logEvent('🚩', 'event.exodus', `${v.name} → ${home.name}`, home.centerX, home.centerY);
+        return home;
+    }
+
+    /**
+     * Founds a new village of `race` for `people` (adults first, at most DIASPORA_MAX_SETTLERS; at
+     * least `minAdults` grown-ups) on the best unclaimed homeland site >= 20 tiles from every town,
+     * near the people's centroid; at peace with everyone. Returns it or null.
+     */
+    _foundHomeland(race, people, minAdults) {
+        if (this.villages.length >= 18) return null;
+        const adults = people.filter((e) => !e.isChild());
+        if (adults.length < minAdults) return null;
+        let cx = 0;
+        let cy = 0;
+        for (const e of adults) {
+            cx += e.x;
+            cy += e.y;
+        }
+        cx /= adults.length;
+        cy /= adults.length;
+        const w = this.world;
+        let best = null;
+        let bestScore = -Infinity;
+        for (let i = 0; i < 160; i++) {
+            const tx = 6 + Math.floor(simRandom() * (w.width - 12));
+            const ty = 6 + Math.floor(simRandom() * (w.height - 12));
+            const t = w.getTile(tx, ty);
+            if (!t || !t.isLand() || t.type === TileType.LAVA || t.zoneOwner !== null || t.blocked) continue;
+            if (this.villages.some((v) => dist(v.centerX, v.centerY, tx, ty) < 20)) continue;
+            const sc = homelandScore(race, w, tx, ty) - dist(tx, ty, cx, cy) * 0.05;
+            if (sc > bestScore) {
+                bestScore = sc;
+                best = { x: tx, y: ty };
+            }
+        }
+        if (!best) return null;
+        const home = new Village(race, best.x, best.y, w);
+        this._ensureUniqueVillageName(home);
+        for (const other of this.villages) {
+            home.setRelation(other.id, 'peace');
+            other.setRelation(home.id, 'peace');
+        }
+        this.villages.push(home);
+        this.villageMap.set(home.id, home);
+        // Adults first (they lead the exodus), then the children who come with them.
+        const settlers = [...adults, ...people.filter((e) => e.isChild())].slice(0, DIASPORA_MAX_SETTLERS);
+        for (const e of settlers) {
+            const camp = e.campaignId != null ? this.campaigns.get(e.campaignId) : null;
+            if (camp) camp.memberIds = camp.memberIds.filter((id) => id !== e.id);
+            if (e.role === 'leader') {
+                const old = this.villageMap.get(e.villageId);
+                if (old && old.leaderId === e.id) old.leaderId = null;
+                e.role = 'worker';
+            }
+            e.campaignId = null;
+            e.villageId = home.id;
+            e.homeBuildingId = null;
+            e.workBuildingId = null;
+            e.isMilitia = false;
+            e.target = null;
+            e.state = EntityState.IDLE;
+            if (e.role === 'soldier' || e.role === 'scout') e.role = 'worker';
+            e.x = best.x + 0.5 + (simRandom() - 0.5) * 1.6;
+            e.y = best.y + 0.5 + (simRandom() - 0.5) * 1.6;
+            e.path = [];
+        }
+        home.electNewLeader(settlers.filter((e) => !e.isChild()), w, false);
+        this.audio?.playVillageFounded?.();
+        w.logEvent('🚩', 'event.homeland', `${home.name} (${race})`, best.x, best.y);
+        return home;
+    }
+
     _settleExpedition(ship, homeVillage) {
         const tgt = ship.targetLand || { x: Math.floor(ship.tx), y: Math.floor(ship.ty) };
         const w = this.world;
@@ -2186,6 +2859,16 @@ export class AISystem {
         colony.isCapital = false;
         colony.hasBoats = homeVillage.hasBoats;
         colony.techLevel = Math.max(1, homeVillage.techLevel - 1);
+        // A colony carries its mother city's doctrine and culture: grudges and friendships (trust,
+        // blood feuds), dynasty, tax custom and its war council's tactic memory.
+        colony.doctrine = homeVillage.doctrine;
+        colony.trust = new Map(homeVillage.trust);
+        colony.bloodFeuds = new Set(homeVillage.bloodFeuds);
+        colony.dynastyName = homeVillage.dynastyName;
+        colony.taxRate = homeVillage.taxRate;
+        if (Array.isArray(homeVillage.tacticHistory)) colony.tacticHistory = [...homeVillage.tacticHistory];
+        if (homeVillage.tacticRecord) colony.tacticRecord = JSON.parse(JSON.stringify(homeVillage.tacticRecord));
+        colony.lastTacticId = homeVillage.lastTacticId ?? null;
 
         // Inherit diplomacy of parent kingdom (never self-war!)
         for (const other of this.villages) {
@@ -2200,6 +2883,9 @@ export class AISystem {
             if (!e || !e.isAlive()) continue;
             e.onVesselId = null;
             e.villageId = colony.id;
+            // Colonists leave their old house (and job) behind in the home village.
+            e.homeBuildingId = null;
+            e.workBuildingId = null;
             e.x = tgt.x + 0.5 + (simRandom() - 0.5) * 1.2;
             e.y = tgt.y + 0.5 + (simRandom() - 0.5) * 1.2;
             e.path = [];
@@ -2279,6 +2965,11 @@ export class AISystem {
         for (const v of this.villages) {
             if (v.isAtWar()) {
                 v.warTimer = (v.warTimer || 0) + 10;
+                // A realm facing a bigger enemy buys peace: trade-first realms (humans) early and at
+                // the base price, other non-hegemons later and dearer.
+                const trader = Boolean(raceCulture(v.race)?.tradeFirst);
+                const terms = trader ? { after: TRIBUTE_AFTER_SECONDS, priceMult: 1 } : TRIBUTE_TERMS[v.doctrine];
+                if (terms && v.warTimer >= terms.after && this._tryBuyPeace(v, terms.priceMult)) continue;
                 // War Exhaustion: NEVER auto-peace Blood-Feud or Blood-Hegemon empires unless collapsing (pop < 8)!
                 if (v.warTimer >= 100) {
                     for (const other of this.villages) {
@@ -2337,9 +3028,13 @@ export class AISystem {
                 this.world.logEvent('crown', 'event.confederation', `${oldName} → ${v.kingdomName}`, nearest.centerX, nearest.centerY);
                 return;
             }
-            // Path B: Targeted Imperial War & Blood Feud!
-            const hostileTrigger = v.doctrine === 'blood_hegemon' || tier === 'rival' || v.getTrust(nearest.kingdomId) <= -15;
-            if (hostileTrigger && simRandom() < (v.doctrine === 'blood_hegemon' ? 0.72 : 0.45)) {
+            // Path B: Targeted Imperial War & Blood Feud! Diplomats and trade-first realms only march
+            // on a declared rival; the odds scale with the race's aggression and a pacifist ruler's warChanceMult.
+            const truce = (v.truces?.get(nearest.kingdomId) ?? -1) > this.aiTick;
+            const dovish = v.doctrine === 'diplomatic' || Boolean(raceCulture(v.race)?.tradeFirst);
+            const hostileTrigger = !truce && (v.doctrine === 'blood_hegemon' || tier === 'rival' || (!dovish && v.getTrust(nearest.kingdomId) <= -15));
+            const baseWar = v.doctrine === 'blood_hegemon' ? 0.72 : (v.doctrine === 'diplomatic' ? 0.22 : 0.45);
+            if (hostileTrigger && simRandom() < baseWar * (0.5 + (RACES[v.race]?.aggression ?? 0.35)) * this._warChanceMult(v) * this._allianceDeterrence(v, nearest)) {
                 v.warTargetVillageId = nearest.id;
                 nearest.warTargetVillageId = v.id;
                 v.adjustTrust(nearest.kingdomId, -50);
@@ -2354,6 +3049,93 @@ export class AISystem {
                 return;
             }
         }
+    }
+
+    /** Total population of a kingdom's villages. */
+    _kingdomPopulation(kingdomId) {
+        let n = 0;
+        for (const o of this.villages) if (o.kingdomId === kingdomId) n += o.population;
+        return n;
+    }
+
+    /** True when `o` stands with `v` against an aggressor: allied, or trade partners where either is a trade-first realm. */
+    _isCoalitionPartner(v, o) {
+        const tier = v.getRelationTier(o.kingdomId);
+        if (tier === 'allied') return true;
+        return tier === 'trade_pact' && Boolean(raceCulture(v.race)?.tradeFirst || raceCulture(o.race)?.tradeFirst);
+    }
+
+    /**
+     * Alliances deter: when the target's kingdom plus its coalition partners (allies; trade-pact
+     * partners where a trade-first realm is involved, so human trade networks shelter their partners)
+     * outnumber the aggressor's kingdom, the war odds drop to ALLIANCE_DETERRENCE.
+     */
+    _allianceDeterrence(aggressor, target) {
+        let coalition = this._kingdomPopulation(target.kingdomId);
+        const seen = new Set([aggressor.kingdomId, target.kingdomId]);
+        for (const o of this.villages) {
+            if (seen.has(o.kingdomId)) continue;
+            seen.add(o.kingdomId);
+            if (o.isAtWarWith(target.id)) continue;
+            if (this._isCoalitionPartner(target, o)) coalition += this._kingdomPopulation(o.kingdomId);
+        }
+        return coalition >= this._kingdomPopulation(aggressor.kingdomId) ? ALLIANCE_DETERRENCE : 1;
+    }
+
+    /**
+     * A village at war offers each enemy kingdom that outnumbers its own tribute (TRIBUTE_GOODS it
+     * can spare; `priceMult` times the base price) for peace and a truce. Hegemons and blood feuds
+     * take it less often. True when peace was bought.
+     */
+    _tryBuyPeace(v, priceMult = 1) {
+        const r = v.resources;
+        const ownPop = this._kingdomPopulation(v.kingdomId);
+        for (const other of this.villages) {
+            if (other.kingdomId === v.kingdomId || !v.isAtWarWith(other.id)) continue;
+            if (this._kingdomPopulation(other.kingdomId) < ownPop) continue;
+            const price = Math.round((TRIBUTE_BASE + ownPop * TRIBUTE_PER_OWN_HEAD) * priceMult);
+            // Paid in gold, then iron, then the food it can spare (3 per head kept), then stone.
+            const spare = { gold: r.gold || 0, iron: r.iron || 0, food: Math.max(0, (r.food || 0) - v.population * 3), stone: r.stone || 0 };
+            const pay = {};
+            let left = price;
+            for (const k of TRIBUTE_GOODS) {
+                const n = Math.min(spare[k], left);
+                if (n > 0) pay[k] = n;
+                left -= n;
+            }
+            if (left > 0) continue;
+            const feud = v.bloodFeuds?.has(other.kingdomId) || other.bloodFeuds?.has(v.kingdomId);
+            const accept = feud ? 0.25 : (other.doctrine === 'blood_hegemon' ? 0.35 : 0.7);
+            if (simRandom() >= accept) continue;
+            for (const [k, n] of Object.entries(pay)) {
+                r[k] -= n;
+                other.resources[k] = (other.resources[k] || 0) + n;
+            }
+            this._signTruce(v.kingdomId, other.kingdomId, this.aiTick + TRUCE_TICKS);
+            v.warTimer = 0;
+            this.world.logEvent('☮', 'event.tribute', `${v.kingdomName} → ${other.kingdomName} (${price})`, v.centerX, v.centerY);
+            return true;
+        }
+        return false;
+    }
+
+    /** Sets peace and a truce until `until` (ticks) between two kingdoms; grudges are reset to at least neutral. */
+    _signTruce(kA, kB, until) {
+        this._setKingdomRelation(kA, kB, 'peace');
+        for (const a of this.villages) {
+            if (a.kingdomId !== kA && a.kingdomId !== kB) continue;
+            const foe = a.kingdomId === kA ? kB : kA;
+            (a.truces ||= new Map()).set(foe, until);
+            if (a.getTrust(foe) < 0) a.adjustTrust(foe, -a.getTrust(foe));
+            const tgt = a.warTargetVillageId != null ? this.villageMap.get(a.warTargetVillageId) : null;
+            if (tgt && tgt.kingdomId === foe) a.warTargetVillageId = null;
+        }
+    }
+
+    /** War appetite of a village's ruler: a pacifist's warChanceMult (else 1). */
+    _warChanceMult(v) {
+        const leader = v.leaderId != null ? this.entityMap.get(v.leaderId) : null;
+        return (leader?.personality ? PERSONALITY_DEFS[leader.personality]?.warChanceMult : null) ?? 1;
     }
 
     _updateDiplomacy() {
@@ -2403,7 +3185,10 @@ export class AISystem {
 
                 // Envoy negotiation roll shaped by ruler diplomacy & lore doctrines
                 const dipScore = ((a.leaderRating ?? 5) + (b.leaderRating ?? 5)) * 1.5;
-                const successChance = Math.max(0.18, Math.min(0.85, 0.48 + (dipScore + loreBonus) * 0.008 - (aggMult - 1) * 0.15));
+                // Temper of the two races (aggression) and diplomats at the table shift the envoy roll.
+                const raceTemper = ((RACES[a.race]?.aggression ?? 0.35) + (RACES[b.race]?.aggression ?? 0.35) - 0.6) * 0.2;
+                const envoys = (a.doctrine === 'diplomatic' ? 0.05 : 0) + (b.doctrine === 'diplomatic' ? 0.05 : 0);
+                const successChance = Math.max(0.18, Math.min(0.85, 0.48 + (dipScore + loreBonus) * 0.008 - (aggMult - 1) * 0.15 - raceTemper + envoys));
                 const prevTier = a.getRelationTier(b.kingdomId);
 
                 if (simRandom() < successChance) {
@@ -2443,11 +3228,15 @@ export class AISystem {
                         this._executeSpecialtyBarter(a, b);
                     }
                 } else {
-                    const drop = -(12 + Math.floor(simRandom() * 16));
+                    // Pacifist rulers let grievances slide (warChanceMult).
+                    const drop = -Math.round((12 + Math.floor(simRandom() * 16)) * (this._warChanceMult(a) + this._warChanceMult(b)) * 0.5);
                     a.adjustTrust(b.kingdomId, drop);
                     b.adjustTrust(a.kingdomId, drop);
                     const tier = a.getRelationTier(b.kingdomId);
-                    if (tier === 'war' && prevTier !== 'war') {
+                    const truce = (a.truces?.get(b.kingdomId) ?? -1) > this.aiTick || (b.truces?.get(a.kingdomId) ?? -1) > this.aiTick;
+                    // A coalition behind the weaker side keeps a feud cold (ALLIANCE_DETERRENCE odds of war).
+                    if (tier === 'war' && prevTier !== 'war' && !truce &&
+                        simRandom() < Math.min(this._allianceDeterrence(a, b), this._allianceDeterrence(b, a))) {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
                         this.audio?.playWarHorn?.();
                         this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
@@ -2513,6 +3302,41 @@ export class AISystem {
         return best;
     }
 
+    /**
+     * Threat power of a monster and its pack (same-race hostile creatures within `packR` tiles):
+     * HP x damage each, bosses (lair / fearless behaviour) BOSS_THREAT_MULT times that.
+     */
+    monsterThreatPower(m, packR = 5) {
+        const mult = (e) => {
+            const beh = raceBehavior(e.race);
+            return beh.lairRadius > 0 || beh.fearless ? BOSS_THREAT_MULT : 1;
+        };
+        let pow = m._combatPower() * mult(m);
+        this._forEntitiesInRadius(m.x, m.y, packR, (o) => {
+            if (o.id === m.id || o.race !== m.race || !o.isAlive() || o.corralId !== null || o.villageId !== null) return;
+            if (dist(o.x, o.y, m.x, m.y) <= packR) pow += o._combatPower() * mult(o);
+        });
+        return pow;
+    }
+
+    /**
+     * Monsters threatening a village: live hostile non-citizens (not livestock) within `range` of the
+     * centre that prey on its race or on everyone. Wildlife that does not hunt people, and sea
+     * creatures (they cannot come ashore), are left alone.
+     */
+    _monstersThreatening(v, range = 14) {
+        const out = [];
+        this._forEntitiesInRadius(v.centerX + 0.5, v.centerY + 0.5, range, (e) => {
+            if (!e.isAlive() || e.villageId !== null || e.corralId !== null || e.onVesselId != null) return;
+            const def = RACES[e.race];
+            if (!def || def.isCivilized || !def.isHostile || e.habitat === 'aquatic') return; // sea creatures stay at sea
+            if (Array.isArray(def.prey) && !def.prey.includes(v.race)) return;
+            if (dist(e.x, e.y, v.centerX + 0.5, v.centerY + 0.5) > range) return;
+            out.push(e);
+        });
+        return out;
+    }
+
     findWarTargetForVillage(village) {
         let best = null;
         let bestDist = Infinity;
@@ -2531,16 +3355,17 @@ export class AISystem {
         return best;
     }
 
-    _findEnemyNearPoint(px, py, village, maxRange) {
+    /** @param {(e: Entity) => boolean} [accept] optional extra filter (e.g. only the monsters a village rallied against) */
+    _findEnemyNearPoint(px, py, village, maxRange, accept = null) {
         let best = null;
         let bestDist = maxRange;
         this._forEntitiesInRadius(px, py, maxRange, (e) => {
             if (!e.isAlive()) return;
             const def = RACES[e.race];
             const hostile =
-                Boolean(def && def.isHostile && !def.isCivilized) ||
+                Boolean(def && def.isHostile && !def.isCivilized && e.corralId === null) ||
                 (e.villageId !== null && village.isAtWarWith(e.villageId));
-            if (!hostile) return;
+            if (!hostile || (accept && !accept(e))) return;
             const d = dist(px, py, e.x, e.y);
             if (d < bestDist) {
                 bestDist = d;
@@ -2686,9 +3511,13 @@ export class AISystem {
         captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
         if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
 
-        // Disband campaigns aimed at or launched by this conquered city
+        // Disband campaigns aimed at or launched by this conquered city (a conquest is a win for the
+        // conquering kingdom's waves: they remember the tactic that took the city).
         for (const [cid, camp] of Array.from(this.campaigns.entries())) {
-            if (camp.targetVillageId === v.id || camp.villageId === v.id) this._disbandCampaign(cid);
+            if (camp.targetVillageId === v.id || camp.villageId === v.id) {
+                const won = camp.targetVillageId === v.id && this.villageMap.get(camp.villageId)?.kingdomId === captor.kingdomId;
+                this._disbandCampaign(cid, won ? 'win' : null);
+            }
         }
 
         const isDirectAnnex = this._bordersTouchOrNear(captor, v, 28) &&
@@ -2960,8 +3789,51 @@ export class AISystem {
                 if (v.isAtWarWith(e.villageId)) invaders.push(e);
             });
             const defenders = members.filter((m) => m.role === 'soldier' || m.role === 'leader' || m.isMilitia);
+            // Monsters in town (no war needed): weigh the beasts against the garrison.
+            const monsters = invaders.length > 0 ? [] : this._monstersThreatening(v, 14);
+            v.monsterThreatIds = monsters.length > 0 ? new Set(monsters.map((m) => m.id)) : null;
+            v.monsterEngageIds = null;
+
+            if (invaders.length === 0 && monsters.length > 0) {
+                const counted = new Set();
+                let monsterPow = 0;
+                for (const m of monsters) {
+                    if (counted.has(m.id)) continue;
+                    counted.add(m.id);
+                    monsterPow += m._combatPower() * (raceBehavior(m.race).lairRadius > 0 || raceBehavior(m.race).fearless ? BOSS_THREAT_MULT : 1);
+                }
+                let defenderPow = 0;
+                for (const d of defenders) if (!d.isMilitia) defenderPow += d._combatPower();
+                const levy = members
+                    .filter((m) => m.role === 'worker' && !m.isChild() && !m.isElder() && !m.infected && m.onVesselId == null)
+                    .sort((a, b) => b._combatPower() - a._combatPower() || a.id - b.id);
+                const maxDraft = Math.floor(levy.length * MONSTER_MAX_DRAFT);
+                let levyPow = 0;
+                for (let i = 0; i < maxDraft; i++) levyPow += levy[i]._combatPower();
+                const plan = chooseMonsterDoctrine(v, monsterPow, defenderPow, levyPow);
+                const prevDoc = v.activeDefense;
+                v.activeDefense = plan.doctrine.id;
+                v.activeDecree = 'crisis_defense';
+                if (plan.engage) v.monsterEngageIds = v.monsterThreatIds;
+                if (prevDoc !== plan.doctrine.id) {
+                    this.world.logEvent('war', 'event.monsterDefense', `${v.name}: ${plan.doctrine.id}`, v.centerX, v.centerY);
+                }
+                // Militia sized to the threat: strongest adult workers first until the garrison plus
+                // militia reaches MONSTER_ENGAGE_ODDS x the beasts (capped at MONSTER_MAX_DRAFT of them).
+                let militiaPow = 0;
+                for (const m of levy) if (m.isMilitia) militiaPow += m._combatPower();
+                for (let i = 0; i < maxDraft && militiaPow < plan.militiaPow; i++) {
+                    const w = levy[i];
+                    if (w.isMilitia) continue;
+                    w.isMilitia = true;
+                    w.syncMilitaryStats(v);
+                    militiaPow += w._combatPower();
+                }
+                continue;
+            }
 
             if (invaders.length > 0) {
+                this._tryExodus(v, invaders.length);
                 const doc = chooseDefensiveDoctrine(v, invaders, defenders, this);
                 const prevDoc = v.activeDefense;
                 v.activeDefense = doc.id;
@@ -2988,7 +3860,7 @@ export class AISystem {
                 // Allied Reinforcement: alert nearest sister/allied city to send a Relief Force!
                 if (doc.id === 'allied_reinforcement') {
                     const helper = this.villages
-                        .filter((o) => o.id !== v.id && (o.kingdomId === v.kingdomId || v.getRelationTier(o.kingdomId) === 'allied') && o.population >= 8)
+                        .filter((o) => o.id !== v.id && o.population >= 8 && (o.kingdomId === v.kingdomId || this._isCoalitionPartner(v, o)))
                         .sort((a, b) => dist(a.centerX, a.centerY, v.centerX, v.centerY) - dist(b.centerX, b.centerY, v.centerX, v.centerY))[0];
                     if (helper) {
                         helper.reliefTargetVillageId = v.id;
@@ -3011,8 +3883,7 @@ export class AISystem {
             const attacker = this.villageMap.get(camp.villageId);
             const target = this.villageMap.get(camp.targetVillageId);
             if (!attacker || !target || !attacker.isAtWarWith(target.id) || attacker.kingdomId === target.kingdomId) {
-                if (attacker && attacker.activeTactic === camp.tacticId) attacker.activeTactic = null;
-                this._disbandCampaign(cid);
+                this._disbandCampaign(cid, attacker && target && attacker.kingdomId === target.kingdomId ? 'win' : null);
                 continue;
             }
 
@@ -3036,9 +3907,8 @@ export class AISystem {
             camp.phaseTime = (camp.phaseTime || 0) + dt;
             const capturing = camp.phase === 'assaulting' && (target.captureProgress || 0) >= 5;
             if ((camp.phaseTime > 60 && !capturing) || camp.phaseTime > 120) {
-                attacker.lastTacticId = camp.tacticId;
-                attacker.activeTactic = null;
-                this._disbandCampaign(cid);
+                // A raid party that is already heading home still brings what it carries.
+                this._disbandCampaign(cid, camp.isRaid && camp.phase === 'returning' ? 'raid_home' : 'loss');
                 continue;
             }
 
@@ -3051,9 +3921,11 @@ export class AISystem {
 
             // If campaign wiped out (< 2 soldiers left after launch), disband & adapt tactic for next wave!
             if (camp.phase !== 'staging' && camp.memberIds.length < 2) {
-                attacker.lastTacticId = camp.tacticId;
-                attacker.activeTactic = null;
-                this._disbandCampaign(cid);
+                this._disbandCampaign(cid, 'loss');
+                continue;
+            }
+            if (camp.isRaid) {
+                this._advanceRaid(cid, camp, attacker, target, dt);
                 continue;
             }
 
@@ -3129,9 +4001,7 @@ export class AISystem {
                 }
                 // Timeout stalemated wave after 45s ONLY if city is not actively being captured!
                 if (camp.timer >= 45 && (target.captureProgress || 0) < 5) {
-                    attacker.lastTacticId = camp.tacticId;
-                    attacker.activeTactic = null;
-                    this._disbandCampaign(cid);
+                    this._disbandCampaign(cid, 'loss');
                 }
             }
         }
@@ -3142,8 +4012,17 @@ export class AISystem {
                 v.activeTactic = null;
                 continue;
             }
-            const hasCampaign = Array.from(this.campaigns.values()).some((c) => c.villageId === v.id);
-            if (hasCampaign) continue;
+            let hasCampaign = false;
+            let hasRaid = false;
+            for (const c of this.campaigns.values()) {
+                if (c.villageId !== v.id) continue;
+                if (c.isRaid) hasRaid = true;
+                else hasCampaign = true;
+            }
+            if (hasCampaign) {
+                if (!hasRaid) this._tryLaunchRaid(v, byVillage.get(v.id) || [], 0);
+                continue;
+            }
 
             // Pick target enemy city (prefer designated warTargetVillageId or nearest enemy)
             let target = v.warTargetVillageId !== null ? this.villageMap.get(v.warTargetVillageId) : null;
@@ -3164,8 +4043,12 @@ export class AISystem {
                 m.campaignId == null && m.onVesselId == null && m.routedTimer <= 0
             );
             // Wait until a real decisive army wave is mobilized (never trickle-feed 2-3 soldiers into towers!)
+            // Raiding cultures (orcs) send a small raid party for loot in the meantime.
             const minWave = Math.min(12, Math.max(5, Math.floor(target.population * 0.28)));
-            if (available.length < minWave) continue;
+            if (available.length < minWave) {
+                if (!hasRaid) this._tryLaunchRaid(v, members, 0);
+                continue;
+            }
 
             const tactic = chooseOffensiveTactic(v, target, this, v.lastTacticId);
             const crossesSea = routeCrossesDeepWater(this.world, v.centerX, v.centerY, target.centerX, target.centerY);
@@ -3189,11 +4072,42 @@ export class AISystem {
         }
     }
 
+    /**
+     * Sends a raid party (RAID_MIN_PARTY..RAID_MAX_PARTY free soldiers, keeping `keep` at home) from a
+     * raiding culture at war against the weakest enemy outpost in reach; one raid at a time per
+     * village, RAID_COOLDOWN_TICKS between them.
+     */
+    _tryLaunchRaid(v, members, keep = 0) {
+        if (!raceCulture(v.race)?.raids || (v.raidCooldownUntil ?? 0) > this.aiTick) return null;
+        const free = members.filter((m) => m.role === 'soldier' && m.campaignId == null && m.onVesselId == null &&
+            m.routedTimer <= 0 && !m.isChild() && m.hp >= m.maxHp * 0.6);
+        if (free.length - keep < RAID_MIN_PARTY) return null;
+        const target = this._pickRaidTarget(v);
+        if (!target) return null;
+        const camp = new ArmyGroup(v, target, RAID_TACTIC, false);
+        camp.isRaid = true;
+        camp.loot = { food: 0, gold: 0, wood: 0, stone: 0 };
+        const party = free.slice(0, Math.min(RAID_MAX_PARTY, free.length - keep));
+        for (let idx = 0; idx < party.length; idx++) {
+            party[idx].campaignId = camp.id;
+            party[idx].formationSlot = idx;
+            camp.memberIds.push(party[idx].id);
+        }
+        camp.commanderId = party[0].id;
+        camp.lootCap = party.length * RAID_LOOT_PER_RAIDER;
+        this.campaigns.set(camp.id, camp);
+        v.raidCooldownUntil = this.aiTick + RAID_COOLDOWN_TICKS;
+        this.world.logEvent('war', 'event.raidLaunch', `${v.name} → ${target.name}`, v.centerX, v.centerY);
+        return camp;
+    }
+
+    /** Plague contact spread within `radius`; healers tending the sick (herbal masks) resist 75% of exposures. */
     trySpreadInfection(source, radius = 1.8) {
         this._forEntitiesInRadius(source.x, source.y, radius, (other) => {
             if (other.id === source.id || !other.isAlive()) return;
             if (other.infected || other.race === RaceId.ZOMBIE || other.race === RaceId.DEMON) return;
             if (dist(source.x, source.y, other.x, other.y) <= radius) {
+                if (other.memory?.session?.kind === 'heal' && simRandom() < 0.75) return;
                 other.infected = true;
             }
         });
@@ -3284,16 +4198,14 @@ export class AISystem {
         const aDef = RACES[a.race];
         const bDef = RACES[b.race];
 
-        // Stone Golems guard civilizations against hostile monsters & undead (never Orcs!)
-        if (a.race === RaceId.GOLEM) return Boolean(bDef?.isHostile && !bDef.isCivilized);
-        if (b.race === RaceId.GOLEM) return Boolean(aDef?.isHostile && !aDef.isCivilized);
+        // Stone Golems guard civilizations against hostile monsters & undead (never Orcs!).
+        // Bears defend against hostile predators. Both rules are one-directional: whether a hostile
+        // creature attacks a golem / bear is decided by its own prey list below (prey-null monsters
+        // do; wolves, foxes and scorpions, whose prey lists exclude them, do not).
+        if (a.race === RaceId.GOLEM || a.race === RaceId.BEAR) return Boolean(bDef?.isHostile && !bDef.isCivilized);
 
         // Undead ally with other undead
         if (isUndead(a.race) && isUndead(b.race)) return false;
-
-        // Bears defend against hostile predators
-        if (a.race === RaceId.BEAR) return Boolean(bDef?.isHostile && !bDef.isCivilized);
-        if (b.race === RaceId.BEAR) return Boolean(aDef?.isHostile && !aDef.isCivilized);
 
         // Data-driven hostility from race.js (covers Hydra, Frost Wyrm, Phoenix, Kraken, Griffin, Yeti, Direwolf, Scorpion, Fox, Dragon, Demon, Crabzilla, etc.)
         const hostiles = (hunterDef, preyRace) => {
@@ -3311,8 +4223,9 @@ export class AISystem {
             }
             return true;
         }
-        // Civilized units retaliate in self-defense against any hostile creature
-        if (aDef?.isCivilized && bDef?.isHostile && !bDef.isCivilized) return true;
+        // Civilized units fight back against hostile creatures that prey on their kind (prey-null
+        // monsters and predators listing their race); a fox hunting chickens is no threat to them.
+        if (aDef?.isCivilized && !bDef?.isCivilized && hostiles(bDef, a.race)) return true;
 
         // Citizens fight enemies from kingdoms at war
         if (a.villageId !== null && b.villageId !== null && a.villageId !== b.villageId) {

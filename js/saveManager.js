@@ -38,7 +38,9 @@ const PRESET_IDS = new Set(WORLD_PRESETS.map((p) => p.id));
 const UNIT_CLASSES = new Set(Object.values(CombatClass));
 const VESSEL_KINDS = new Set(['fishing', 'trader', 'expedition', 'ferry', 'warship']);
 const VESSEL_STATES = new Set(['docked', 'boarding', 'outbound', 'returning']);
-const REST_REASONS = new Set(['sleep', 'eat', 'heal', 'flee', 'routed']);
+// 'shelter' (from a monster) and 'quarantine' (plague) since A4; a loaded shelter without its saved
+// monster simply ends on the next update.
+const REST_REASONS = new Set(['sleep', 'eat', 'heal', 'flee', 'routed', 'shelter', 'quarantine']);
 const DEFAULT_RESOURCE_AMOUNT = 4;
 
 /** Village constructor only needs getTile/markDirty; a stub keeps it from claiming live tiles. */
@@ -203,6 +205,7 @@ export class SaveManager {
             activeDefense: v.activeDefense ?? null,
             lastTacticId: v.lastTacticId ?? null,
             festivalSeason: v.festivalSeason ?? -1,
+            treeDebt: v.treeDebt || 0,
             timers: {
                 expansion: v.expansionTimer ?? 0,
                 growth: v.growthTimer ?? 0,
@@ -265,6 +268,10 @@ export class SaveManager {
             personality: e.personality,
             leaderStats: e.leaderStats ? { ...e.leaderStats } : null,
             hasReborn: Boolean(e.hasReborn),
+            slimeGen: e.slimeGen || 0,
+            breedCooldown: e.breedCooldown || 0,
+            homeX: e.homeX == null ? null : round2(e.homeX),
+            homeY: e.homeY == null ? null : round2(e.homeY),
             poisonTimer: round2(e.poisonTimer),
             frozenTimer: round2(e.frozenTimer),
             routedTimer: round2(e.routedTimer),
@@ -627,6 +634,7 @@ export class SaveManager {
             v.lastTacticId = str(sv, 'lastTacticId', ctx, null);
             v.activeTactic = null; // tied to a campaign; campaigns are not persisted
             v.festivalSeason = num(sv, 'festivalSeason', ctx, -1);
+            v.treeDebt = Math.max(0, num(sv, 'treeDebt', ctx, 0));
             const tm = isObj(sv.timers) ? sv.timers : {};
             v.expansionTimer = num(tm, 'expansion', `${ctx}.timers`, 0);
             v.growthTimer = num(tm, 'growth', `${ctx}.timers`, 0);
@@ -730,6 +738,13 @@ export class SaveManager {
             if (se.personality !== undefined) e.personality = se.personality;
             if (isObj(se.leaderStats)) e.leaderStats = { ...e.leaderStats, ...numberBag(se.leaderStats, e.leaderStats, `${ctx}.leaderStats`) };
             e.hasReborn = Boolean(se.hasReborn);
+            e.slimeGen = int(se, 'slimeGen', ctx, 0);
+            e.breedCooldown = Math.max(0, num(se, 'breedCooldown', ctx, 0));
+            // Creature home range / lair anchor (older saves: re-anchored where the creature stands).
+            if (Number.isFinite(se.homeX) && Number.isFinite(se.homeY)) {
+                e.homeX = se.homeX;
+                e.homeY = se.homeY;
+            }
             e.poisonTimer = num(se, 'poisonTimer', ctx, 0);
             e.frozenTimer = num(se, 'frozenTimer', ctx, 0);
             e.routedTimer = num(se, 'routedTimer', ctx, 0);
