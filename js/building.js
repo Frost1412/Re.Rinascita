@@ -545,6 +545,249 @@ export const BUILDING_DEFS = Object.freeze({
     [BuildingType.GOLDEN_MONUMENT]:    { type: BuildingType.GOLDEN_MONUMENT, label: 'Golden Monument', maxHp: 450, popBonus: 2, cost: { wood: 12, stone: 34 }, buildWork: 68, primaryColor: '#ffd166', roofColor: '#fff3b0' },
 });
 
+// =====================================================================================
+// Multi-tile footprints (visual-overhaul phase 5)
+//
+// Anchor convention: a building's (x, y) is the TOP-LEFT tile of its footprint. It covers tiles
+// x .. x+w-1 by y .. y+h-1. The door is one tile on the bottom (front) row, centre-ish:
+// (x + door.dx, y + h - 1). Every footprint tile carries the building id (tile.buildingId); all of
+// them except the door block pathing (tile.blocked). A 1x1 building is its own door, so props,
+// towers, walls and bridges stay walkable exactly as before.
+// Distances that mean "how far from the building" use the footprint rectangle (distToBuilding),
+// and points meaning "the building" use its centre (buildingCenter) or door (buildingDoorPoint).
+// =====================================================================================
+
+/** Footprint size classes (spec "Công trình và tỉ lệ thực tế"). [w, h] in tiles. */
+const FOOTPRINT_CLASSES = Object.freeze({
+    // Props 1x1 (campfire, well, totem, auto-joined walls, cistern, bridge spans)
+    prop: { size: [1, 1], types: ['campfire', 'well', 'totem', 'wall', 'stone_cistern', 'bridge', 'prism_wall'] },
+    // Towers 1x1 (tall, thin)
+    tower: { size: [1, 1], types: ['watchtower', 'turret', 'beacon', 'belfry', 'lighthouse', 'clock_tower', 'arcane_spire', 'chrono_spire'] },
+    // Small houses 2x2
+    small: { size: [2, 2], types: ['house', 'wood_hut', 'hunter_post', 'scout_post', 'fishing_hut', 'storage_pit', 'herb_garden', 'bakery', 'tannery', 'kiln', 'apothecary'] },
+    // Workshops 3x2 (wide) ...
+    workshopWide: { size: [3, 2], types: ['workshop', 'smithy', 'granary', 'corral', 'stables', 'foundry', 'tavern', 'mint', 'steam_mill', 'ironworks', 'cannon_foundry'] },
+    // ... and 2x3 (deep)
+    workshopDeep: { size: [2, 3], types: ['windmill', 'quarry', 'printing_press'] },
+    // Farmland 3x3
+    farmland: { size: [3, 3], types: ['farm', 'nursery', 'archery_range', 'greenhouse', 'botanical_garden'] },
+    // Public 3x3
+    public: { size: [3, 3], types: ['market', 'barracks', 'temple', 'library', 'academy', 'guild_hall', 'hospital', 'observatory', 'harbor', 'dockyard', 'shipyard', 'mine', 'bank', 'treasury', 'vault', 'embassy', 'artisan_plaza', 'rail_depot', 'research_lab', 'healing_sanctuary', 'airship_dock'] },
+    // Centres 3x3 (spec: grow to 4x4 on upgrade — not simulated yet)
+    centre: { size: [3, 3], types: ['town_hall', 'keep', 'university'] },
+    // Great works 4x4 and 5x5
+    great4: { size: [4, 4], types: ['cathedral', 'amphitheater', 'grand_theater', 'monument', 'golden_monument', 'portal', 'astral_observatory', 'sea_fortress', 'leviathan_gate'] },
+    great5: { size: [5, 5], types: ['wonder', 'grand_colosseum', 'world_library', 'sky_citadel', 'mythic_shipyard'] },
+    // Line infrastructure: one 3-tile segment per building (1 x N)
+    line: { size: [3, 1], types: ['aqueduct', 'grand_pier'] },
+    // High tech 3x3 .. 4x4
+    hightech3: { size: [3, 3], types: ['power_plant', 'solar_spire', 'aether_forge'] },
+    hightech4: { size: [4, 4], types: ['quantum_core', 'shield_dome'] },
+});
+
+/** type -> footprint class id */
+export const BUILDING_FOOTPRINT_CLASS = Object.freeze((() => {
+    const out = {};
+    for (const [cls, { types }] of Object.entries(FOOTPRINT_CLASSES)) {
+        for (const t of types) out[t] = cls;
+    }
+    return out;
+})());
+
+// Attach footprint {w,h} and door {dx,dy} (offsets from the anchor) to every definition.
+for (const def of Object.values(BUILDING_DEFS)) {
+    const cls = BUILDING_FOOTPRINT_CLASS[def.type];
+    const [w, h] = cls ? FOOTPRINT_CLASSES[cls].size : [1, 1];
+    def.footprint = Object.freeze({ w, h });
+    def.door = Object.freeze({ dx: Math.floor((w - 1) / 2), dy: h - 1 });
+}
+
+const ONE_BY_ONE = Object.freeze({ w: 1, h: 1 });
+const DOOR_00 = Object.freeze({ dx: 0, dy: 0 });
+
+/** Footprint of a building (or plain {type, legacy1x1} record). Legacy buildings keep 1x1. */
+export function getFootprint(b) {
+    if (!b || b.legacy1x1) return ONE_BY_ONE;
+    return BUILDING_DEFS[b.type]?.footprint || ONE_BY_ONE;
+}
+
+/** Footprint of a type (ignores legacy flags). */
+export function footprintOfType(type) {
+    return BUILDING_DEFS[type]?.footprint || ONE_BY_ONE;
+}
+
+/** Door tile offset from the anchor. */
+export function getDoorOffset(b) {
+    if (!b || b.legacy1x1) return DOOR_00;
+    return BUILDING_DEFS[b.type]?.door || DOOR_00;
+}
+
+/** Integer door tile of a building. */
+export function buildingDoorTile(b) {
+    const d = getDoorOffset(b);
+    return { x: b.x + d.dx, y: b.y + d.dy };
+}
+
+/** Continuous centre of the door tile (where people go "to" a building). */
+export function buildingDoorPoint(b) {
+    const d = getDoorOffset(b);
+    return { x: b.x + d.dx + 0.5, y: b.y + d.dy + 0.5 };
+}
+
+/** Continuous centre of the whole footprint (for distances, VFX, projectiles). */
+export function buildingCenter(b) {
+    const f = getFootprint(b);
+    return { x: b.x + f.w * 0.5, y: b.y + f.h * 0.5 };
+}
+
+/** True if tile (tx, ty) lies inside the building's footprint. */
+export function footprintContains(b, tx, ty) {
+    const f = getFootprint(b);
+    return tx >= b.x && ty >= b.y && tx < b.x + f.w && ty < b.y + f.h;
+}
+
+/**
+ * Distance from a point to the building, measured to the footprint rectangle plus 0.5 so that for a
+ * 1x1 building it matches the old "distance to tile centre" for orthogonal neighbours (keeps every
+ * pre-existing arrival threshold meaningful). 0.5 when standing on the footprint (e.g. the door).
+ */
+export function distToBuilding(x, y, b) {
+    const f = getFootprint(b);
+    const dx = x < b.x ? b.x - x : (x > b.x + f.w ? x - (b.x + f.w) : 0);
+    const dy = y < b.y ? b.y - y : (y > b.y + f.h ? y - (b.y + f.h) : 0);
+    return Math.hypot(dx, dy) + 0.5;
+}
+
+/**
+ * A point just outside the footprint (half a tile off its edge) on the side facing (fromX, fromY):
+ * the natural place to stand when working at / attacking / visiting a building. Falls back to the
+ * door when the facing side is blocked or the caller is inside. 1x1 buildings return their centre.
+ * `isFree(tx, ty)` (optional) tells whether a tile can be stood on.
+ */
+export function buildingApproachPoint(b, fromX, fromY, isFree = null) {
+    const f = getFootprint(b);
+    if (f.w === 1 && f.h === 1) return { x: b.x + 0.5, y: b.y + 0.5 };
+    const inside = fromX >= b.x && fromX < b.x + f.w && fromY >= b.y && fromY < b.y + f.h;
+    if (inside) return buildingDoorPoint(b);
+    const px = Math.max(b.x - 0.5, Math.min(b.x + f.w + 0.5, fromX));
+    const py = Math.max(b.y - 0.5, Math.min(b.y + f.h + 0.5, fromY));
+    if (isFree && !isFree(Math.floor(px), Math.floor(py))) return buildingDoorPoint(b);
+    return { x: px, y: py };
+}
+
+/** Point on a ring around the footprint at angle `ang`, `extra` tiles outside its half-extent. */
+export function buildingRingPoint(b, ang, extra) {
+    const f = getFootprint(b);
+    const c = buildingCenter(b);
+    return { x: c.x + Math.cos(ang) * (f.w * 0.5 + extra), y: c.y + Math.sin(ang) * (f.h * 0.5 + extra) };
+}
+
+/** Calls fn(tx, ty, isDoor) for every footprint tile. */
+export function forEachFootprintTile(b, fn) {
+    const f = getFootprint(b);
+    const d = getDoorOffset(b);
+    for (let dy = 0; dy < f.h; dy++) {
+        for (let dx = 0; dx < f.w; dx++) {
+            fn(b.x + dx, b.y + dy, dx === d.dx && dy === d.dy);
+        }
+    }
+}
+
+/** Writes buildingId / blocked onto every footprint tile of `b` (skips tiles out of bounds). */
+export function occupyFootprint(world, b) {
+    if (!world?.tiles || !b) return;
+    const list = world.buildingTiles || (world.buildingTiles = []);
+    forEachFootprintTile(b, (tx, ty, isDoor) => {
+        const t = world.tiles[ty]?.[tx];
+        if (!t) return;
+        if (t.buildingId == null) list.push(t);
+        t.buildingId = b.id;
+        t.blocked = !isDoor;
+    });
+    (world.buildingIndex || (world.buildingIndex = new Map())).set(b.id, b);
+}
+
+/** Clears buildingId / blocked from every footprint tile still owned by `b`. */
+export function releaseFootprint(world, b) {
+    if (!world?.tiles || !b) return;
+    forEachFootprintTile(b, (tx, ty) => {
+        const t = world.tiles[ty]?.[tx];
+        if (t && t.buildingId === b.id) {
+            t.buildingId = null;
+            t.blocked = false;
+        }
+    });
+    world.buildingIndex?.delete(b.id);
+}
+
+/**
+ * Rebuilds the per-tile building index from the villages' building lists (cheap: only footprint
+ * tiles are touched). Run once per sim tick so any add/remove path (ruin, god power, capture,
+ * village collapse, save load) can never leave stale blockers behind.
+ */
+export function syncBuildingTiles(world, villages, full = false) {
+    if (!world?.tiles) return;
+    if (full) {
+        for (let y = 0; y < world.height; y++) {
+            const row = world.tiles[y];
+            for (let x = 0; x < world.width; x++) {
+                row[x].buildingId = null;
+                row[x].blocked = false;
+            }
+        }
+    } else if (world.buildingTiles) {
+        const list = world.buildingTiles;
+        for (let i = 0; i < list.length; i++) {
+            list[i].buildingId = null;
+            list[i].blocked = false;
+        }
+    }
+    if (world.buildingTiles) world.buildingTiles.length = 0;
+    else world.buildingTiles = [];
+    const index = world.buildingIndex || (world.buildingIndex = new Map());
+    index.clear();
+    for (let i = 0; i < villages.length; i++) {
+        const bs = villages[i].buildings;
+        for (let j = 0; j < bs.length; j++) occupyFootprint(world, bs[j]);
+    }
+}
+
+/**
+ * A legacy (1x1) building that is being rebuilt regains its full footprint if every tile is free.
+ * Returns true when the footprint was restored.
+ */
+export function restoreLegacyFootprint(world, b) {
+    if (!b?.legacy1x1 || !world?.tiles) return false;
+    if (!footprintTilesFree(world, b.type, b.x, b.y, { ignoreId: b.id })) return false;
+    b.legacy1x1 = false;
+    occupyFootprint(world, b);
+    return true;
+}
+
+/** Building occupying tile (tx, ty) according to the world tile index, or null. */
+export function buildingAtTile(world, tx, ty) {
+    const t = world?.tiles?.[ty]?.[tx];
+    if (!t || t.buildingId == null) return null;
+    return world.buildingIndex?.get(t.buildingId) || null;
+}
+
+/** Fits a building of `type` with its anchor at (ax, ay)? Terrain/occupancy only; callers add zoning rules. */
+export function footprintTilesFree(world, type, ax, ay, opts = {}) {
+    const f = footprintOfType(type);
+    const allowWater = type === BuildingType.BRIDGE;
+    for (let dy = 0; dy < f.h; dy++) {
+        for (let dx = 0; dx < f.w; dx++) {
+            const t = world.getTile(ax + dx, ay + dy);
+            if (!t) return false;
+            if (!allowWater && t.isWater()) return false;
+            if (t.type === 'lava') return false;
+            if (t.buildingId != null && t.buildingId !== opts.ignoreId) return false;
+            if (opts.isOccupied && opts.isOccupied(ax + dx, ay + dy)) return false;
+        }
+    }
+    return true;
+}
+
 
 export class Building {
     /**
@@ -569,6 +812,8 @@ export class Building {
         this.constructed = constructed;
         this.ruined = false;
         this.attackCooldown = 0;
+        /** Old (pre-footprint) save building that did not fit its new footprint: keeps 1 tile until rebuilt. */
+        this.legacy1x1 = false;
     }
 
     /** Advances construction progress; returns true once completed. */

@@ -8,7 +8,7 @@
  * - Formation Slot Mathematics (prevents soldier clumping & executes real flanks/wedges/arcs)
  */
 
-import { BuildingType } from './building.js';
+import { BuildingType, distToBuilding } from './building.js';
 import { TileType } from './config.js';
 import { RaceId } from './race.js';
 import { dist } from './pathfinding.js';
@@ -531,7 +531,7 @@ export class ArmyGroup {
             if (unitClass === CombatClass.SIEGE && (b.type === BuildingType.TURRET || b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL)) {
                 score += 28;
             }
-            const d = dist(soldierX, soldierY, b.x + 0.5, b.y + 0.5);
+            const d = distToBuilding(soldierX, soldierY, b);
             score -= d * 1.6;
             if (score > bestScore) {
                 bestScore = score;

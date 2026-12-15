@@ -7,7 +7,7 @@
 
 import { PALETTE, TileType, ZONE_COLORS } from './config.js';
 import { SeededRandom } from './noise.js';
-import { BUILDING_DEFS, BuildingType } from './building.js';
+import { BUILDING_DEFS, BuildingType, getFootprint, buildingDoorTile } from './building.js';
 import { RaceId, RACES } from './race.js';
 import { EntityState } from './entity.js';
 import { worldAtlas, spriteKey, drawAtlasSprite } from './art/spriteAtlas.js';
@@ -80,6 +80,7 @@ export class Renderer {
         this._entCount = 0;
         this.people = new PeopleRenderer(); // civilised people: procedural layered sprites
         this.KIND_BUILDING = this.pass.register('building', (ctx, b, px, py, v) => this._drawBuilding(ctx, b, v, px, py));
+        this.KIND_BUILDING_FP = this.pass.register('buildingFootprint', (ctx, b, px, py, v) => this._drawFootprintBuilding(ctx, b, v, px, py));
         this.KIND_VESSEL = this.pass.register('vessel', (ctx, s) => this._drawVessel(ctx, s));
         this.KIND_ENTITY = this.pass.register('entity', (ctx, rec) => this._drawEntityBody(ctx, rec));
         this.creatures = new CreatureSprites(this.atlas);
@@ -1137,8 +1138,9 @@ export class Renderer {
             for (let j = 0; j < v.buildings.length; j++) {
                 const b = v.buildings[j];
                 if (b.type === BuildingType.TOWN_HALL) continue;
-                const bx = b.x * ts + 8;
-                const by = b.y * ts + 11;
+                const door = buildingDoorTile(b);
+                const bx = door.x * ts + 8;
+                const by = door.y * ts + 11;
                 if (Math.hypot(bx - hallX, by - hallY) > ts * 14) continue;
                 drawPixelSpan(hallX, hallY, bx, hallY);
                 drawPixelSpan(bx, hallY, bx, by);
@@ -1157,7 +1159,10 @@ export class Renderer {
             const v = ai.villages[i];
             for (let j = 0; j < v.buildings.length; j++) {
                 const b = v.buildings[j];
-                set.add(v.id * area + b.y * W + b.x);
+                const f = getFootprint(b);
+                for (let dy = 0; dy < f.h; dy++) {
+                    for (let dx = 0; dx < f.w; dx++) set.add(v.id * area + (b.y + dy) * W + b.x + dx);
+                }
             }
         }
     }
@@ -1180,20 +1185,58 @@ export class Renderer {
             const v = ai.villages[i];
             for (let j = 0; j < v.buildings.length; j++) {
                 const b = v.buildings[j];
+                const f = getFootprint(b);
                 const px = b.x * ts;
                 const py = b.y * ts;
-                if (px + ts < bounds.left || px > bounds.right || py + ts < bounds.top || py > bounds.bottom) {
+                // Cull on the whole footprint (tall sprites still reach up to ~1 tile above it)
+                if (px + f.w * ts < bounds.left || px > bounds.right || py + f.h * ts < bounds.top - ts || py > bounds.bottom) {
                     continue;
                 }
-                const sortY = footprintSortY(b.y, ts, 1);
+                const sortY = footprintSortY(b.y, ts, f.h);
                 if (b.ruined) {
-                    // WorldBox-inspired charred ruin silhouette (atlas sprite)
-                    pass.addSprite(ruin, px, py, sortY);
-                } else {
+                    // WorldBox-inspired charred ruin silhouette (atlas sprite) on every footprint tile
+                    for (let dy = 0; dy < f.h; dy++) {
+                        for (let dx = 0; dx < f.w; dx++) pass.addSprite(ruin, px + dx * ts, py + dy * ts, sortY);
+                    }
+                } else if (f.w === 1 && f.h === 1) {
                     pass.add(this.KIND_BUILDING, sortY, b, px, py, v);
+                } else {
+                    pass.add(this.KIND_BUILDING_FP, sortY, b, px, py, v);
                 }
             }
         }
+    }
+
+    /**
+     * Phase-5 placeholder for multi-tile buildings until the per-race sprites land (phase 6): a paved
+     * foundation covering the whole footprint, outlined in the village colour, with a door step, and
+     * the legacy 16px drawing scaled up (uniformly, min(w, h)x) and anchored to the footprint's
+     * bottom-centre so the building visibly fills its lot.
+     */
+    _drawFootprintBuilding(ctx, b, v, px, py) {
+        const ts = this.world.tileSize;
+        const f = getFootprint(b);
+        const w = f.w * ts;
+        const h = f.h * ts;
+        const door = BUILDING_DEFS[b.type].door;
+        const a = b.constructed ? 1 : 0.7;
+        ctx.globalAlpha = a;
+        ctx.fillStyle = '#86704f';
+        ctx.fillRect(px, py, w, h);
+        ctx.strokeStyle = v.color || '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(px + 0.5, py + 0.5, w - 1, h - 1);
+        // Door step on the front row
+        ctx.fillStyle = '#3b2416';
+        ctx.fillRect(px + door.dx * ts + 5, py + h - 3, 6, 3);
+        ctx.globalAlpha = 1;
+
+        const s = Math.min(f.w, f.h);
+        ctx.save();
+        ctx.translate(px + (w - s * ts) * 0.5, py + h - s * ts);
+        ctx.scale(s, s);
+        this._drawBuilding(ctx, b, v, 0, 0);
+        ctx.restore();
     }
 
     /** Legacy fillRect building drawer, called by the world pass in depth order. */

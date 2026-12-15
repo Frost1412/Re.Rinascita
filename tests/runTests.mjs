@@ -20,7 +20,7 @@ import { GodPowers } from '../js/godPowers.js';
 import { SaveManager, SAVE_VERSION } from '../js/saveManager.js';
 import { Entity, EntityState } from '../js/entity.js';
 import { Village } from '../js/village.js';
-import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier } from '../js/building.js';
+import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier, occupyFootprint, getFootprint, buildingDoorTile, buildingDoorPoint, footprintOfType, BUILDING_FOOTPRINT_CLASS, restoreLegacyFootprint, distToBuilding } from '../js/building.js';
 import { ArmyGroup, OFFENSIVE_TACTICS, RACE_TACTIC_IDS, DEFENSIVE_DOCTRINES, CombatClass } from '../js/warfare.js';
 import { Vessel, VESSEL_SPECS } from '../js/vessel.js';
 import { setSimRandomOverride } from '../js/simContext.js';
@@ -202,7 +202,7 @@ test('SaveManager v3 round-trip preserves resources, tech, traits, personality, 
 
     const fakeEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const snap = SaveManager.serialize(fakeEngine);
-    assert.equal(snap.version, 5);
+    assert.equal(snap.version, SAVE_VERSION);
 
     // Mutate and restore
     w.ageIndex = 0;
@@ -416,13 +416,14 @@ test('v9.5 Paved roads, automatic shallow-water bridges & marine resources (fish
     assert.ok(marineCount > 0, 'Archipelago world must spawn fish/pearl/kelp marine resources');
 
     const v = new Village('human', 20, 20, w);
-    const bridgeTile = w.getTile(21, 20);
+    // (the 3x3 Town Hall covers x 19..21, y 18..20 with its door on (20,20): put the strait south of it)
+    const bridgeTile = w.getTile(20, 21);
     bridgeTile.type = TileType.SHALLOW_WATER;
     bridgeTile.paved = 0;
     bridgeTile.hasStilts = false;
-    w.getTile(22, 20).type = TileType.GRASS;
+    w.getTile(20, 22).type = TileType.GRASS;
     w.getTile(20, 20).type = TileType.GRASS;
-    v.pavePathToTownHall(22, 20, w, 2);
+    v.pavePathToTownHall(20, 22, w, 2);
     assert.strictEqual(bridgeTile.hasStilts, false, 'Roads must stop at water instead of spamming bridges');
     assert.strictEqual(bridgeTile.paved, 0);
     v.resources.wood = 40;
@@ -529,6 +530,8 @@ test('v11.1 Bridge anti-spam & live fishing/explorer Vessel fleet', () => {
     const v = new Village('human', 8, 15, w);
     v.population = 10;
     v.resources.wood = 40;
+    // Bridge sources limited to the shore column (the starter claim is now radius 5, wider than the 6-tile anti-spam window)
+    v.tiles = new Set();
     for (let y = 12; y <= 18; y++) v.tiles.add(`9,${y}`);
     ai.villages.push(v);
     ai.villageMap.set(v.id, v);
@@ -634,7 +637,7 @@ test('v12.0 Full System Parity: SaveManager v4 (family/trust/decree/vessels), ch
     // SaveManager v4 round-trip preserves decree, trust, profession, skillLevel, spouse, parents & vessels
     const mockEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const saved = JSON.parse(JSON.stringify(SaveManager.serialize(mockEngine)));
-    assert.strictEqual(saved.version, 5);
+    assert.strictEqual(saved.version, SAVE_VERSION);
 
     const w2 = new World(32, 32, 16);
     const ai2 = new AISystem(w2, new AudioEngine());
@@ -762,7 +765,8 @@ test('v19.0 Urban Planning (districts/rows/boulevard) & Deep Citizen AI (home/wo
     assert.strictEqual(v._getBuildingDistrict(BuildingType.CATHEDRAL), 'civic');
 
     // Road-First City Block: parcel off planned lane (dx=2, dy=2) scores significantly higher than planned street lane (dx=3, dy=3)
-    const blockScore = v._scoreUrbanTile(w, 22, 22, BuildingType.HOUSE, 'residential');
+    // (anchors are footprint top-left tiles: the 2x2 house at (21,21) covers dx/dy 1..2, inside the block)
+    const blockScore = v._scoreUrbanTile(w, 21, 21, BuildingType.HOUSE, 'residential');
     const laneScore = v._scoreUrbanTile(w, 23, 23, BuildingType.HOUSE, 'residential');
     assert.ok(blockScore > laneScore + 5, 'City-block parcel must beat planned street lane');
 
@@ -1662,7 +1666,8 @@ test('M3 Every era has a buildable food producer; tier-6 Nursery/Greenhouse feed
         adult(ai, 'human', 20.5, 20.5, v.id).hunger = 0;
         if (type) v.buildings.push(new Building(type, 24, 20, v.id, true));
         v.resources.food = 50;
-        for (let k = 0; k < 40; k++) ai.step(0.1);
+        // 12 s window: long enough that the fixed 4-value RNG cycle's phase does not decide the outcome
+        for (let k = 0; k < 120; k++) ai.step(0.1);
         return v.resources.food - 50;
     });
     const baseline = measure(null);
@@ -1683,7 +1688,9 @@ test('M3 Every era has a buildable food producer; tier-6 Nursery/Greenhouse feed
     v.buildings.push(new Building(BuildingType.GREENHOUSE, 16, 20, v.id, true));
     v.refreshTaskBoard(w);
     const farmJobs = v.taskBoard.filter((j) => j.kind === 'farm');
-    assert.ok(farmJobs.some((j) => j.x === 24.5) && farmJobs.some((j) => j.x === 16.5), 'Task board sends farmers to Nursery & Greenhouse');
+    // Farm jobs point at each building's door (x + door.dx + 0.5)
+    const doorX = (type, ax) => ax + BUILDING_DEFS[type].door.dx + 0.5;
+    assert.ok(farmJobs.some((j) => j.x === doorX(BuildingType.NURSERY, 24)) && farmJobs.some((j) => j.x === doorX(BuildingType.GREENHOUSE, 16)), 'Task board sends farmers to Nursery & Greenhouse');
 });
 
 /** Village with everything needed to pass the tier 1 -> 2 gate. */
@@ -1860,6 +1867,23 @@ test('M13 Overland convoy only pays supplies when a colony is actually founded',
 const fakeEngine = (w, ai) => ({ world: w, ai, camera: { fitToWorld() {} } });
 
 /** Builds a lived-in world: villages, buildings, homes/jobs, a war, a crewed warship and paved/stilted/cleared tiles. */
+/** Adds a constructed building of `type` to village `v` on the nearest anchor where its footprint fits. */
+function placeOnFreeFootprint(w, v, type) {
+    for (let r = 2; r < 30; r++) {
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+            const x = v.centerX + dx;
+            const y = v.centerY + dy;
+            if (!v.canPlaceFootprint(w, type, x, y, { requireZone: false, boulevards: false })) continue;
+            const b = new Building(type, x, y, v.id, true);
+            v.buildings.push(b);
+            occupyFootprint(w, b);
+            return b;
+        }
+    }
+    throw new Error(`no room for ${type}`);
+}
+
 function buildLivedInWorld() {
     const w = new World(60, 60, 16);
     w.generate('continents', 4242);
@@ -1897,9 +1921,8 @@ function buildLivedInWorld() {
     a.adjustTrust(b.kingdomId, -30);
 
     // Citizens with homes & jobs, a resting sleeper with herbs, an archer militia
-    const house = new Building(BuildingType.HOUSE, a.centerX + 1, a.centerY, a.id, true);
-    const farm = new Building(BuildingType.FARM, a.centerX - 1, a.centerY, a.id, true);
-    a.buildings.push(house, farm);
+    const house = placeOnFreeFootprint(w, a, BuildingType.HOUSE);
+    const farm = placeOnFreeFootprint(w, a, BuildingType.FARM);
     const citizens = [0, 1, 2, 3].map((i) => {
         const e = new Entity(a.race, a.centerX + 0.5 + i * 0.2, a.centerY + 0.5, a.id);
         e.age = e.maxAge * 0.3;
@@ -2375,6 +2398,249 @@ test('Id counters are per world: reset on a new world, advanced past loaded ids,
     assert.ok(run.ai.ids.entity > maxE && run.ai.ids.village > maxV);
     const e = run.ai.spawnEntity('sheep', run.ai.entities[0].x, run.ai.entities[0].y);
     if (e) assert.ok(e.id > maxE && run.ai.entityMap.get(e.id) === e);
+});
+
+// ===================== Visual overhaul phase 5: multi-tile building footprints =====================
+console.log('\n=== MULTI-TILE FOOTPRINTS ===');
+
+/** All footprint tiles of b as "x,y" keys. */
+function footprintKeys(b) {
+    const f = getFootprint(b);
+    const out = [];
+    for (let dy = 0; dy < f.h; dy++) for (let dx = 0; dx < f.w; dx++) out.push(`${b.x + dx},${b.y + dy}`);
+    return out;
+}
+
+test('Footprints: every building type has a size class, a footprint and a bottom-edge door', () => {
+    for (const type of Object.values(BuildingType)) {
+        const def = BUILDING_DEFS[type];
+        assert.ok(BUILDING_FOOTPRINT_CLASS[type], `${type} has a footprint class`);
+        assert.ok(def.footprint.w >= 1 && def.footprint.w <= 5 && def.footprint.h >= 1 && def.footprint.h <= 5, `${type} footprint in 1..5`);
+        assert.strictEqual(def.door.dy, def.footprint.h - 1, `${type} door on the bottom row`);
+        assert.ok(def.door.dx >= 0 && def.door.dx < def.footprint.w, `${type} door inside the footprint`);
+    }
+    const size = (t) => `${footprintOfType(t).w}x${footprintOfType(t).h}`;
+    assert.strictEqual(size(BuildingType.WATCHTOWER), '1x1');
+    assert.strictEqual(size(BuildingType.WALL), '1x1');
+    assert.strictEqual(size(BuildingType.BRIDGE), '1x1');
+    assert.strictEqual(size(BuildingType.HOUSE), '2x2');
+    assert.strictEqual(size(BuildingType.SMITHY), '3x2');
+    assert.strictEqual(size(BuildingType.WINDMILL), '2x3');
+    assert.strictEqual(size(BuildingType.FARM), '3x3');
+    assert.strictEqual(size(BuildingType.TOWN_HALL), '3x3');
+    assert.strictEqual(size(BuildingType.CATHEDRAL), '4x4');
+    assert.strictEqual(size(BuildingType.WONDER), '5x5');
+    assert.strictEqual(size(BuildingType.AQUEDUCT), '3x1');
+    // Legacy buildings shrink to a 1x1 that is its own door
+    assert.deepStrictEqual({ ...getFootprint({ type: BuildingType.FARM, legacy1x1: true }) }, { w: 1, h: 1 });
+});
+
+test('Footprints: Town Hall is a 3x3 whose door is the village centre, every tile carries its id', () => {
+    const { w } = makeFlatWorld(40);
+    const v = new Village('human', 20, 20, w);
+    const hall = v.getTownHall();
+    assert.strictEqual(hall.legacy1x1, false);
+    assert.deepStrictEqual(buildingDoorTile(hall), { x: 20, y: 20 }, 'hall door on the centre tile');
+    for (const k of footprintKeys(hall)) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, hall.id, `tile ${k} carries the hall id`);
+        assert.strictEqual(w.getTile(x, y).blocked, !(x === 20 && y === 20), `only the door of ${k} is walkable`);
+        assert.strictEqual(v.getBuildingAt(x, y), hall, `getBuildingAt(${k}) finds the hall`);
+    }
+    assert.ok(isTileWalkable(w, 20, 20), 'door walkable');
+    assert.ok(!isTileWalkable(w, 20, 19), 'hall interior blocked');
+});
+
+test('Footprints: placement rejects overlap, water, foreign/unclaimed land and lane violations', () => {
+    const { w } = makeFlatWorld(60);
+    const v = new Village('human', 20, 20, w);
+    for (let y = 8; y <= 32; y++) for (let x = 8; x <= 32; x++) v.claimTile(w, x, y);
+    const H = BuildingType.HOUSE;
+    assert.ok(v.canPlaceFootprint(w, H, 24, 23), 'free claimed block accepts a house');
+    assert.ok(!v.canPlaceFootprint(w, H, 20, 19), 'overlapping the Town Hall is rejected');
+    assert.ok(!v.canPlaceFootprint(w, H, 22, 21), 'touching the Town Hall (no lane) is rejected');
+    assert.ok(!v.canPlaceFootprint(w, H, 32, 24), 'footprint sticking out of the village is rejected');
+    w.getTile(40, 40).zoneOwner = null;
+    assert.ok(!v.canPlaceFootprint(w, H, 40, 40), 'unclaimed land is rejected');
+    w.getTile(25, 27).type = TileType.SHALLOW_WATER;
+    assert.ok(!v.canPlaceFootprint(w, H, 24, 26), 'a footprint tile on water is rejected');
+    w.getTile(25, 27).type = TileType.GRASS;
+    const other = new Village('orc', 45, 45, w);
+    w.getTile(26, 12).zoneOwner = other.id;
+    assert.ok(!v.canPlaceFootprint(w, H, 25, 11), 'another kingdom\'s tile is rejected');
+    // Place one, then the same spot and a lane-touching spot fail; one lane over succeeds
+    const h1 = new Building(H, 24, 23, v.id, true);
+    v.buildings.push(h1);
+    occupyFootprint(w, h1);
+    assert.ok(!v.canPlaceFootprint(w, H, 25, 23), 'overlap with a placed house is rejected');
+    assert.ok(!v.canPlaceFootprint(w, H, 26, 23), 'house wall-to-wall with a house is rejected (1-tile lane)');
+    assert.ok(v.canPlaceFootprint(w, H, 27, 23), 'house one lane over is accepted');
+    // 1x1 props are walkable doors: allowed in lanes, never on another footprint
+    assert.ok(v.canPlaceFootprint(w, BuildingType.WELL, 26, 23), 'well may stand in the lane');
+    assert.ok(!v.canPlaceFootprint(w, BuildingType.WELL, 24, 23), 'well may not stand on the house');
+});
+
+test('Footprints: planned villages never overlap, stay inside their land and tag every footprint tile', () => {
+    const { w, ai } = makeFlatWorld(80);
+    const v = new Village('human', 40, 40, w);
+    addVillages(ai, v);
+    for (let y = 22; y <= 58; y++) for (let x = 22; x <= 58; x++) v.claimTile(w, x, y);
+    v.population = 20;
+    v.techLevel = 3;
+    withRandom([0.13, 0.71, 0.42, 0.97, 0.05, 0.58, 0.33, 0.86], () => {
+        for (let i = 0; i < 60; i++) {
+            v.resources.wood = 400;
+            v.resources.stone = 400;
+            for (const b of v.buildings) if (!b.constructed) { b.constructed = true; b.progress = b.buildWork; }
+            v.tryPlanBuilding(w);
+        }
+    });
+    const multi = v.buildings.filter((b) => getFootprint(b).w * getFootprint(b).h > 1);
+    assert.ok(v.buildings.length >= 15 && multi.length >= 8, `village grew (${v.buildings.length} buildings, ${multi.length} multi-tile)`);
+    const seen = new Map();
+    for (const b of v.buildings) {
+        for (const k of footprintKeys(b)) {
+            assert.ok(!seen.has(k), `tile ${k} shared by ${seen.get(k)?.type} and ${b.type}`);
+            seen.set(k, b);
+            const [x, y] = k.split(',').map(Number);
+            const t = w.getTile(x, y);
+            assert.strictEqual(t.zoneOwner, v.id, `${b.type} tile ${k} belongs to the village`);
+            assert.strictEqual(t.buildingId, b.id, `${b.type} tile ${k} carries its building id`);
+            assert.ok(t.isLand(), `${b.type} tile ${k} is land`);
+        }
+    }
+    ai.step(0.05); // the per-tick resync must agree with incremental registration
+    for (const [k, b] of seen) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, b.id);
+    }
+});
+
+test('Footprints: paths reach the door and never cross a non-door footprint tile', () => {
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 10, 10, w);
+    addVillages(ai, v);
+    for (let y = 4; y <= 36; y++) for (let x = 4; x <= 36; x++) v.claimTile(w, x, y);
+    const temple = new Building(BuildingType.TEMPLE, 20, 20, v.id, true); // 3x3: x 20..22, y 20..22, door (21,22)
+    v.buildings.push(temple);
+    occupyFootprint(w, temple);
+    const blockedKeys = new Set(footprintKeys(temple).filter((k) => k !== '21,22'));
+    const door = buildingDoorTile(temple);
+    assert.deepStrictEqual(door, { x: 21, y: 22 });
+    // From behind (north) the route must walk around the building to the front door
+    for (const [sx, sy] of [[21.5, 17.5], [17.5, 21.5], [25.5, 19.5], [21.5, 26.5]]) {
+        const path = findPath(w, sx, sy, door.x + 0.5, door.y + 0.5, false, 400);
+        assert.ok(path.length > 0, `path from (${sx},${sy})`);
+        const last = path[path.length - 1];
+        assert.deepStrictEqual([Math.floor(last.x), Math.floor(last.y)], [21, 22], 'path ends on the door');
+        for (const p of path) assert.ok(!blockedKeys.has(`${Math.floor(p.x)},${Math.floor(p.y)}`), `waypoint ${p.x},${p.y} inside the temple`);
+    }
+    // Straight through the middle is impossible; the detour goes around
+    const through = findPath(w, 21.5, 18.5, 21.5, 24.5, false, 400);
+    assert.ok(through.length > 0);
+    for (const p of through) assert.ok(!blockedKeys.has(`${Math.floor(p.x)},${Math.floor(p.y)}`), 'detour avoids the footprint');
+    // A citizen told to go "to the building centre" walks to its edge/door and never enters
+    const e = adult(ai, 'human', 21.5, 17.5, v.id);
+    let entered = false;
+    for (let i = 0; i < 400; i++) {
+        e._moveToward(0.05, ai, 21.5, 21.5);
+        if (blockedKeys.has(`${Math.floor(e.x)},${Math.floor(e.y)}`)) entered = true;
+        e.pathCooldown = Math.max(0, e.pathCooldown - 0.05);
+    }
+    assert.ok(!entered, 'never steps onto a blocked footprint tile');
+    assert.ok(distToBuilding(e.x, e.y, temple) <= 1.35, `arrives next to the temple (d=${distToBuilding(e.x, e.y, temple).toFixed(2)})`);
+    // A unit caught inside a footprint walks out
+    const trapped = adult(ai, 'human', 20.5, 20.5, v.id);
+    const out = findPath(w, trapped.x, trapped.y, 30.5, 30.5, false, 400);
+    assert.ok(out.length > 0, 'a unit inside a footprint can path out');
+});
+
+test('Footprints: ruin/destroy/god power clear every footprint tile', () => {
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 10, 10, w);
+    addVillages(ai, v);
+    const farm = new Building(BuildingType.FARM, 20, 20, v.id, true);
+    v.buildings.push(farm);
+    occupyFootprint(w, farm);
+    const keys = footprintKeys(farm);
+    ai.damageBuildingsInRadius(21.5, 21.5, 1, 9999);
+    assert.ok(farm.ruined, 'first blast ruins the farm');
+    for (const k of keys) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, farm.id, 'ruins keep their lot');
+    }
+    ai.damageBuildingsInRadius(23.2, 23.2, 1.2, 9999); // reaches only the corner tile (22,22) of the footprint
+    assert.ok(!v.buildings.includes(farm), 'second blast clears the ruin');
+    for (const k of keys) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, null, `tile ${k} freed`);
+        assert.strictEqual(w.getTile(x, y).blocked, false);
+    }
+    // Buildings dropped from a list by any other path are cleared by the per-tick resync
+    const house = new Building(BuildingType.HOUSE, 26, 20, v.id, true);
+    v.buildings.push(house);
+    ai.step(0.05);
+    assert.strictEqual(w.getTile(27, 21).buildingId, house.id);
+    v.buildings.splice(v.buildings.indexOf(house), 1);
+    ai.step(0.05);
+    assert.strictEqual(w.getTile(27, 21).buildingId, null, 'removed house frees its tiles on the next tick');
+    assert.strictEqual(w.getTile(26, 20).blocked, false);
+});
+
+test('Footprints: v5 save with packed 1-tile buildings loads, misfits become legacy1x1, v6 keeps the flag', () => {
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 10, 10, w);
+    addVillages(ai, v);
+    const save = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(w, ai))));
+    assert.strictEqual(save.version, SAVE_VERSION);
+    assert.ok(SAVE_VERSION >= 6);
+    // An old (v5) layout: 1-tile buildings side by side next to a 1-tile hall at the centre
+    const sv = save.villages[0];
+    sv.buildings = [
+        { id: 'h', type: 'town_hall', x: 10, y: 10, hp: 320, progress: 40, constructed: true, ruined: false },
+        { id: 'a', type: 'house', x: 11, y: 10, hp: 120, progress: 28, constructed: true, ruined: false },
+        { id: 'b', type: 'house', x: 12, y: 10, hp: 120, progress: 28, constructed: true, ruined: false },
+        { id: 'f', type: 'farm', x: 20, y: 20, hp: 80, progress: 24, constructed: true, ruined: false },
+        { id: 't', type: 'watchtower', x: 21, y: 21, hp: 180, progress: 38, constructed: true, ruined: false },
+    ].map((b, i) => ({ ...b, id: 9000 + i }));
+    save.version = 5;
+    for (const e of save.entities) { e.homeBuildingId = null; e.workBuildingId = null; }
+    const w2 = new World(40, 40, 16);
+    const ai2 = new AISystem(w2, null);
+    SaveManager.deserialize(fakeEngine(w2, ai2), save);
+    const bs = ai2.villages[0].buildings;
+    const byType = (t, i = 0) => bs.filter((b) => b.type === t)[i];
+    assert.strictEqual(byType('town_hall').legacy1x1, true, 'hall overlapping the house anchors stays 1x1');
+    assert.strictEqual(byType('house', 0).legacy1x1, true, 'house whose 2x2 covers its neighbour stays 1x1');
+    assert.strictEqual(byType('house', 1).legacy1x1, false, 'last house of the row has room for its 2x2');
+    assert.strictEqual(byType('farm').legacy1x1, true, 'farm overlapping the tower anchor stays 1x1');
+    assert.strictEqual(byType('watchtower').legacy1x1, false);
+    const seen = new Set();
+    for (const b of bs) for (const k of footprintKeys(b)) {
+        assert.ok(!seen.has(k), `no overlap after load (${k})`);
+        seen.add(k);
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w2.getTile(x, y).buildingId, b.id, `tile ${k} indexed after load`);
+    }
+    // v6 round trip keeps legacy flags; rebuilding a legacy ruin restores its footprint once there is room
+    const resaved = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(w2, ai2))));
+    assert.strictEqual(resaved.version, SAVE_VERSION);
+    const flags = resaved.villages[0].buildings.map((b) => Boolean(b.legacy1x1));
+    assert.deepStrictEqual(flags, [true, true, false, true, false]);
+    const w3 = new World(40, 40, 16);
+    const ai3 = new AISystem(w3, null);
+    SaveManager.deserialize(fakeEngine(w3, ai3), resaved);
+    assert.deepStrictEqual(ai3.villages[0].buildings.map((b) => b.legacy1x1), flags);
+    const v3 = ai3.villages[0];
+    const farm3 = v3.buildings.find((b) => b.type === 'farm');
+    const tower3 = v3.buildings.find((b) => b.type === 'watchtower');
+    v3.buildings.splice(v3.buildings.indexOf(tower3), 1);
+    ai3.step(0.05);
+    farm3.takeDamage(1e6);
+    farm3.resetForRebuild();
+    assert.ok(restoreLegacyFootprint(w3, farm3), 'rebuilt farm takes its full 3x3');
+    assert.strictEqual(farm3.legacy1x1, false);
+    assert.strictEqual(w3.getTile(22, 22).buildingId, farm3.id);
 });
 
 console.log('\n=== SPRITE PIPELINE ===');
