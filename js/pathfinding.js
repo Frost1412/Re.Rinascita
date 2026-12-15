@@ -66,12 +66,36 @@ export function isBuildingBlocked(world, tx, ty) {
 }
 
 /**
+ * A* cost of a burning tile for non-fireproof walkers: steep enough that a detour of up to ~40 tiles
+ * is preferred (Entity._stepDirect also refuses to step into flames, so a route through fire only
+ * stands when there is no way round within the node budget, and then waits for the fire to die).
+ */
+export const BURNING_TILE_COST = 40;
+
+/**
  * Movement cost multiplier for natural pathing preferences.
  */
+
 function tileCost(world, tx, ty, fireImmune, canSail, options = null) {
     const tile = world.getTile(tx, ty);
     if (!tile) return 999;
     if (canSail === SWIM_ONLY) return tile.isWater() ? 1.0 : 999;
+    // Fire first: a burning road or bridge is still a fire (paved tiles used to mask it).
+    if (tile.isBurning && !fireImmune) return BURNING_TILE_COST;
+    // Danger map (god-power impact zones, see AISystem.addDanger): steep extra cost near the centre.
+    let extra = 0;
+    const zones = options?.dangerZones;
+    if (zones && zones.length > 0 && !fireImmune) {
+        for (let i = 0; i < zones.length; i++) {
+            const z = zones[i];
+            const d = Math.hypot(tx + 0.5 - z.x, ty + 0.5 - z.y);
+            if (d < z.r) extra += 8 * (1 - d / z.r);
+        }
+    }
+    return baseTileCost(tile, fireImmune, canSail, options) + extra;
+}
+
+function baseTileCost(tile, fireImmune, canSail, options) {
     if (tile.hasStilts) return 0.85; // Bridges & coastal piers allow smooth dry crossing!
     if (tile.paved >= 2) return 0.72; // Paved stone/brick boulevards speed up citizens!
     if (tile.paved === 1) return 0.85;
@@ -81,8 +105,12 @@ function tileCost(world, tx, ty, fireImmune, canSail, options = null) {
     if (tile.type === TileType.MOUNTAIN) return 2.1;
     if (tile.type === TileType.SNOW) return 1.5;
     if (tile.type === TileType.LAVA) return fireImmune ? 1.0 : 999;
-    if (tile.isBurning) return fireImmune ? 1.0 : 4.0;
     return 1.0;
+}
+
+/** True if a non-fire-immune unit should not step onto this tile when it has a choice (burning). */
+export function isTileOnFire(world, tx, ty) {
+    return Boolean(world.getTile(tx, ty)?.isBurning);
 }
 
 /**
@@ -103,7 +131,8 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
     if (Math.abs(goalX - startX) <= 2 && Math.abs(goalY - startY) <= 2) {
         const midX = Math.floor((startX + goalX) * 0.5);
         const midY = Math.floor((startY + goalY) * 0.5);
-        if (isTileWalkable(world, goalX, goalY, fireImmune, canSail) && isTileWalkable(world, midX, midY, fireImmune, canSail)) {
+        const fireFree = fireImmune || (!isTileOnFire(world, goalX, goalY) && !isTileOnFire(world, midX, midY)) || isTileOnFire(world, startX, startY);
+        if (fireFree && isTileWalkable(world, goalX, goalY, fireImmune, canSail) && isTileWalkable(world, midX, midY, fireImmune, canSail)) {
             return [{ x: goalX + 0.5, y: goalY + 0.5 }];
         }
     }

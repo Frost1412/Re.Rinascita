@@ -1731,8 +1731,10 @@ test('H13 Workers ignore unreachable threats, give up hitless fights and leave D
         ai._removeEntity(kraken);
 
         // Give-up timer: a foe that is never hit is dropped after ~6 s and ignored for a while.
+        // (A4: a lone civilian now runs from a wolf instead of fighting it, so a soldier is used here.)
         const wolf = ai.spawnEntity('wolf', 12.5, 20.5);
         const g = adult(ai, 'human', 8.5, 20.5, v.id);
+        g.role = 'soldier';
         g.state = 'defend';
         g.target = { kind: 'entity', entityId: wolf.id, x: wolf.x, y: wolf.y };
         g.stateTimer = 99;
@@ -1757,7 +1759,8 @@ test('H13 Workers ignore unreachable threats, give up hitless fights and leave D
         s.hunger = 92;
         tick(ai, s);
         assert.strictEqual(s.state, 'rest');
-        assert.strictEqual(s.memory.restReason, 'eat');
+        // A4: facing a wolf she cannot beat alone she eats in a shelter instead of at home.
+        assert.ok(['eat', 'shelter'].includes(s.memory.restReason), s.memory.restReason);
     });
 });
 
@@ -3238,6 +3241,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./npcAiA1.mjs')).default(test);
 (await import('./npcAiA2.mjs')).default(test);
 (await import('./npcAiA3.mjs')).default(test);
+(await import('./npcAiA4.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

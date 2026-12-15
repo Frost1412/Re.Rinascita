@@ -16,6 +16,43 @@ import { simRandom, nextSimId } from './simContext.js';
 /** Starter territory radius around the Town Hall (was 3 before multi-tile footprints). */
 const INITIAL_CLAIM_RADIUS = 5;
 
+/**
+ * Hard era gates (bypassed only by the Fast Evolution law): population and stock needed to enter
+ * each tier, on top of the knowledge cost and the iconic buildings of getMissingBuildingsForNextTier.
+ */
+export const TECH_GATE_REQUIREMENTS = Object.freeze({
+    2: Object.freeze({ pop: 8, wood: 20, stone: 10 }),
+    3: Object.freeze({ pop: 14, wood: 35, stone: 22, iron: 4 }),
+    4: Object.freeze({ pop: 22, stone: 40, iron: 10, gold: 6 }),
+    5: Object.freeze({ pop: 30, iron: 18, gold: 12, crystal: 4 }),
+    6: Object.freeze({ pop: 40, iron: 25, gold: 18, crystal: 10 }),
+});
+
+/** Ores a village digs from resource nodes (stone comes from mountain rock / a mine). */
+export const ORE_KINDS = Object.freeze(['iron', 'gold', 'crystal']);
+
+/** Radius of the village's resource survey (ore nodes, quarry rock, nearest forest). */
+const SURVEY_RADIUS = 26;
+/** Seconds between two resource surveys of a village. */
+const SURVEY_SECONDS = 10;
+/** Job claims lose this much score per tile between the worker and the job. */
+export const JOB_DISTANCE_WEIGHT = 1.2;
+/** Buildings the era-gate stone / wood reserve never blocks while the village is at war. */
+const DEFENSIVE_BUILDINGS = new Set([BuildingType.WATCHTOWER, BuildingType.WALL, BuildingType.TURRET, BuildingType.BARRACKS, BuildingType.KEEP, BuildingType.PRISM_WALL]);
+
+/** Tile offsets within SURVEY_RADIUS sorted nearest-first (ring scans from a village centre). */
+const RING_OFFSETS = (() => {
+    const out = [];
+    for (let dy = -SURVEY_RADIUS; dy <= SURVEY_RADIUS; dy++) {
+        for (let dx = -SURVEY_RADIUS; dx <= SURVEY_RADIUS; dx++) {
+            const d = Math.hypot(dx, dy);
+            if (d <= SURVEY_RADIUS) out.push({ dx, dy, d });
+        }
+    }
+    out.sort((a, b) => a.d - b.d || a.dy - b.dy || a.dx - b.dx);
+    return Object.freeze(out);
+})();
+
 export class Village {
     /**
      * @param {string} raceId
@@ -351,13 +388,11 @@ export class Village {
         const r = this.resources;
         const nextTier = this.techLevel + 1;
         if (!fast) {
-            const canAdvance =
-                nextTier === 2 ? (this.population >= 8 && r.wood >= 20 && r.stone >= 10) :
-                nextTier === 3 ? (this.population >= 14 && r.wood >= 35 && r.stone >= 22 && r.iron >= 4) :
-                nextTier === 4 ? (this.population >= 22 && r.stone >= 40 && r.iron >= 10 && r.gold >= 6) :
-                nextTier === 5 ? (this.population >= 30 && r.iron >= 18 && r.gold >= 12 && r.crystal >= 4) :
-                nextTier === 6 ? (this.population >= 40 && r.iron >= 25 && r.gold >= 18 && r.crystal >= 10) :
-                true;
+            const req = TECH_GATE_REQUIREMENTS[nextTier] || {};
+            let canAdvance = this.population >= (req.pop || 0);
+            for (const k of ['wood', 'stone', 'iron', 'gold', 'crystal']) {
+                if ((r[k] || 0) < (req[k] || 0)) canAdvance = false;
+            }
             if (!canAdvance) return blocked();
             const missingBld = this.getMissingBuildingsForNextTier();
             if (missingBld.length > 0) return blocked();
@@ -376,6 +411,59 @@ export class Village {
         const node = this.techNode;
         world?.logEvent('tech', 'event.tech', `${this.name} → ${node.names.en}`);
         return true;
+    }
+
+    /**
+     * What blocks the next tech tier (cached per tick): `short` maps each resource (and 'pop') to its
+     * deficit against the era gate plus the wood / stone the missing gate buildings still cost (a
+     * blueprint already placed is paid for); `reserve` is that wood / stone total, which the build
+     * planner keeps back from buildings the gate does not need; `missing` lists the gate buildings.
+     */
+    getGateNeeds(tick = null) {
+        if (tick !== null && this._gateCache && this._gateCache.tick === tick) return this._gateCache.needs;
+        const needs = { tier: this.techLevel + 1, short: {}, missing: [], reserve: { wood: 0, stone: 0 } };
+        if (this.techLevel < MAX_TECH_TIER) {
+            const req = TECH_GATE_REQUIREMENTS[needs.tier] || {};
+            needs.missing = this.getMissingBuildingsForNextTier();
+            let wood = req.wood || 0;
+            let stone = req.stone || 0;
+            for (const bt of needs.missing) {
+                if (this.countBuildings(bt) > this.countActive(bt)) continue; // blueprint / ruin already paid
+                const c = BUILDING_DEFS[bt]?.cost;
+                if (c) {
+                    wood += c.wood || 0;
+                    stone += c.stone || 0;
+                }
+            }
+            needs.reserve = { wood, stone };
+            const want = { wood, stone, iron: req.iron || 0, gold: req.gold || 0, crystal: req.crystal || 0 };
+            for (const [k, v] of Object.entries(want)) {
+                const d = v - (this.resources[k] || 0);
+                if (d > 0) needs.short[k] = d;
+            }
+            if (req.pop && this.population < req.pop) needs.short.pop = req.pop - this.population;
+        }
+        if (tick !== null) this._gateCache = { tick, needs };
+        return needs;
+    }
+
+    /**
+     * Resource survey around the centre (refreshed every SURVEY_SECONDS of village time): the nearest
+     * ore nodes of each kind, mountain rock to quarry and standing forest, each nearest-first.
+     */
+    getResourceSurvey(world, now = 0) {
+        if (this._survey && now - this._survey.at < SURVEY_SECONDS) return this._survey;
+        const out = { at: now, iron: [], gold: [], crystal: [], rock: [], forest: [] };
+        for (let i = 0; i < RING_OFFSETS.length; i++) {
+            const o = RING_OFFSETS[i];
+            const t = world.getTile(this.centerX + o.dx, this.centerY + o.dy);
+            if (!t || t.blocked || t.isBurning) continue;
+            if (t.resource && out[t.resource] && out[t.resource].length < 6) out[t.resource].push({ x: t.x, y: t.y });
+            else if (t.type === TileType.MOUNTAIN && !t.resource && out.rock.length < 6) out.rock.push({ x: t.x, y: t.y });
+            else if (t.type === TileType.FOREST && out.forest.length < 8) out.forest.push({ x: t.x, y: t.y });
+        }
+        this._survey = out;
+        return out;
     }
 
     /** Upgrades obsolete buildings whose era policy is 'upgrade' into their successor architecture. */
@@ -631,22 +719,33 @@ export class Village {
         const turrets = this.countBuildings(BuildingType.TURRET);
         const style = RACES[this.race]?.buildStyle || 'balanced';
 
-        const canBuildNow = (bt) => {
+        // Stock reserved for the next era gate (its resources plus the gate buildings still to pay
+        // for): other buildings may only spend what lies above it, so stone is not frittered away on
+        // towers and walls while the tier stalls on it. Essentials and gate buildings ignore it.
+        const gate = this.getGateNeeds();
+        const eraMissing = gate.missing;
+        const atWar = this.isAtWar();
+        const canBuildNow = (bt, essential = false) => {
             if (!isBuildingAllowedInTier(bt, this.techLevel)) return false;
             const d = BUILDING_DEFS[bt];
-            return Boolean(d && this.resources.wood >= d.cost.wood && this.resources.stone >= d.cost.stone);
+            if (!d || this.resources.wood < d.cost.wood || this.resources.stone < d.cost.stone) return false;
+            if (essential || eraMissing.includes(bt)) return true;
+            // At war, defences are never held back for the next era.
+            if (atWar && DEFENSIVE_BUILDINGS.has(bt)) return true;
+            const stoneLeft = this.resources.stone - d.cost.stone;
+            const woodLeft = this.resources.wood - d.cost.wood;
+            return (d.cost.stone <= 0 || stoneLeft >= gate.reserve.stone) && (d.cost.wood <= 0 || woodLeft >= gate.reserve.wood);
         };
 
         let desired = null;
         // 1. Essential housing & food first so population keeps growing cleanly
-        if (this.population >= this.maxPop - 1 && houses < Math.max(4, Math.ceil(this.population / 2.5)) && canBuildNow(BuildingType.HOUSE)) {
+        if (this.population >= this.maxPop - 1 && houses < Math.max(4, Math.ceil(this.population / 2.5)) && canBuildNow(BuildingType.HOUSE, true)) {
             desired = BuildingType.HOUSE;
-        } else if (farms < Math.max(1, Math.floor(this.population / 5)) && canBuildNow(BuildingType.FARM)) {
+        } else if (farms < Math.max(1, Math.floor(this.population / 5)) && canBuildNow(BuildingType.FARM, true)) {
             desired = BuildingType.FARM;
         }
 
         // 2. Era-advancement required buildings (NEVER blocked by higher-tier race buildings!)
-        const eraMissing = this.getMissingBuildingsForNextTier();
         if (!desired && eraMissing.length > 0 && this.population >= 3) {
             for (const pick of eraMissing) {
                 if (canBuildNow(pick)) {
@@ -751,7 +850,9 @@ export class Village {
         }
 
         // v21.0: Guard fallback legacy picks so an ineligible building NEVER blocks the 90-building pool below!
-        if (desired && !canBuildNow(desired)) {
+        // (Step-1 essentials keep their reserve exemption.)
+        const essentialPick = desired === BuildingType.HOUSE || desired === BuildingType.FARM;
+        if (desired && !canBuildNow(desired, essentialPick)) {
             desired = null;
         }
 
@@ -761,8 +862,7 @@ export class Village {
                 if (bt === BuildingType.BRIDGE || bt === BuildingType.TOWN_HALL) return false;
                 if (!isBuildingAllowedInTier(bt, this.techLevel)) return false;
                 if ((bt === BuildingType.HARBOR || bt === BuildingType.FISHING_HUT || bt === BuildingType.SHIPYARD || bt === BuildingType.DOCKYARD || bt === BuildingType.GRAND_PIER) && !this._hasCoastTile(world)) return false;
-                const d = BUILDING_DEFS[bt];
-                if (!d || this.resources.wood < d.cost.wood || this.resources.stone < d.cost.stone) return false;
+                if (!canBuildNow(bt)) return false;
                 return this.countBuildings(bt) < (bt === BuildingType.HOUSE ? 8 : 1);
             });
             if (eligible.length > 0) {
@@ -1155,14 +1255,41 @@ export class Village {
         return out;
     }
 
-    /** Rebuilds the village's concrete priority-sorted Task Board (no duplicate dogpiling!). */
+    /**
+     * Rebuilds the village's concrete priority-sorted Task Board (no duplicate dogpiling!). Jobs are
+     * collected, sorted by priority and the top 24 kept. Besides construction, food and forestry it
+     * issues: firefighting at burning tiles in and around town, healing for wounded / infected
+     * members, and mining / quarrying for whatever blocks the next era gate (stone, iron, gold...).
+     */
     refreshTaskBoard(world, ai = null) {
+        const sim = ai && typeof ai.getEntity === 'function' ? ai : null;
         const jobs = [];
-        const addJob = (kind, x, y, priority, buildingId = null, targetEntityId = null) => {
-            if (jobs.length >= 24) return;
-            jobs.push({ id: this._nextJobId++, kind, x, y, priority, assigneeId: null, buildingId, targetEntityId });
+        const addJob = (kind, x, y, priority, buildingId = null, targetEntityId = null, extra = null) => {
+            const j = { id: this._nextJobId++, kind, x, y, priority, assigneeId: null, buildingId, targetEntityId };
+            if (extra) Object.assign(j, extra);
+            jobs.push(j);
         };
         const d = this.activeDecree;
+        const now = sim ? sim.aiTick * 0.05 : 0;
+
+        // 0. Fire in town: firefighters beat out / douse burning tiles nearest the buildings first.
+        if (world.burningTiles?.size > 0) {
+            const urbanR = this.getUrbanRadius() + 3;
+            const fires = [];
+            let seen = 0;
+            for (const t of world.burningTiles) {
+                if (++seen > 600) break;
+                const dd = Math.hypot(t.x - this.centerX, t.y - this.centerY);
+                if (dd > urbanR) continue;
+                const nearBld = t.buildingId != null || t.paved > 0;
+                fires.push({ t, score: dd - (nearBld ? 6 : 0) });
+            }
+            fires.sort((a, b) => a.score - b.score);
+            for (const f of fires.slice(0, 5)) {
+                const nearBld = f.t.buildingId != null || f.t.paved > 0;
+                addJob('firefight', f.t.x + 0.5, f.t.y + 0.5, nearBld ? 99 : 91);
+            }
+        }
 
         // 1. Blueprint construction & rebuilding burned ruins (highest during expand_realm)
         for (const b of this.buildings) {
@@ -1176,6 +1303,7 @@ export class Village {
         // 2. Sustainable Forestry: if forest reserve < 14 trees, STOP cutting & issue replant_tree jobs!
         const scanR = Math.min(24, this.getUrbanRadius());
         const forestReserve = this.getForestReserveCount(world);
+        const gate = this.getGateNeeds(sim ? sim.aiTick : null);
         if (forestReserve < 14) {
             let plantJobs = 0;
             for (const key of this.tiles) {
@@ -1187,17 +1315,11 @@ export class Village {
                 addJob('replant_tree', tx + 0.5, ty + 0.5, 92);
                 plantJobs++;
             }
-        } else if (this.resources.wood < 40) {
-            let woodJobs = 0;
-            for (let dy = -scanR; dy <= scanR && woodJobs < 4; dy += 2) {
-                for (let dx = -scanR; dx <= scanR && woodJobs < 4; dx += 2) {
-                    const t = world.getTile(this.centerX + dx, this.centerY + dy);
-                    if (t && t.type === TileType.FOREST) {
-                        addJob('chop_wood', t.x + 0.5, t.y + 0.5, this.resources.wood < 18 ? 96 : 82);
-                        woodJobs++;
-                    }
-                }
-            }
+        } else if (this.resources.wood < 40 || gate.short.wood) {
+            // Nearest standing trees first (ring scan from the centre).
+            const survey = this.getResourceSurvey(world, now);
+            const woodPrio = this.resources.wood < 18 || gate.short.wood ? 96 : 82;
+            for (const t of survey.forest.slice(0, 4)) addJob('chop_wood', t.x + 0.5, t.y + 0.5, woodPrio);
         }
         // 3. Food / Farms / Fishing Huts + Wild Foraging fallback (prevents famine even before Farms exist!)
         if (d === 'survive_famine' || this.resources.food < Math.max(24, this.population * 3.5)) {
@@ -1221,8 +1343,8 @@ export class Village {
         }
         // 3b. Sustainable Hunting & Wildlife Conservation Lock (< 4 nearby wild game locks hunting & tends Corrals!)
         const needMeat = (this.resources.meat ?? 0) < 20 || this.resources.food < Math.max(24, this.population * 3.5);
-        if (ai && needMeat) {
-            const wildGame = this.getWildGame(ai, 24);
+        if (sim && needMeat) {
+            const wildGame = this.getWildGame(sim, 24);
             const huntFloor = this.race === 'elf' ? 7 : 4;
             if (wildGame.length >= huntFloor) {
                 for (let hi = 0; hi < Math.min(2, wildGame.length); hi++) {
@@ -1237,46 +1359,90 @@ export class Village {
                 }
             }
         }
-        // 4. Known Scout ore nodes (throttled when iron & gold are already abundant so workers don't hoard 3000 iron!)
+        // 4. Era-gate economy: dig whatever blocks the next tier, nearest deposits first. Ores come
+        // from surveyed nodes (and scout reports); stone from a working mine or quarried mountain rock.
+        const survey = this.getResourceSurvey(world, now);
+        const mine = this.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.MINE || b.type === BuildingType.QUARRY));
+        for (const kind of ORE_KINDS) {
+            if (!gate.short[kind]) continue;
+            let n = 0;
+            for (const node of survey[kind]) {
+                if (n >= 2) break;
+                addJob('mine_ore', node.x + 0.5, node.y + 0.5, 90, null, null, { resourceType: kind });
+                n++;
+            }
+            if (n === 0 && mine && kind === 'iron') {
+                const md = buildingDoorPoint(mine);
+                addJob('mine_ore', md.x, md.y, 89, mine.id, null, { resourceType: 'iron' });
+            }
+        }
+        if (gate.short.stone || this.resources.stone < 16) {
+            const prio = gate.short.stone ? 88 : 70;
+            if (mine) {
+                const md = buildingDoorPoint(mine);
+                addJob('quarry', md.x, md.y, prio + 1, mine.id, null, { resourceType: 'stone' });
+            }
+            for (const rock of survey.rock.slice(0, 2)) addJob('quarry', rock.x + 0.5, rock.y + 0.5, prio, null, null, { resourceType: 'stone' });
+        }
+        // Known Scout ore nodes (throttled when iron & gold are already abundant so workers don't hoard 3000 iron!)
         if (this.resources.iron < 110 || this.resources.gold < 70 || this.resources.crystal < 25) {
             for (const n of this.knownNodes.slice(0, 4)) {
                 if (n.kind === 'gold' || n.kind === 'iron' || n.kind === 'crystal') {
-                    addJob('mine_ore', n.x + 0.5, n.y + 0.5, d === 'prepare_war' && n.kind === 'iron' ? 85 : 64);
+                    addJob('mine_ore', n.x + 0.5, n.y + 0.5, d === 'prepare_war' && n.kind === 'iron' ? 85 : 64, null, null, { resourceType: n.kind });
                 }
             }
         }
-        // 4. Knowledge / Research sites
-        const studyBld = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY || b.type === BuildingType.OBSERVATORY));
+        // 5. Knowledge / Research sites
+        const studyBld = this.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY || b.type === BuildingType.OBSERVATORY || b.type === BuildingType.UNIVERSITY));
         for (const s of studyBld.slice(0, 3)) {
             const sd = buildingDoorPoint(s);
-            addJob('study', sd.x, sd.y, d === 'golden_renaissance' ? 86 : 56);
+            addJob('study', sd.x, sd.y, d === 'golden_renaissance' ? 86 : 56, s.id);
         }
-        // 5. Security patrol posts
+        // 6. Security patrol posts
         const posts = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.BARRACKS || b.type === BuildingType.TURRET));
         for (const p of posts.slice(0, 3)) {
             const pd = buildingDoorPoint(p);
             addJob('patrol', pd.x, pd.y, (d === 'prepare_war' || d === 'crisis_defense' || d === 'total_war') ? 90 : 48);
         }
-        // 6. Healing at Hospital / Temple
-        const healBld = this.buildings.find((b) => b.constructed && (b.type === BuildingType.HOSPITAL || b.type === BuildingType.TEMPLE));
-        if (healBld) {
+        // 7. Healing: one job per patient (infected first, then the badly wounded), plus the old
+        // standing post at a Hospital / Temple.
+        const members = this._members || (sim ? sim.entities.filter((e) => e.villageId === this.id && e.isAlive()) : []);
+        const patients = [];
+        for (const m of members) {
+            if (!m.isAlive() || m.onVesselId != null) continue;
+            if (m.infected) patients.push({ m, prio: 93 });
+            else if (m.hp < m.maxHp * 0.6 && m.state !== 'defend') patients.push({ m, prio: 62 });
+        }
+        patients.sort((a, b) => b.prio - a.prio || a.m.hp / a.m.maxHp - b.m.hp / b.m.maxHp);
+        for (const p of patients.slice(0, 4)) addJob('heal', p.m.x, p.m.y, p.prio, null, p.m.id);
+        const healBld = this.buildings.find((b) => b.constructed && !b.ruined && (b.type === BuildingType.HOSPITAL || b.type === BuildingType.TEMPLE || b.type === BuildingType.APOTHECARY));
+        if (healBld && patients.length === 0) {
             const hd = buildingDoorPoint(healBld);
-            addJob('heal', hd.x, hd.y, d === 'crisis_defense' ? 88 : 44);
+            addJob('heal', hd.x, hd.y, d === 'crisis_defense' ? 88 : 44, healBld.id);
         }
 
         jobs.sort((a, b) => b.priority - a.priority);
-        this.taskBoard = jobs;
+        this.taskBoard = jobs.length > 24 ? jobs.slice(0, 24) : jobs;
     }
 
-    /** Exclusively assigns the highest-priority unassigned job matching entity's profession. */
+    /**
+     * Exclusively assigns the best unassigned job for `entity`: priority, +35 for its profession's
+     * kinds, minus JOB_DISTANCE_WEIGHT per tile of travel (no marching across the map past a closer
+     * job). Jobs whose site the entity recently gave up on (skip list) are passed over.
+     */
     claimJob(entity, preferredKinds = []) {
         let best = null;
         let bestScore = -Infinity;
+        const prefs = Array.isArray(preferredKinds) ? preferredKinds : [];
         for (let i = 0; i < this.taskBoard.length; i++) {
             const j = this.taskBoard[i];
             if (j.assigneeId !== null && j.assigneeId !== entity.id) continue;
-            const bonus = Array.isArray(preferredKinds) && preferredKinds.includes(j.kind) ? 35 : 0;
-            const score = j.priority + bonus;
+            if (entity._isSkippedTarget && entity._isSkippedTarget(`t:${Math.floor(j.x)},${Math.floor(j.y)}`)) continue;
+            const bonus = prefs.includes(j.kind) ? 35 : 0;
+            const travel = Number.isFinite(entity.x) ? Math.min(60, Math.hypot(j.x - entity.x, j.y - entity.y)) : 0;
+            // A patrol post is a place to walk to: the one already underfoot is not worth claiming.
+            if (j.kind === 'patrol' && travel < 4) continue;
+            const score = j.priority + bonus - travel * JOB_DISTANCE_WEIGHT;
             if (score > bestScore) {
                 bestScore = score;
                 best = j;

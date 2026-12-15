@@ -38,7 +38,9 @@ const PRESET_IDS = new Set(WORLD_PRESETS.map((p) => p.id));
 const UNIT_CLASSES = new Set(Object.values(CombatClass));
 const VESSEL_KINDS = new Set(['fishing', 'trader', 'expedition', 'ferry', 'warship']);
 const VESSEL_STATES = new Set(['docked', 'boarding', 'outbound', 'returning']);
-const REST_REASONS = new Set(['sleep', 'eat', 'heal', 'flee', 'routed']);
+// 'shelter' (from a monster) and 'quarantine' (plague) since A4; a loaded shelter without its saved
+// monster simply ends on the next update.
+const REST_REASONS = new Set(['sleep', 'eat', 'heal', 'flee', 'routed', 'shelter', 'quarantine']);
 const DEFAULT_RESOURCE_AMOUNT = 4;
 
 /** Village constructor only needs getTile/markDirty; a stub keeps it from claiming live tiles. */

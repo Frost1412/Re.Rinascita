@@ -327,8 +327,33 @@ export function routeCrossesDeepWater(world, ax, ay, bx, by) {
     return false;
 }
 
+/** Recent tactics a village remembers (newest last) and the repeat penalty by recency (newest first). */
+export const TACTIC_MEMORY = 4;
+const TACTIC_REPEAT_PENALTY = Object.freeze([24, 14, 7, 3]);
+
 /**
- * Context-aware offensive tactic picker: chooses among the 5 unique tactics of the attacker's race!
+ * Records how a campaign wave with `tacticId` ended ('win' = city taken, 'loss' = wave broken or
+ * stalled out, null = called off): keeps the village's recent-tactic memory (lastTacticId and
+ * tacticHistory) and a small per-tactic win/loss tally the picker learns from.
+ */
+export function recordTacticOutcome(village, tacticId, outcome = null) {
+    if (!village || !tacticId) return;
+    village.lastTacticId = tacticId;
+    const hist = Array.isArray(village.tacticHistory) ? village.tacticHistory : (village.tacticHistory = []);
+    hist.push(tacticId);
+    if (hist.length > TACTIC_MEMORY) hist.splice(0, hist.length - TACTIC_MEMORY);
+    if (outcome === 'win' || outcome === 'loss') {
+        const rec = (village.tacticRecord ||= {});
+        const r = (rec[tacticId] ||= { win: 0, loss: 0 });
+        r[outcome]++;
+    }
+}
+
+/**
+ * Context-aware offensive tactic picker: chooses among the 5 unique tactics of the attacker's race.
+ * Score = random flair (0..14) + situational fit (sea crossing, enemy towers / walls, capital,
+ * numbers) + a little learning from past wins / losses, minus a repeat penalty that fades over the
+ * last TACTIC_MEMORY waves, so a race cycles through its repertoire instead of one favourite.
  */
 export function chooseOffensiveTactic(village, targetVillage, ai, lastTacticId = null) {
     const pool = RACE_TACTIC_IDS[village.race] || RACE_TACTIC_IDS[RaceId.HUMAN];
@@ -346,11 +371,18 @@ export function chooseOffensiveTactic(village, targetVillage, ai, lastTacticId =
     ).length;
     const crossesSea = routeCrossesDeepWater(ai.world, village.centerX, village.centerY, targetVillage.centerX, targetVillage.centerY);
 
+    const hist = Array.isArray(village.tacticHistory) ? village.tacticHistory : [];
+    const recent = hist.length > 0 ? hist : (lastTacticId ? [lastTacticId] : []);
     let best = allowed[0];
     let bestScore = -Infinity;
     for (const tac of allowed) {
         let score = 10 + simRandom() * 14;
-        if (lastTacticId && tac.id === lastTacticId) score -= 18; // Adapt tactic between waves!
+        // Adapt between waves: the newer the use, the bigger the penalty.
+        for (let k = 0; k < recent.length; k++) {
+            if (recent[recent.length - 1 - k] === tac.id) score -= TACTIC_REPEAT_PENALTY[k] ?? 0;
+        }
+        const rec = village.tacticRecord?.[tac.id];
+        if (rec) score += Math.max(-8, Math.min(8, (rec.win - rec.loss) * 3));
         if (crossesSea && tac.preferNaval) score += 28;
         if (enemyTowers + enemyWalls >= 2 && (tac.siegeMult || 1) >= 1.6) score += 22;
         if (enemyTowers >= 2 && (tac.towerResist || 0) >= 0.3) score += 14;
@@ -399,6 +431,31 @@ export function chooseDefensiveDoctrine(village, attackers, defenders, ai) {
     return ratio < 0.6 ? DEFENSIVE_DOCTRINES.guerrilla_harass : DEFENSIVE_DOCTRINES.fortress_stand;
 }
 
+
+/**
+ * Defence against monsters (no war needed). `monsterPow` is the summed threat power of the beasts
+ * near town, `defenderPow` the standing soldiers', `levyPow` what drafting up to MONSTER_MAX_DRAFT of
+ * the adult workers would add. Returns the doctrine and the militia power to raise:
+ * - beyond even a full levy -> dispersed_evacuation (shelter, guard the shelters, let towers work);
+ * - soldiers alone too weak -> militia_levy sized to reach MONSTER_ENGAGE_ODDS x the threat;
+ * - otherwise the race's usual stance (counter sally / fortress / guerrilla).
+ */
+export const MONSTER_ENGAGE_ODDS = 1.3;
+export const MONSTER_MAX_DRAFT = 0.6;
+
+export function chooseMonsterDoctrine(village, monsterPow, defenderPow, levyPow) {
+    if (defenderPow + levyPow < monsterPow * 0.8) {
+        return { doctrine: DEFENSIVE_DOCTRINES.dispersed_evacuation, militiaPow: 0, engage: false };
+    }
+    if (defenderPow < monsterPow * MONSTER_ENGAGE_ODDS) {
+        return { doctrine: DEFENSIVE_DOCTRINES.militia_levy, militiaPow: monsterPow * MONSTER_ENGAGE_ODDS - defenderPow, engage: true };
+    }
+    const doctrine =
+        village.race === RaceId.ELF ? DEFENSIVE_DOCTRINES.guerrilla_harass :
+        village.race === RaceId.DWARF ? DEFENSIVE_DOCTRINES.fortress_stand :
+        DEFENSIVE_DOCTRINES.counter_sally;
+    return { doctrine, militiaPow: 0, engage: true };
+}
 
 /**
  * Active coordinated military Campaign (ArmyGroup) belonging to an attacking village.
