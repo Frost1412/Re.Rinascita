@@ -6,9 +6,9 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=30.0';
-import { SaveManager } from './saveManager.js?v=26.0';
-import { I18n } from './i18n.js?v=28.0';
+import { Engine } from './engine.js?v=31.0';
+import { SaveManager } from './saveManager.js?v=31.0';
+import { I18n } from './i18n.js?v=31.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { mountTitleScreen } from './title/titleScreen.js?v=27.0';
@@ -632,6 +632,7 @@ function init() {
                     <div class="insp-row"><span>${t('insp.resources')}</span><strong>${village.resources.wood} / ${village.resources.stone}</strong></div>
                     <div class="insp-row"><span>${t('insp.rare')}</span><strong>${village.resources.iron}/${village.resources.gold}/${village.resources.crystal}</strong></div>
                     <div class="insp-row"><span>${t('insp.food')}</span><strong>${village.resources.food}</strong></div>
+                    <div class="insp-row"><span>${t('insp.meat')}</span><strong>${village.resources.meat ?? 0}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>

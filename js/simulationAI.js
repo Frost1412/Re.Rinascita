@@ -4,7 +4,8 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId } from './race.js';
+import { RACES, RaceId, MEAT_FAUNA_RACES } from './race.js';
+const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
 import { BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
 import { Village } from './village.js';
 import { Entity, EntityState } from './entity.js';
@@ -45,6 +46,9 @@ export class AISystem {
         this.aiTick = 0;
 
         this.maxEntities = 260;
+        this.maxCivilizedEntities = 260;
+        this.maxWildlifeEntities = 96;
+        this._speciesCounts = new Map();
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
         this.familyTimer = 0;
@@ -80,11 +84,43 @@ export class AISystem {
     // Object Lifecycle (single place to add/remove entities, villages, vessels & campaigns)
     // =========================================================================
 
-    /** Adds an entity to the simulation (respects maxEntities); returns it, or null when at the cap. */
+    _getCategoryCounts() {
+        let civilized = 0;
+        let wildlife = 0;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive()) continue;
+            if (e.raceDef?.isCivilized) civilized++;
+            else wildlife++;
+        }
+        return { civilized, wildlife };
+    }
+
+    _canSpawnRace(raceId) {
+        const isCiv = Boolean(RACES[raceId]?.isCivilized);
+        const { civilized, wildlife } = this._getCategoryCounts();
+        if (isCiv) return civilized < this.maxEntities;
+        return wildlife < this.maxWildlifeEntities;
+    }
+
+    _getSpeciesCount(raceId) {
+        if (this._speciesCounts.has(raceId)) return this._speciesCounts.get(raceId);
+        let c = 0;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (e.isAlive() && e.race === raceId) c++;
+        }
+        return c;
+    }
+
+    /** Adds an entity to the simulation (respects split civilized/wildlife budgets); returns it, or null when at the cap. */
     _registerEntity(entity) {
-        if (this.entities.length >= this.maxEntities) return null;
+        if (!this._canSpawnRace(entity.race)) return null;
         this.entities.push(entity);
         this.entityMap.set(entity.id, entity);
+        if (entity.isAlive()) {
+            this._speciesCounts.set(entity.race, (this._speciesCounts.get(entity.race) || 0) + 1);
+        }
         return entity;
     }
 
@@ -97,6 +133,9 @@ export class AISystem {
         const i = index >= 0 && this.entities[index] === entity ? index : this.entities.indexOf(entity);
         if (i >= 0) this.entities.splice(i, 1);
         if (this.entityMap.get(entity.id) === entity) this.entityMap.delete(entity.id);
+        if (this._speciesCounts.has(entity.race)) {
+            this._speciesCounts.set(entity.race, Math.max(0, (this._speciesCounts.get(entity.race) || 1) - 1));
+        }
         for (const s of this.vessels) {
             const k = s.passengers.indexOf(entity.id);
             if (k >= 0) s.passengers.splice(k, 1);
@@ -220,10 +259,13 @@ export class AISystem {
     /** Rebuilds the spatial hash grid once per tick for O(1) bucket lookups. */
     _rebuildSpatialHash() {
         this.spatialGrid.clear();
+        this._speciesCounts.clear();
         const cs = this.cellSize;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
-            if (!e.isAlive() || e.onVesselId != null) continue;
+            if (!e.isAlive()) continue;
+            this._speciesCounts.set(e.race, (this._speciesCounts.get(e.race) || 0) + 1);
+            if (e.onVesselId != null) continue;
             const cx = Math.floor(e.x / cs);
             const cy = Math.floor(e.y / cs);
             const key = (cx << 16) ^ (cy & 0xffff);
@@ -319,6 +361,7 @@ export class AISystem {
         this.vessels = [];
         this.campaigns.clear();
         this.warfareTimer = 0;
+        this._speciesCounts.clear();
         this._buildingSig = null;
         if (this.world?.tiles) syncBuildingTiles(this.world, this.villages);
     }
@@ -449,7 +492,7 @@ export class AISystem {
     /** Spawns a single entity near tile coordinates (tx, ty). */
     spawnEntity(raceId, tx, ty, villageId = null) {
         this._activateContext();
-        if (this.entities.length >= this.maxEntities) return null;
+        if (!this._canSpawnRace(raceId)) return null;
         const def = RACES[raceId];
         if (!def) return null;
 
@@ -592,7 +635,7 @@ export class AISystem {
                     this.world.logEvent('festival', 'event.phoenixRebirth', e.name);
                     continue;
                 }
-                if (e.race === RaceId.SLIME && this.entities.length + newSlimes.length < this.maxEntities) {
+                if (e.race === RaceId.SLIME && this._canSpawnRace(RaceId.SLIME)) {
                     newSlimes.push({ x: e.x + 0.3, y: e.y });
                 }
                 const deadTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
@@ -748,7 +791,7 @@ export class AISystem {
             v.taskTimer = (v.taskTimer ?? 0) + dt;
             if (v.taskTimer >= 1.0) {
                 v.taskTimer = 0;
-                v.refreshTaskBoard(this.world);
+                v.refreshTaskBoard(this.world, this);
             }
 
             // Assign stable professions matching citizen personality
@@ -1125,15 +1168,6 @@ export class AISystem {
                         this.world.markDirty(rt);
                         this.vfx?.spawnBurst((kx + 0.5) * this.world.tileSize, (ky + 0.5) * this.world.tileSize, 3, { color: '#ffd166', minSpeed: 6, maxSpeed: 16, size: 1.5, life: 0.55, gravity: -8 });
                         this.world.logEvent('tech', 'event.oreVein', `${v.name} (${rt.resource})`);
-                    } else if (v.race === RaceId.ORC && this.entities.length < this.maxEntities && v.resources.food < 35) {
-                        // Orc Livestock Breeding: breed sheep/chicken inside territory when meat is needed!
-                        const species = simRandom() < 0.5 ? RaceId.SHEEP : RaceId.CHICKEN;
-                        const baby = this.spawnEntity(species, kx + 0.5, ky + 0.5, null);
-                        if (baby) {
-                            v.resources.food += 5;
-                            this.vfx?.spawnBurst(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 5, maxSpeed: 14, size: 2, life: 0.85, gravity: -18 });
-                            this.world.logEvent('festival', 'event.breeding', `${v.name} (${species})`);
-                        }
                     }
                 }
             }
@@ -1158,7 +1192,7 @@ export class AISystem {
             if (v.growthTimer >= 7.5 / ageGrowth) {
                 v.growthTimer = 0;
                 // Organic family growth handles >= 6 pop; keep starter camp replenishment below 6 so young villages thrive!
-                if (v.population < 6 && v.population < v.maxPop && v.resources.food >= 6 && this.entities.length < this.maxEntities) {
+                if (v.population < 6 && v.population < v.maxPop && v.resources.food >= 6 && this._canSpawnRace(v.race)) {
                     v.resources.food -= 3;
                     this.spawnEntity(v.race, v.centerX + 0.5, v.centerY + 0.5, v.id);
                 }
@@ -1238,6 +1272,8 @@ export class AISystem {
             this.colonizeTimer = 0;
             this._tryOverseasColonization();
             this._spawnAmbientOceanPredators();
+            this._updateWildlifeEcosystem();
+            this._updateCorralRanching();
             this._runEngineeringAndCaravans();
         }
         this._updateVessels(dt);
@@ -1396,6 +1432,204 @@ export class AISystem {
             }
         }
         village.name = `${base} ${Math.floor(11 + simRandom() * 88)}`;
+    }
+
+    /**
+     * v27.0 Self-Sustaining Wildlife Ecosystem:
+     * 1) Natural Herd Reproduction: pairs of mature non-corraled animals breed up to wildCap.
+     * 2) Biome Ecological Floor: ensures meat-bearing fauna never go extinct in late-game empires.
+     */
+    _updateWildlifeEcosystem() {
+        const { wildlife } = this._getCategoryCounts();
+        if (wildlife >= this.maxWildlifeEntities) return;
+
+        // 1. Natural Herd Reproduction
+        let births = 0;
+        for (const rId of MEAT_FAUNA_RACES) {
+            if (births >= 3) break;
+            const def = RACES[rId];
+            if (!def || !this._canSpawnRace(rId)) continue;
+            const count = this._getSpeciesCount(rId);
+            if (count >= (def.wildCap ?? 12) || count < 2) continue;
+
+            const adults = [];
+            for (let i = 0; i < this.entities.length; i++) {
+                const e = this.entities[i];
+                if (!e.isAlive() || e.race !== rId || e.corralId !== null) continue;
+                if (e.age >= e.maxAge * 0.14 && e.age <= e.maxAge * 0.85) adults.push(e);
+            }
+            for (let i = 0; i < adults.length && births < 3; i++) {
+                const a = adults[i];
+                const mate = adults.find((o, idx) => idx > i && dist(a.x, a.y, o.x, o.y) <= 6.5);
+                if (mate && simRandom() < 0.65) {
+                    const bx = Math.max(1.5, Math.min(this.world.width - 1.5, (a.x + mate.x) * 0.5 + (simRandom() - 0.5) * 0.9));
+                    const by = Math.max(1.5, Math.min(this.world.height - 1.5, (a.y + mate.y) * 0.5 + (simRandom() - 0.5) * 0.9));
+                    const baby = this.spawnEntity(rId, bx, by, null);
+                    if (baby) {
+                        baby.age = 0;
+                        births++;
+                        this.vfx?.spawnBurst?.(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 4, 2, { color: '#ff8fab', minSpeed: 4, maxSpeed: 10, size: 1.5, life: 0.6, gravity: -14 });
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 2. Minimum Biome Ecological Floor (repopulates depleted habitats from outer wilds/belts)
+        this._repopulateBiomeFauna();
+    }
+
+    _repopulateBiomeFauna() {
+        const w = this.world;
+        const biomeCounts = {
+            [TileType.GRASS]: 0,
+            [TileType.FOREST]: 0,
+            [TileType.SAND]: 0,
+            [TileType.SNOW]: 0,
+        };
+        for (let y = 2; y < w.height - 2; y += 2) {
+            for (let x = 2; x < w.width - 2; x += 2) {
+                const t = w.getTile(x, y);
+                if (t && biomeCounts[t.type] !== undefined) biomeCounts[t.type]++;
+            }
+        }
+
+        let spawned = 0;
+        for (const rId of MEAT_FAUNA_RACES) {
+            if (spawned >= 4) break;
+            if (!this._canSpawnRace(rId)) break;
+            const def = RACES[rId];
+            if (!def) continue;
+            const primaryBiome = def.favoredBiomes?.[0] ?? TileType.GRASS;
+            if ((biomeCounts[primaryBiome] || 0) < 4) continue;
+
+            const floor = def.wildFloor ?? 4;
+            const cur = this._getSpeciesCount(rId);
+            if (cur >= floor) continue;
+
+            const toSpawn = Math.min(2, floor - cur);
+            for (let n = 0; n < toSpawn && spawned < 4; n++) {
+                let spot = null;
+                // Pass A: Prefer un-paved habitat tiles >= 8 tiles from any Town Hall
+                for (let attempt = 0; attempt < 30; attempt++) {
+                    const tx = 2 + Math.floor(simRandom() * (w.width - 4));
+                    const ty = 2 + Math.floor(simRandom() * (w.height - 4));
+                    const t = w.getTile(tx, ty);
+                    if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
+                    if (this.villages.some((v) => dist(tx, ty, v.centerX, v.centerY) < 8)) continue;
+                    spot = { x: tx, y: ty };
+                    break;
+                }
+                // Pass B: Outer city-belt fallback when empires cover the entire map (e.g. Year 1273!)
+                if (!spot) {
+                    for (let attempt = 0; attempt < 30; attempt++) {
+                        const tx = 2 + Math.floor(simRandom() * (w.width - 4));
+                        const ty = 2 + Math.floor(simRandom() * (w.height - 4));
+                        const t = w.getTile(tx, ty);
+                        if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
+                        spot = { x: tx, y: ty };
+                        break;
+                    }
+                }
+                if (spot) {
+                    const e = this.spawnEntity(rId, spot.x + 0.5, spot.y + 0.5, null);
+                    if (e) {
+                        e.age = e.maxAge * (0.18 + simRandom() * 0.2);
+                        spawned++;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * v27.0 Eternal Corral Ranching (T1 -> T6 across all 4 races):
+     * - Restocks empty corrals with 2 starter breeding animals
+     * - Breeds 1..4 herd members safely inside fence (Orcs +35% faster)
+     * - Sustainably culls mature surplus while ALWAYS preserving >= 2 breeding stock!
+     */
+    _updateCorralRanching() {
+        const speciesByRace = {
+            [RaceId.ORC]:   [RaceId.BOAR, RaceId.SHEEP],
+            [RaceId.HUMAN]: [RaceId.SHEEP, RaceId.CHICKEN],
+            [RaceId.DWARF]: [RaceId.BOAR, RaceId.SHEEP],
+            [RaceId.ELF]:   [RaceId.DEER, RaceId.RABBIT],
+        };
+
+        for (const v of this.villages) {
+            const corrals = v.buildings.filter((b) => b.type === BuildingType.CORRAL && b.constructed && !b.ruined);
+            if (corrals.length === 0) continue;
+
+            const pool = speciesByRace[v.race] || [RaceId.SHEEP, RaceId.CHICKEN];
+            const procBonus = (v.countActive(BuildingType.TANNERY) > 0 || v.countActive(BuildingType.BAKERY) > 0) ? 1.35 : 1.0;
+
+            for (const b of corrals) {
+                const door = buildingDoorPoint(b);
+                const center = buildingCenter(b);
+                const herd = [];
+                for (let i = 0; i < this.entities.length; i++) {
+                    const e = this.entities[i];
+                    if (e.isAlive() && e.corralId === b.id) herd.push(e);
+                }
+
+                // 1. Restock empty corral with 2 starter breeding animals
+                if (herd.length === 0 && v.resources.food >= 8) {
+                    let added = 0;
+                    for (let k = 0; k < 2; k++) {
+                        const sp = pool[k % pool.length];
+                        if (!this._canSpawnRace(sp)) break;
+                        const animal = this.spawnEntity(sp, door.x + (k === 0 ? -0.35 : 0.35), door.y, null);
+                        if (animal) {
+                            animal.corralId = b.id;
+                            animal.age = animal.maxAge * 0.25;
+                            herd.push(animal);
+                            added++;
+                        }
+                    }
+                    if (added > 0) {
+                        v.resources.food = Math.max(0, v.resources.food - 4);
+                        this.world.logEvent('festival', 'event.breeding', `${v.name} (${herd[0].race})`);
+                    }
+                    continue;
+                }
+
+                // 2. Ranch Breeding (capacity 5 per Corral)
+                if (herd.length >= 1 && herd.length < 5) {
+                    const sp = herd[0].race || pool[0];
+                    const breedChance = v.race === RaceId.ORC ? 0.72 : (v.race === RaceId.ELF ? 0.45 : 0.55);
+                    if (this._canSpawnRace(sp) && simRandom() < breedChance) {
+                        const baby = this.spawnEntity(sp, door.x + (simRandom() - 0.5) * 0.6, door.y, null);
+                        if (baby) {
+                            baby.corralId = b.id;
+                            baby.age = 0;
+                            herd.push(baby);
+                            this.vfx?.spawnBurst?.(center.x * this.world.tileSize, center.y * this.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 5, maxSpeed: 14, size: 1.5, life: 0.7, gravity: -16 });
+                        }
+                    }
+                }
+
+                // 3. Sustainable Culling: harvest meat while ALWAYS retaining >= 2 breeding stock!
+                const minKeep = v.race === RaceId.ELF ? 4 : 2;
+                const oldEnough = herd.some((a) => a.age >= a.maxAge * 0.65);
+                const canCull = v.race === RaceId.ELF
+                    ? herd.length >= 5
+                    : (herd.length >= 4 || (herd.length >= minKeep + 1 && oldEnough));
+
+                if (canCull && herd.length > minKeep) {
+                    const sorted = herd.slice().sort((a, b) => b.age - a.age);
+                    const victim = sorted[0];
+                    if (victim) {
+                        const baseYield = RACES[victim.race]?.meatYield ?? 8;
+                        const amt = Math.round(baseYield * procBonus);
+                        this._removeEntity(victim);
+                        v.resources.meat = (v.resources.meat ?? 0) + amt;
+                        v.resources.food += amt;
+                        this.vfx?.spawnText?.(center.x * this.world.tileSize, center.y * this.world.tileSize - 8, `+${amt}🍖`, '#ff9f1c', 1.1);
+                        this.world.logEvent('festival', 'event.ranchHarvest', `${v.name} (+${amt})`, b.x, b.y);
+                    }
+                }
+            }
+        }
     }
 
     _spawnAmbientOceanPredators() {
@@ -1746,7 +1980,7 @@ export class AISystem {
             }
 
             // B) Married couples bear children when housing & food allow (thriving cities grow cleanly!)
-            if (members.length < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
+            if (members.length < v.maxPop && v.resources.food >= 8 && this._canSpawnRace(v.race)) {
                 const coupleA = members.find((m) => {
                     if (m.spouseId === null || m.isElder() || m.hunger >= 72 || m.childrenCount >= 5) return false;
                     const sp = entityById.get(m.spouseId);
@@ -2014,10 +2248,10 @@ export class AISystem {
     /** Balanced inter-race specialty barter trade when two kingdoms hold TRADE_PACT or ALLIED status. */
     _executeSpecialtyBarter(a, b) {
         const giveByRace = {
-            human: ['food', 'gold'],
+            human: ['food', 'meat', 'gold'],
             elf:   ['herb', 'wood'],
             dwarf: ['iron', 'stone'],
-            orc:   ['fish', 'stone'],
+            orc:   ['meat', 'fish', 'stone'],
         };
         const aGive = giveByRace[a.race] || ['food', 'wood'];
         const bGive = giveByRace[b.race] || ['wood', 'stone'];
@@ -2792,7 +3026,15 @@ export class AISystem {
             return true; // prey === null attacks all other species
         };
 
-        if (hostiles(aDef, b.race)) return true;
+        if (hostiles(aDef, b.race)) {
+            if (MEAT_FAUNA_SET.has(b.race)) {
+                if (b.corralId !== null) return false; // Livestock inside a village Corral are guarded from wild predators!
+                if (this.entities.length > 0 && !aDef?.isCivilized && Array.isArray(aDef?.prey) && this._getSpeciesCount(b.race) <= 3) {
+                    return false; // Predator restraint: spare the last 3 wild animals of any meat species!
+                }
+            }
+            return true;
+        }
         // Civilized units retaliate in self-defense against any hostile creature
         if (aDef?.isCivilized && bDef?.isHostile && !bDef.isCivilized) return true;
 

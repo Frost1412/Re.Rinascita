@@ -4,11 +4,11 @@
  */
 
 import { CONFIG, TileType } from './config.js';
-import { World } from './world.js?v=26.0';
+import { World } from './world.js?v=31.0';
 import { Camera } from './camera.js';
 import { Input } from './input.js';
 import { Renderer } from './renderer.js?v=30.0';
-import { AISystem } from './simulationAI.js?v=26.0';
+import { AISystem } from './simulationAI.js?v=31.0';
 import { ParticleSystem } from './vfx.js?v=26.0';
 import { GodPowers } from './godPowers.js?v=26.0';
 import { AudioEngine } from './audio.js?v=26.0';

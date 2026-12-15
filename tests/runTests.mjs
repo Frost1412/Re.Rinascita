@@ -1088,6 +1088,105 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
     assert.notStrictEqual(hungry.workBuildingId, worker2.workBuildingId, 'Load-balanced workplace assignment must spread farmers across both Farms instead of piling into Farm 1');
 });
 
+test('v27.0 Split Wildlife Budget, Eternal Corral Ranching, Real Hunting & Wildlife Conservation Lock', () => {
+    // 1. Corral persists permanently through Tier 6
+    assert.strictEqual(isBuildingAllowedInTier(BuildingType.CORRAL, 1), true);
+    assert.strictEqual(isBuildingAllowedInTier(BuildingType.CORRAL, 6), true, 'CORRAL must remain valid in Tier 6');
+
+    // 2. Independent Wildlife Budget: even when civilized cap (maxEntities) is 100% full, wildlife still spawns!
+    const w = new World(40, 40, 16);
+    for (let y = 0; y < 40; y++) {
+        for (let x = 0; x < 40; x++) {
+            const t = w.getTile(x, y);
+            t.type = (x + y) % 5 === 0 ? TileType.FOREST : TileType.GRASS;
+            t.zoneOwner = null;
+            t.paved = 0;
+        }
+    }
+    const ai = new AISystem(w, new AudioEngine());
+    ai.maxEntities = 4; // Fill civilized cap to 4/4!
+    const v = new Village('human', 20, 20, w);
+    ai.villages.push(v);
+    ai.villageMap.set(v.id, v);
+    for (let i = 0; i < 4; i++) {
+        const c = ai.spawnEntity('human', 20 + i * 0.2, 20, v.id);
+        c.age = c.maxAge * 0.3;
+    }
+    assert.strictEqual(ai.spawnEntity('human', 20, 21, v.id), null, 'Civilized spawn must respect maxEntities cap');
+
+    ai._updateWildlifeEcosystem();
+    const sheep = ai.entities.filter((e) => e.isAlive() && e.race === RaceId.SHEEP);
+    assert.ok(sheep.length > 0, 'Wildlife ecosystem must repopulate sheep even when civilized cap is full');
+
+    // 3. Predator restraint: Wolves spare animals inside a Corral and spare last 3 wild animals
+    const corral = new Building(BuildingType.CORRAL, 16, 16, v.id, true);
+    v.buildings.push(corral);
+    occupyFootprint(w, corral);
+    const penned = ai.spawnEntity(RaceId.SHEEP, 17.5, 17.5, null);
+    penned.corralId = corral.id;
+    const wolf = ai.spawnEntity(RaceId.WOLF, 17, 17, null);
+    assert.strictEqual(ai._isHostilePair(wolf, penned), false, 'Predators must not attack livestock inside a Corral');
+
+    // Remove wild sheep until <= 3 remain, verify Wolves spare the last 3 wild sheep!
+    for (const s of sheep.slice(0, Math.max(0, sheep.length - 2))) ai._removeEntity(s);
+    const wildSheepLeft = ai.entities.find((e) => e.isAlive() && e.race === RaceId.SHEEP && e.corralId === null);
+    if (wildSheepLeft) {
+        assert.strictEqual(ai._isHostilePair(wolf, wildSheepLeft), false, 'Predator restraint must spare last <= 3 wild animals');
+    }
+
+    // 4. Corral sustainable ranching: restocks, breeds, and yields meat while keeping >= 2 breeding stock!
+    ai._removeEntity(penned); // start empty corral
+    v.resources.food = 30;
+    v.resources.meat = 0;
+    ai._updateCorralRanching(); // Restocks 2 starter stock
+    const initialHerd = ai.entities.filter((e) => e.isAlive() && e.corralId === corral.id);
+    assert.strictEqual(initialHerd.length, 2, 'Empty corral must restock 2 breeding stock');
+    for (let cycle = 0; cycle < 8; cycle++) {
+        for (const a of ai.entities) if (a.corralId === corral.id) a.age = a.maxAge * 0.7;
+        ai._updateCorralRanching();
+    }
+    const finalHerd = ai.entities.filter((e) => e.isAlive() && e.corralId === corral.id);
+    assert.ok(v.resources.meat > 0, `Corral ranching must harvest meat sustainably (got ${v.resources.meat})`);
+    assert.ok(finalHerd.length >= 2, `Corral must always retain >= 2 breeding stock (got ${finalHerd.length})`);
+
+    // 5. Wildlife Conservation Lock + Real Hunting: < 4 wild game blocks hunt_game -> tends Corral; >= 4 wild game issues hunt_game and harvests meat!
+    for (const e of ai.entities.slice()) {
+        if (!e.raceDef.isCivilized && e.corralId === null) ai._removeEntity(e);
+    }
+    v.resources.meat = 0;
+    v.resources.food = 10;
+    v.refreshTaskBoard(w, ai);
+    assert.strictEqual(v.taskBoard.some((j) => j.kind === 'hunt_game'), false, 'Conservation lock (< 4 wild game) must block hunt_game');
+    assert.strictEqual(v.taskBoard.some((j) => j.kind === 'tend_corral'), true, 'Conservation lock must issue tend_corral instead');
+
+    for (let i = 0; i < 5; i++) ai.spawnEntity(RaceId.BOAR, 22 + (i % 3), 22 + Math.floor(i / 3), null);
+    v.refreshTaskBoard(w, ai);
+    const huntJob = v.taskBoard.find((j) => j.kind === 'hunt_game');
+    assert.ok(huntJob, 'When >= 4 wild game exist and meat is low, taskBoard must issue hunt_game');
+
+    // Hunter carries meat back to village & SaveManager preserves meat
+    const hunter = ai.entities.find((e) => e.isAlive() && e.villageId === v.id && !e.isChild());
+    const targetBoar = ai.getEntity(huntJob.targetEntityId);
+    hunter.x = targetBoar.x;
+    hunter.y = targetBoar.y;
+    hunter.target = { kind: 'hunt', entityId: targetBoar.id, x: targetBoar.x, y: targetBoar.y };
+    hunter.state = EntityState.DEFEND;
+    hunter.stateTimer = 10;
+    hunter.attackCooldown = 0;
+    for (let step = 0; step < 30; step++) {
+        hunter.update(0.5, ai);
+        if (!targetBoar.isAlive() && v.resources.meat > 0) break;
+    }
+    assert.ok(hunter.inventory.meat > 0 || v.resources.meat > 0, 'Hunter must harvest meat from hunted wild game');
+    const saved = SaveManager.serialize({ world: w, ai, camera: { fitToWorld() {} } });
+    const wLoaded = new World(40, 40, 16);
+    const aiLoaded = new AISystem(wLoaded, new AudioEngine());
+    SaveManager.deserialize({ world: wLoaded, ai: aiLoaded, camera: { fitToWorld() {} } }, JSON.parse(JSON.stringify(saved)));
+    const vLoaded = aiLoaded.villages[0];
+    assert.strictEqual(vLoaded.resources.meat, v.resources.meat, 'SaveManager must preserve village.resources.meat');
+    assert.deepStrictEqual(aiLoaded.checkInvariants(), [], 'Loaded world after v27.0 ranching/hunting must pass all invariants');
+});
+
 // ===================== Lifecycle & invariant regressions (logic-review phase 2) =====================
 
 /** Flat all-grass world with an AISystem and the given villages registered. */

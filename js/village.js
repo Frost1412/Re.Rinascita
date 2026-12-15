@@ -43,6 +43,7 @@ export class Village {
             wood: 16,
             stone: 8,
             food: 24,
+            meat: 0,
             iron: 0,
             gold: 0,
             crystal: 0,
@@ -655,12 +656,19 @@ export class Village {
             }
         }
 
-        // 3. Iconic race & late-game buildings (strictly gated by canBuildNow -> ZERO deadlocks!)
+        // 3. Iconic race, eternal Corral ranching (all 4 races!) & late-game buildings (strictly gated by canBuildNow)
+        const targetCorrals =
+            this.race === 'orc' ? (this.population >= 16 ? 2 : 1) :
+            (this.race === 'human' || this.race === 'dwarf') ? (this.population >= 22 ? 2 : (this.population >= 6 ? 1 : 0)) :
+            (this.population >= 10 ? 1 : 0); // Elf forest sanctuary corral
+        const hunterPosts = this.countBuildings(BuildingType.HUNTER_POST);
         if (!desired) {
             if (this.techLevel === 1 && campfires < 1 && canBuildNow(BuildingType.CAMPFIRE)) {
                 desired = BuildingType.CAMPFIRE;
-            } else if (this.race === 'orc' && corrals < 1 && canBuildNow(BuildingType.CORRAL)) {
+            } else if (corrals < targetCorrals && canBuildNow(BuildingType.CORRAL)) {
                 desired = BuildingType.CORRAL;
+            } else if (this.techLevel <= 2 && corrals === 0 && hunterPosts < 1 && this.population >= 4 && canBuildNow(BuildingType.HUNTER_POST)) {
+                desired = BuildingType.HUNTER_POST;
             } else if (this.race === 'human' && windmills < 1 && canBuildNow(BuildingType.WINDMILL)) {
                 desired = BuildingType.WINDMILL;
             } else if (this.race === 'elf' && nurseries < 1 && canBuildNow(BuildingType.NURSERY)) {
@@ -1128,12 +1136,27 @@ export class Village {
         return this.activeDecree;
     }
 
+    /** Counts wild (non-corraled) meat-bearing animals within radius tiles of this village. */
+    getWildGame(ai, radius = 24) {
+        if (!ai || !Array.isArray(ai.entities)) return [];
+        const out = [];
+        for (let i = 0; i < ai.entities.length; i++) {
+            const e = ai.entities[i];
+            if (!e.isAlive() || e.corralId !== null) continue;
+            if ((RACES[e.race]?.meatYield ?? 0) <= 0) continue;
+            if (Math.hypot(e.x - (this.centerX + 0.5), e.y - (this.centerY + 0.5)) <= radius) {
+                out.push(e);
+            }
+        }
+        return out;
+    }
+
     /** Rebuilds the village's concrete priority-sorted Task Board (no duplicate dogpiling!). */
-    refreshTaskBoard(world) {
+    refreshTaskBoard(world, ai = null) {
         const jobs = [];
-        const addJob = (kind, x, y, priority, buildingId = null) => {
+        const addJob = (kind, x, y, priority, buildingId = null, targetEntityId = null) => {
             if (jobs.length >= 24) return;
-            jobs.push({ id: this._nextJobId++, kind, x, y, priority, assigneeId: null, buildingId });
+            jobs.push({ id: this._nextJobId++, kind, x, y, priority, assigneeId: null, buildingId, targetEntityId });
         };
         const d = this.activeDecree;
 
@@ -1189,6 +1212,24 @@ export class Village {
                             forageJobs++;
                         }
                     }
+                }
+            }
+        }
+        // 3b. Sustainable Hunting & Wildlife Conservation Lock (< 4 nearby wild game locks hunting & tends Corrals!)
+        const needMeat = (this.resources.meat ?? 0) < 20 || this.resources.food < Math.max(24, this.population * 3.5);
+        if (ai && needMeat) {
+            const wildGame = this.getWildGame(ai, 24);
+            const huntFloor = this.race === 'elf' ? 7 : 4;
+            if (wildGame.length >= huntFloor) {
+                for (let hi = 0; hi < Math.min(2, wildGame.length); hi++) {
+                    const prey = wildGame[hi];
+                    addJob('hunt_game', prey.x, prey.y, 88, null, prey.id);
+                }
+            } else {
+                const corral = this.buildings.find((b) => b.type === BuildingType.CORRAL && b.constructed && !b.ruined);
+                if (corral) {
+                    const cd = buildingDoorPoint(corral);
+                    addJob('tend_corral', cd.x, cd.y, 84, corral.id);
                 }
             }
         }

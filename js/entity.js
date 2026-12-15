@@ -118,6 +118,7 @@ export class Entity {
             wood: 0,
             stone: 0,
             food: 0,
+            meat: 0,
             iron: 0,
             gold: 0,
             crystal: 0,
@@ -675,17 +676,18 @@ export class Entity {
             }
         }
 
-        // 2. Brave / Berserker / Orc spontaneous outer-forest wild hunt
-        if ((p === 'brave' || p === 'berserker' || this.race === RaceId.ORC) && this.role !== 'leader' && simRandom() < 0.35) {
+        // 2. Brave / Berserker / Orc spontaneous outer-forest wild hunt (respects Wildlife Conservation Lock >= 4!)
+        if ((p === 'brave' || p === 'berserker' || this.race === RaceId.ORC) && this.role !== 'leader' && simRandom() < 0.35 && (village.getWildGame?.(ai, 24)?.length ?? 0) >= 4) {
             const prey = ai.entities.find((o) =>
-                o.isAlive() && (o.race === RaceId.BOAR || o.race === RaceId.DEER || o.race === RaceId.WOLF) &&
-                dist(o.x, o.y, village.centerX, village.centerY) < urbanR + 8
+                o.isAlive() && o.corralId === null && (o.race === RaceId.BOAR || o.race === RaceId.DEER || o.race === RaceId.SHEEP) &&
+                dist(o.x, o.y, village.centerX, village.centerY) < urbanR + 10
             );
             if (prey) {
-                this.path = [{ x: prey.x, y: prey.y }];
+                this.state = EntityState.DEFEND;
+                this.target = { kind: 'hunt', entityId: prey.id, x: prey.x, y: prey.y };
                 this.memory.intent = 'wild_hunt';
                 this.memory.intentReason = 'Hunting in outer woods';
-                this.stateTimer = 3.5 + simRandom() * 2.0;
+                this.stateTimer = 7.5;
                 return true;
             }
         }
@@ -876,6 +878,7 @@ export class Entity {
         } else {
             const detectRange = (isCombatant ? 9.5 : 5.5) + (pDef?.detectBonus ?? 0);
             const hasBuildingTarget = this.state === EntityState.DEFEND && this.target?.kind === 'building';
+            const hasHuntTarget = this.state === EntityState.DEFEND && this.target?.kind === 'hunt';
             // Only react to threats we can actually reach (no fighting a kraken out in deep water)
             // and not to one we recently gave up on.
             const ignoredId = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
@@ -885,10 +888,10 @@ export class Entity {
             const threat = ai.findNearestEnemyFor(this, detectRange, inActiveAssault, (o, d) =>
                 o.id !== ignoredId && (d <= reach || isTileWalkable(ai.world, Math.floor(o.x), Math.floor(o.y), fireImmune, sail))
             );
-            if (threat && (!hasBuildingTarget || (dist(this.x, this.y, threat.x, threat.y) < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
+            if (threat && !hasHuntTarget && (!hasBuildingTarget || (dist(this.x, this.y, threat.x, threat.y) < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
                 this.state = EntityState.DEFEND;
                 this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
-            } else if (this.state === EntityState.DEFEND && !hasBuildingTarget && (!this.target || this.stateTimer <= 0)) {
+            } else if (this.state === EntityState.DEFEND && !hasBuildingTarget && !hasHuntTarget && (!this.target || this.stateTimer <= 0)) {
                 this.state = EntityState.IDLE;
                 this.target = null;
             }
@@ -1038,10 +1041,10 @@ export class Entity {
             const prefMap = {
                 builder: ['build', 'rebuild_ruin'],
                 farmer: ['farm', 'forage_food'],
-                lumberjack: ['replant_tree', 'chop_wood', 'build'],
+                lumberjack: ['replant_tree', 'chop_wood', 'hunt_game', 'build'],
                 miner: ['mine_ore', 'chop_wood'],
                 fisher: ['fish', 'forage_food'],
-                herder: ['farm', 'forage_food'],
+                herder: ['tend_corral', 'hunt_game', 'farm', 'forage_food'],
                 scholar: ['study'],
                 scout: ['patrol'],
                 soldier: ['patrol'],
@@ -1117,6 +1120,24 @@ export class Entity {
                         this.memory.intent = 'replant';
                         this.memory.intentReason = 'Replanting forest reserve';
                         this.stateTimer = 2.6;
+                        return;
+                    }
+                }
+                if (job.kind === 'tend_corral') {
+                    this._navigateTo(ai, job.x, job.y, 72);
+                    this.memory.intent = 'herd';
+                    this.memory.intentReason = 'Tending corral';
+                    this.stateTimer = 3.0;
+                    return;
+                }
+                if (job.kind === 'hunt_game') {
+                    const prey = job.targetEntityId ? ai.getEntity(job.targetEntityId) : null;
+                    if (prey && prey.isAlive() && prey.corralId === null) {
+                        this.state = EntityState.DEFEND;
+                        this.target = { kind: 'hunt', entityId: prey.id, x: prey.x, y: prey.y };
+                        this.memory.intent = 'hunt';
+                        this.memory.intentReason = 'Hunting wild game';
+                        this.stateTimer = 8.0;
                         return;
                     }
                 }
@@ -1554,6 +1575,7 @@ export class Entity {
             this.inventory.wood +
             this.inventory.stone +
             this.inventory.food +
+            (this.inventory.meat || 0) +
             this.inventory.iron +
             this.inventory.gold +
             this.inventory.crystal +
@@ -1571,10 +1593,11 @@ export class Entity {
                     this.inventory.gold * 5 +
                     this.inventory.crystal * 8 +
                     this.inventory.iron * 3 +
-                    Math.max(1, Math.floor((this.inventory.wood + this.inventory.stone + this.inventory.food + this.inventory.herb) * 0.6));
+                    Math.max(1, Math.floor((this.inventory.wood + this.inventory.stone + this.inventory.food + (this.inventory.meat || 0) + this.inventory.herb) * 0.6));
                 village.resources.wood += this.inventory.wood;
                 village.resources.stone += this.inventory.stone;
-                village.resources.food += this.inventory.food;
+                village.resources.food += this.inventory.food + (this.inventory.meat || 0);
+                village.resources.meat = (village.resources.meat ?? 0) + (this.inventory.meat || 0);
                 village.resources.iron += this.inventory.iron;
                 village.resources.gold += this.inventory.gold;
                 village.resources.crystal += this.inventory.crystal;
@@ -1585,6 +1608,7 @@ export class Entity {
                 this.inventory.wood = 0;
                 this.inventory.stone = 0;
                 this.inventory.food = 0;
+                this.inventory.meat = 0;
                 this.inventory.iron = 0;
                 this.inventory.gold = 0;
                 this.inventory.crystal = 0;
@@ -1736,7 +1760,14 @@ export class Entity {
         const hx = restPt ? restPt.x : village.centerX + 0.5 + Math.cos(restAng) * 1.35;
         const hy = restPt ? restPt.y : village.centerY + 0.5 + Math.sin(restAng) * 1.35;
         if (dist(this.x, this.y, hx, hy) < 1.95 || (dest && distToBuilding(this.x, this.y, dest) <= 1.35)) {
-            if (village.resources.food > 0 && this.hunger > 15) {
+            if (this.hunger > 15 && (village.resources.meat ?? 0) > 0) {
+                village.resources.meat--;
+                if (village.resources.food > 0) village.resources.food--;
+                this.hunger = Math.max(0, this.hunger - 65);
+                this.hp = Math.min(this.maxHp, this.hp + 14);
+                if (this.memory) this.memory.morale = Math.min(100, (this.memory.morale ?? 75) + 8);
+                this.restWaitTimer = 0;
+            } else if (village.resources.food > 0 && this.hunger > 15) {
                 village.resources.food--;
                 this.hunger = Math.max(0, this.hunger - 55);
                 this.restWaitTimer = 0;
@@ -1853,6 +1884,51 @@ export class Entity {
             } else {
                 const sp = this._buildingStandPoint(ai, bld);
                 this._moveToward(dt, ai, sp.x, sp.y, 140, tac?.forestStealth ? { preferForest: true } : null);
+            }
+            return;
+        }
+
+        // ===== BRANCH C: SUSTAINABLE WILD GAME HUNTING =====
+        if (this.target?.kind === 'hunt') {
+            const prey = this.target.entityId ? ai.getEntity(this.target.entityId) : null;
+            if (!prey || !prey.isAlive() || prey.corralId !== null) {
+                this.target = null;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.5;
+                return;
+            }
+            const hasRanged = Boolean(village && (village.countBuildings(BuildingType.HUNTER_POST) > 0 || village.countBuildings(BuildingType.ARCHERY_RANGE) > 0));
+            const huntRange = hasRanged ? 2.6 : 1.45;
+            const d = dist(this.x, this.y, prey.x, prey.y);
+            if (d <= huntRange) {
+                if (this.attackCooldown <= 0) {
+                    this.facing = prey.x >= this.x ? 1 : -1;
+                    const dmg = Math.max(14, this.getDamage(ai));
+                    const killed = prey.takeDamage(dmg, { trueDamage: true });
+                    if (hasRanged) {
+                        ai.vfx?.spawnProjectile?.(this.x * ai.world.tileSize, this.y * ai.world.tileSize - 3, prey.x * ai.world.tileSize, prey.y * ai.world.tileSize - 2, 'arrow');
+                    } else {
+                        ai.vfx?.spawnSlash?.(prey.x * ai.world.tileSize, prey.y * ai.world.tileSize - 2, Math.atan2(prey.y - this.y, prey.x - this.x), '#f8f9fa', 8);
+                    }
+                    ai.audio?.playHit?.();
+                    if (killed) {
+                        const yieldAmt = RACES[prey.race]?.meatYield ?? 8;
+                        this.inventory.meat = (this.inventory.meat || 0) + yieldAmt;
+                        this.gainXp(8);
+                        this.gainSkillXp(6);
+                        ai.vfx?.spawnText?.(prey.x * ai.world.tileSize, prey.y * ai.world.tileSize - 6, `+${yieldAmt}🍖`, '#ff9f1c', 1.0);
+                        ai.world.logEvent('festival', 'event.huntSuccess', `${this.name} (+${yieldAmt})`, prey.x, prey.y);
+                        this.target = null;
+                        this.state = EntityState.GATHER;
+                        this.memory.intent = 'return_meat';
+                        this.memory.intentReason = 'Carrying meat home';
+                        this.stateTimer = 0.5;
+                        return;
+                    }
+                    this.attackCooldown = 0.85;
+                }
+            } else {
+                this._moveToward(dt, ai, prey.x, prey.y, 96);
             }
             return;
         }
@@ -1982,6 +2058,7 @@ export class Entity {
                 const pp = buildingDoorPoint(pen);
                 const cx = pp.x;
                 const cy = pp.y;
+                if (this.hp < this.maxHp) this.hp = Math.min(this.maxHp, this.hp + dt * 3.0);
                 if (dist(this.x, this.y, cx, cy) > 0.55) {
                     this._stepDirect(dt, ai, cx + (simRandom() - 0.5) * 0.4, cy + (simRandom() - 0.5) * 0.4);
                 }
