@@ -4,8 +4,9 @@
  */
 
 import { TileType } from './config.js';
-import { RACES, RaceId } from './race.js';
-import { BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
+import { RACES, RaceId, MEAT_FAUNA_RACES } from './race.js';
+const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
+import { Building, BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, occupyFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
 import { Village } from './village.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
@@ -49,6 +50,9 @@ export class AISystem {
         this.aiTick = 0;
 
         this.maxEntities = 260;
+        this.maxCivilizedEntities = 260;
+        this.maxWildlifeEntities = 96;
+        this._speciesCounts = new Map();
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
         this.familyTimer = 0;
@@ -84,11 +88,43 @@ export class AISystem {
     // Object Lifecycle (single place to add/remove entities, villages, vessels & campaigns)
     // =========================================================================
 
-    /** Adds an entity to the simulation (respects maxEntities); returns it, or null when at the cap. */
+    _getCategoryCounts() {
+        let civilized = 0;
+        let wildlife = 0;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (!e.isAlive()) continue;
+            if (e.raceDef?.isCivilized) civilized++;
+            else wildlife++;
+        }
+        return { civilized, wildlife };
+    }
+
+    _canSpawnRace(raceId) {
+        const isCiv = Boolean(RACES[raceId]?.isCivilized);
+        const { civilized, wildlife } = this._getCategoryCounts();
+        if (isCiv) return civilized < this.maxEntities;
+        return wildlife < this.maxWildlifeEntities;
+    }
+
+    _getSpeciesCount(raceId) {
+        if (this._speciesCounts.has(raceId)) return this._speciesCounts.get(raceId);
+        let c = 0;
+        for (let i = 0; i < this.entities.length; i++) {
+            const e = this.entities[i];
+            if (e.isAlive() && e.race === raceId) c++;
+        }
+        return c;
+    }
+
+    /** Adds an entity to the simulation (respects split civilized/wildlife budgets); returns it, or null when at the cap. */
     _registerEntity(entity) {
-        if (this.entities.length >= this.maxEntities) return null;
+        if (!this._canSpawnRace(entity.race)) return null;
         this.entities.push(entity);
         this.entityMap.set(entity.id, entity);
+        if (entity.isAlive()) {
+            this._speciesCounts.set(entity.race, (this._speciesCounts.get(entity.race) || 0) + 1);
+        }
         return entity;
     }
 
@@ -101,6 +137,9 @@ export class AISystem {
         const i = index >= 0 && this.entities[index] === entity ? index : this.entities.indexOf(entity);
         if (i >= 0) this.entities.splice(i, 1);
         if (this.entityMap.get(entity.id) === entity) this.entityMap.delete(entity.id);
+        if (this._speciesCounts.has(entity.race)) {
+            this._speciesCounts.set(entity.race, Math.max(0, (this._speciesCounts.get(entity.race) || 1) - 1));
+        }
         for (const s of this.vessels) {
             const k = s.passengers.indexOf(entity.id);
             if (k >= 0) s.passengers.splice(k, 1);
@@ -224,10 +263,13 @@ export class AISystem {
     /** Rebuilds the spatial hash grid once per tick for O(1) bucket lookups. */
     _rebuildSpatialHash() {
         this.spatialGrid.clear();
+        this._speciesCounts.clear();
         const cs = this.cellSize;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
-            if (!e.isAlive() || e.onVesselId != null) continue;
+            if (!e.isAlive()) continue;
+            this._speciesCounts.set(e.race, (this._speciesCounts.get(e.race) || 0) + 1);
+            if (e.onVesselId != null) continue;
             const cx = Math.floor(e.x / cs);
             const cy = Math.floor(e.y / cs);
             const key = (cx << 16) ^ (cy & 0xffff);
@@ -323,6 +365,7 @@ export class AISystem {
         this.vessels = [];
         this.campaigns.clear();
         this.warfareTimer = 0;
+        this._speciesCounts.clear();
         this._buildingSig = null;
         if (this.world?.tiles) syncBuildingTiles(this.world, this.villages);
     }
@@ -453,7 +496,7 @@ export class AISystem {
     /** Spawns a single entity near tile coordinates (tx, ty). */
     spawnEntity(raceId, tx, ty, villageId = null) {
         this._activateContext();
-        if (this.entities.length >= this.maxEntities) return null;
+        if (!this._canSpawnRace(raceId)) return null;
         const def = RACES[raceId];
         if (!def) return null;
 
@@ -600,7 +643,7 @@ export class AISystem {
                     this.world.logEvent('festival', 'event.phoenixRebirth', e.name);
                     continue;
                 }
-                if (e.race === RaceId.SLIME && this.entities.length + newSlimes.length < this.maxEntities) {
+                if (e.race === RaceId.SLIME && this._canSpawnRace(RaceId.SLIME)) {
                     newSlimes.push({ x: e.x + 0.3, y: e.y });
                 }
                 const deadTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
@@ -701,6 +744,8 @@ export class AISystem {
                         }
                     });
                     if (captor && conquerors.length > 0) {
+                        const oldHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+                        if (oldHall && !oldHall.ruined) oldHall.takeDamage(oldHall.maxHp + 10);
                         const garrison = conquerors.slice(0, Math.min(4, Math.max(2, Math.floor(conquerors.length * 0.35))));
                         for (const g of garrison) {
                             g.villageId = v.id;
@@ -768,7 +813,7 @@ export class AISystem {
             v.taskTimer = (v.taskTimer ?? 0) + dt;
             if (v.taskTimer >= 1.0) {
                 v.taskTimer = 0;
-                v.refreshTaskBoard(this.world);
+                v.refreshTaskBoard(this.world, this);
             }
 
             // Assign stable professions matching citizen personality
@@ -1018,15 +1063,12 @@ export class AISystem {
                     }
                 });
 
-                const canCapture = attackersInCore > 0 && (
-                    hallDown ||
-                    (attackersInCore >= 3 && attackersInCore >= defendersInCore * 1.6 && liveCoreTowers === 0) ||
-                    (defendersInCore === 0 && attackersInCore >= 2 && liveCoreTowers === 0)
-                );
+                // Mandatory Town Hall demolition: city cannot be captured while its Town Hall still stands!
+                const canCapture = attackersInCore > 0 && hallDown;
 
                 if (canCapture && leadCaptor && leadCaptor.id !== v.id) {
                     v.capturingKingdomId = leadCaptor.kingdomId;
-                    const rate = (hallDown ? 18 : 10) + attackersInCore * 2.2;
+                    const rate = 16 + attackersInCore * 2.5;
                     v.captureProgress = Math.min(100, (v.captureProgress || 0) + rate * dt);
                 } else {
                     v.captureProgress = Math.max(0, (v.captureProgress || 0) - 6.5 * dt);
@@ -1035,6 +1077,7 @@ export class AISystem {
 
                 if (v.captureProgress >= 100 && leadCaptor && leadCaptor.id !== v.id) {
                     this._conquerVillage(v, leadCaptor, members);
+                    if (v.annexedInto != null) continue;
                 }
             } else {
                 v.captureProgress = Math.max(0, (v.captureProgress || 0) - 10 * dt);
@@ -1150,15 +1193,6 @@ export class AISystem {
                         this.world.markDirty(rt);
                         this.vfx?.spawnBurst((kx + 0.5) * this.world.tileSize, (ky + 0.5) * this.world.tileSize, 3, { color: '#ffd166', minSpeed: 6, maxSpeed: 16, size: 1.5, life: 0.55, gravity: -8 });
                         this.world.logEvent('tech', 'event.oreVein', `${v.name} (${rt.resource})`);
-                    } else if (v.race === RaceId.ORC && this.entities.length < this.maxEntities && v.resources.food < 35) {
-                        // Orc Livestock Breeding: breed sheep/chicken inside territory when meat is needed!
-                        const species = simRandom() < 0.5 ? RaceId.SHEEP : RaceId.CHICKEN;
-                        const baby = this.spawnEntity(species, kx + 0.5, ky + 0.5, null);
-                        if (baby) {
-                            v.resources.food += 5;
-                            this.vfx?.spawnBurst(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 5, maxSpeed: 14, size: 2, life: 0.85, gravity: -18 });
-                            this.world.logEvent('festival', 'event.breeding', `${v.name} (${species})`);
-                        }
                     }
                 }
             }
@@ -1183,7 +1217,7 @@ export class AISystem {
             if (v.growthTimer >= 7.5 / ageGrowth) {
                 v.growthTimer = 0;
                 // Organic family growth handles >= 6 pop; keep starter camp replenishment below 6 so young villages thrive!
-                if (v.population < 6 && v.population < v.maxPop && v.resources.food >= 6 && this.entities.length < this.maxEntities) {
+                if (v.population < 6 && v.population < v.maxPop && v.resources.food >= 6 && this._canSpawnRace(v.race)) {
                     v.resources.food -= 3;
                     this.spawnEntity(v.race, v.centerX + 0.5, v.centerY + 0.5, v.id);
                 }
@@ -1263,6 +1297,9 @@ export class AISystem {
             this.colonizeTimer = 0;
             this._tryOverseasColonization();
             this._spawnAmbientOceanPredators();
+            this._updateWildlifeEcosystem();
+            this._updateCorralRanching();
+            this._updatePeaceMutualAid();
             this._runEngineeringAndCaravans();
         }
         this._updateVessels(dt);
@@ -1421,6 +1458,204 @@ export class AISystem {
             }
         }
         village.name = `${base} ${Math.floor(11 + simRandom() * 88)}`;
+    }
+
+    /**
+     * v27.0 Self-Sustaining Wildlife Ecosystem:
+     * 1) Natural Herd Reproduction: pairs of mature non-corraled animals breed up to wildCap.
+     * 2) Biome Ecological Floor: ensures meat-bearing fauna never go extinct in late-game empires.
+     */
+    _updateWildlifeEcosystem() {
+        const { wildlife } = this._getCategoryCounts();
+        if (wildlife >= this.maxWildlifeEntities) return;
+
+        // 1. Natural Herd Reproduction
+        let births = 0;
+        for (const rId of MEAT_FAUNA_RACES) {
+            if (births >= 3) break;
+            const def = RACES[rId];
+            if (!def || !this._canSpawnRace(rId)) continue;
+            const count = this._getSpeciesCount(rId);
+            if (count >= (def.wildCap ?? 12) || count < 2) continue;
+
+            const adults = [];
+            for (let i = 0; i < this.entities.length; i++) {
+                const e = this.entities[i];
+                if (!e.isAlive() || e.race !== rId || e.corralId !== null) continue;
+                if (e.age >= e.maxAge * 0.14 && e.age <= e.maxAge * 0.85) adults.push(e);
+            }
+            for (let i = 0; i < adults.length && births < 3; i++) {
+                const a = adults[i];
+                const mate = adults.find((o, idx) => idx > i && dist(a.x, a.y, o.x, o.y) <= 6.5);
+                if (mate && simRandom() < 0.65) {
+                    const bx = Math.max(1.5, Math.min(this.world.width - 1.5, (a.x + mate.x) * 0.5 + (simRandom() - 0.5) * 0.9));
+                    const by = Math.max(1.5, Math.min(this.world.height - 1.5, (a.y + mate.y) * 0.5 + (simRandom() - 0.5) * 0.9));
+                    const baby = this.spawnEntity(rId, bx, by, null);
+                    if (baby) {
+                        baby.age = 0;
+                        births++;
+                        this.vfx?.spawnBurst?.(baby.x * this.world.tileSize, baby.y * this.world.tileSize - 4, 2, { color: '#ff8fab', minSpeed: 4, maxSpeed: 10, size: 1.5, life: 0.6, gravity: -14 });
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 2. Minimum Biome Ecological Floor (repopulates depleted habitats from outer wilds/belts)
+        this._repopulateBiomeFauna();
+    }
+
+    _repopulateBiomeFauna() {
+        const w = this.world;
+        const biomeCounts = {
+            [TileType.GRASS]: 0,
+            [TileType.FOREST]: 0,
+            [TileType.SAND]: 0,
+            [TileType.SNOW]: 0,
+        };
+        for (let y = 2; y < w.height - 2; y += 2) {
+            for (let x = 2; x < w.width - 2; x += 2) {
+                const t = w.getTile(x, y);
+                if (t && biomeCounts[t.type] !== undefined) biomeCounts[t.type]++;
+            }
+        }
+
+        let spawned = 0;
+        for (const rId of MEAT_FAUNA_RACES) {
+            if (spawned >= 4) break;
+            if (!this._canSpawnRace(rId)) break;
+            const def = RACES[rId];
+            if (!def) continue;
+            const primaryBiome = def.favoredBiomes?.[0] ?? TileType.GRASS;
+            if ((biomeCounts[primaryBiome] || 0) < 4) continue;
+
+            const floor = def.wildFloor ?? 4;
+            const cur = this._getSpeciesCount(rId);
+            if (cur >= floor) continue;
+
+            const toSpawn = Math.min(2, floor - cur);
+            for (let n = 0; n < toSpawn && spawned < 4; n++) {
+                let spot = null;
+                // Pass A: Prefer un-paved habitat tiles >= 8 tiles from any Town Hall
+                for (let attempt = 0; attempt < 30; attempt++) {
+                    const tx = 2 + Math.floor(simRandom() * (w.width - 4));
+                    const ty = 2 + Math.floor(simRandom() * (w.height - 4));
+                    const t = w.getTile(tx, ty);
+                    if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
+                    if (this.villages.some((v) => dist(tx, ty, v.centerX, v.centerY) < 8)) continue;
+                    spot = { x: tx, y: ty };
+                    break;
+                }
+                // Pass B: Outer city-belt fallback when empires cover the entire map (e.g. Year 1273!)
+                if (!spot) {
+                    for (let attempt = 0; attempt < 30; attempt++) {
+                        const tx = 2 + Math.floor(simRandom() * (w.width - 4));
+                        const ty = 2 + Math.floor(simRandom() * (w.height - 4));
+                        const t = w.getTile(tx, ty);
+                        if (!t || !def.favoredBiomes.includes(t.type) || t.paved || t.buildingId != null || t.isBurning || t.type === TileType.LAVA) continue;
+                        spot = { x: tx, y: ty };
+                        break;
+                    }
+                }
+                if (spot) {
+                    const e = this.spawnEntity(rId, spot.x + 0.5, spot.y + 0.5, null);
+                    if (e) {
+                        e.age = e.maxAge * (0.18 + simRandom() * 0.2);
+                        spawned++;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * v27.0 Eternal Corral Ranching (T1 -> T6 across all 4 races):
+     * - Restocks empty corrals with 2 starter breeding animals
+     * - Breeds 1..4 herd members safely inside fence (Orcs +35% faster)
+     * - Sustainably culls mature surplus while ALWAYS preserving >= 2 breeding stock!
+     */
+    _updateCorralRanching() {
+        const speciesByRace = {
+            [RaceId.ORC]:   [RaceId.BOAR, RaceId.SHEEP],
+            [RaceId.HUMAN]: [RaceId.SHEEP, RaceId.CHICKEN],
+            [RaceId.DWARF]: [RaceId.BOAR, RaceId.SHEEP],
+            [RaceId.ELF]:   [RaceId.DEER, RaceId.RABBIT],
+        };
+
+        for (const v of this.villages) {
+            const corrals = v.buildings.filter((b) => b.type === BuildingType.CORRAL && b.constructed && !b.ruined);
+            if (corrals.length === 0) continue;
+
+            const pool = speciesByRace[v.race] || [RaceId.SHEEP, RaceId.CHICKEN];
+            const procBonus = (v.countActive(BuildingType.TANNERY) > 0 || v.countActive(BuildingType.BAKERY) > 0) ? 1.35 : 1.0;
+
+            for (const b of corrals) {
+                const door = buildingDoorPoint(b);
+                const center = buildingCenter(b);
+                const herd = [];
+                for (let i = 0; i < this.entities.length; i++) {
+                    const e = this.entities[i];
+                    if (e.isAlive() && e.corralId === b.id) herd.push(e);
+                }
+
+                // 1. Restock empty corral with 2 starter breeding animals
+                if (herd.length === 0 && v.resources.food >= 8) {
+                    let added = 0;
+                    for (let k = 0; k < 2; k++) {
+                        const sp = pool[k % pool.length];
+                        if (!this._canSpawnRace(sp)) break;
+                        const animal = this.spawnEntity(sp, door.x + (k === 0 ? -0.35 : 0.35), door.y, null);
+                        if (animal) {
+                            animal.corralId = b.id;
+                            animal.age = animal.maxAge * 0.25;
+                            herd.push(animal);
+                            added++;
+                        }
+                    }
+                    if (added > 0) {
+                        v.resources.food = Math.max(0, v.resources.food - 4);
+                        this.world.logEvent('festival', 'event.breeding', `${v.name} (${herd[0].race})`);
+                    }
+                    continue;
+                }
+
+                // 2. Ranch Breeding (capacity 5 per Corral)
+                if (herd.length >= 1 && herd.length < 5) {
+                    const sp = herd[0].race || pool[0];
+                    const breedChance = v.race === RaceId.ORC ? 0.72 : (v.race === RaceId.ELF ? 0.45 : 0.55);
+                    if (this._canSpawnRace(sp) && simRandom() < breedChance) {
+                        const baby = this.spawnEntity(sp, door.x + (simRandom() - 0.5) * 0.6, door.y, null);
+                        if (baby) {
+                            baby.corralId = b.id;
+                            baby.age = 0;
+                            herd.push(baby);
+                            this.vfx?.spawnBurst?.(center.x * this.world.tileSize, center.y * this.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 5, maxSpeed: 14, size: 1.5, life: 0.7, gravity: -16 });
+                        }
+                    }
+                }
+
+                // 3. Sustainable Culling: harvest meat while ALWAYS retaining >= 2 breeding stock!
+                const minKeep = v.race === RaceId.ELF ? 4 : 2;
+                const oldEnough = herd.some((a) => a.age >= a.maxAge * 0.65);
+                const canCull = v.race === RaceId.ELF
+                    ? herd.length >= 5
+                    : (herd.length >= 4 || (herd.length >= minKeep + 1 && oldEnough));
+
+                if (canCull && herd.length > minKeep) {
+                    const sorted = herd.slice().sort((a, b) => b.age - a.age);
+                    const victim = sorted[0];
+                    if (victim) {
+                        const baseYield = RACES[victim.race]?.meatYield ?? 8;
+                        const amt = Math.round(baseYield * procBonus);
+                        this._removeEntity(victim);
+                        v.resources.meat = (v.resources.meat ?? 0) + amt;
+                        v.resources.food += amt;
+                        this.vfx?.spawnText?.(center.x * this.world.tileSize, center.y * this.world.tileSize - 8, `+${amt}🍖`, '#ff9f1c', 1.1);
+                        this.world.logEvent('festival', 'event.ranchHarvest', `${v.name} (+${amt})`, b.x, b.y);
+                    }
+                }
+            }
+        }
     }
 
     _spawnAmbientOceanPredators() {
@@ -1771,7 +2006,7 @@ export class AISystem {
             }
 
             // B) Married couples bear children when housing & food allow (thriving cities grow cleanly!)
-            if (members.length < v.maxPop && v.resources.food >= 8 && this.entities.length < this.maxEntities) {
+            if (members.length < v.maxPop && v.resources.food >= 8 && this._canSpawnRace(v.race)) {
                 const coupleA = members.find((m) => {
                     if (m.spouseId === null || m.isElder() || m.hunger >= 72 || m.childrenCount >= 5) return false;
                     const sp = entityById.get(m.spouseId);
@@ -2046,10 +2281,10 @@ export class AISystem {
     /** Balanced inter-race specialty barter trade when two kingdoms hold TRADE_PACT or ALLIED status. */
     _executeSpecialtyBarter(a, b) {
         const giveByRace = {
-            human: ['food', 'gold'],
+            human: ['food', 'meat', 'gold'],
             elf:   ['herb', 'wood'],
             dwarf: ['iron', 'stone'],
-            orc:   ['fish', 'stone'],
+            orc:   ['meat', 'fish', 'stone'],
         };
         const aGive = giveByRace[a.race] || ['food', 'wood'];
         const bGive = giveByRace[b.race] || ['wood', 'stone'];
@@ -2224,6 +2459,9 @@ export class AISystem {
                     b.adjustTrust(a.kingdomId, delta);
                     const tier = a.getRelationTier(b.kingdomId);
                     if (prevTier === 'war' && tier !== 'war') {
+                        // Ensure newly signed peace treaty grants baseline cooperation trust (>= 12) for mutual aid!
+                        if (a.getTrust(b.kingdomId) < 12) a.adjustTrust(b.kingdomId, 12 - a.getTrust(b.kingdomId));
+                        if (b.getTrust(a.kingdomId) < 12) b.adjustTrust(a.kingdomId, 12 - b.getTrust(a.kingdomId));
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
                         this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
@@ -2400,9 +2638,154 @@ export class AISystem {
         return best;
     }
 
-    /** Completes a city conquest: transfers sovereignty, assimilates civilians, repairs Town Hall & awards spoils! */
+    /** Returns true if villages A and B share adjacent borders or sit within `maxDist` tiles on the same landmass. */
+    _bordersTouchOrNear(a, b, maxDist = 28) {
+        if (!a || !b || a.id === b.id) return false;
+        const d = dist(a.centerX, a.centerY, b.centerX, b.centerY);
+        if (d <= maxDist && !routeCrossesDeepWater(this.world, a.centerX, a.centerY, b.centerX, b.centerY)) {
+            return true;
+        }
+        for (const key of b.tiles) {
+            const [bx, by] = key.split(',').map(Number);
+            if (
+                a.tiles.has(`${bx + 1},${by}`) ||
+                a.tiles.has(`${bx - 1},${by}`) ||
+                a.tiles.has(`${bx},${by + 1}`) ||
+                a.tiles.has(`${bx},${by - 1}`)
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Places up to `count` signature Tribe A blueprints near (anchorX, anchorY) inside owner's territory. */
+    _placeConquerorStructures(owner, anchorX, anchorY, types) {
+        const placed = [];
+        for (const bt of types) {
+            const f = owner.buildings.length >= 0 ? getFootprint({ type: bt }) : { w: 2, h: 2 };
+            let done = false;
+            for (let r = 0; r <= 7 && !done; r++) {
+                for (let dy = -r; dy <= r && !done; dy++) {
+                    for (let dx = -r; dx <= r && !done; dx++) {
+                        if (r > 0 && Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                        const ax = anchorX + dx - Math.floor(f.w / 2);
+                        const ay = anchorY + dy - Math.floor(f.h / 2);
+                        if (!owner.canPlaceFootprint(this.world, bt, ax, ay)) continue;
+                        const nb = new Building(bt, ax, ay, owner.id, false);
+                        nb.styleRace = owner.race;
+                        owner.buildings.push(nb);
+                        occupyFootprint(this.world, nb);
+                        placed.push(nb);
+                        done = true;
+                    }
+                }
+            }
+        }
+        return placed;
+    }
+
+    /**
+     * Completes a city conquest after Tribe B's Town Hall has been demolished:
+     * - Direct Land Annexation (nearby/bordering): absorbs 100% of tiles, citizens & buildings into Tribe A,
+     *   destroys Tribe B's Town Hall, and stamps Tribe A blueprints on the annexed land.
+     * - Distant/Overseas Province: converts v.race to Tribe A and erects a new Tribe A Town Hall blueprint.
+     */
     _conquerVillage(v, captor, members = []) {
         const prevKingdomName = v.kingdomName;
+        const prevRace = v.race;
+
+        // 1. Demolish Tribe B's Town Hall (release footprint & scrub any entity references to it)
+        const oldHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL) || null;
+        let oldHallAnchor = oldHall ? { x: oldHall.x, y: oldHall.y } : { x: Math.max(0, v.centerX - 1), y: Math.max(0, v.centerY - 1) };
+        if (oldHall) {
+            const hc = buildingCenter(oldHall);
+            releaseFootprint(this.world, oldHall);
+            this.vfx?.spawnExplosion?.(hc.x * this.world.tileSize, hc.y * this.world.tileSize, 0.95);
+            v.buildings = v.buildings.filter((b) => b.id !== oldHall.id);
+            for (const e of this.entities) {
+                if (e.homeBuildingId === oldHall.id) e.homeBuildingId = null;
+                if (e.workBuildingId === oldHall.id) e.workBuildingId = null;
+            }
+        }
+
+        // 2. Spoils of conquest for victorious empire
+        const pillageBonus = captor.activeTactic === 'orc_pillage' ? 1.8 : 1.0;
+        captor.resources.gold += Math.round(35 * pillageBonus);
+        captor.resources.stone += 30;
+        captor.resources.wood += 25;
+        captor.addTech(15, this.world);
+        captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
+        if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
+
+        // Disband campaigns aimed at or launched by this conquered city
+        for (const [cid, camp] of Array.from(this.campaigns.entries())) {
+            if (camp.targetVillageId === v.id || camp.villageId === v.id) this._disbandCampaign(cid);
+        }
+
+        const isDirectAnnex = this._bordersTouchOrNear(captor, v, 28) &&
+            this.villageMap.has(v.id) && this.villageMap.has(captor.id) && captor.id !== v.id;
+
+        if (isDirectAnnex) {
+            // ===== MODE 1: DIRECT LAND ANNEXATION INTO TRIBE A =====
+            v.kingdomId = captor.kingdomId;
+            v.kingdomName = captor.kingdomName;
+            v.color = captor.color;
+            v.captureProgress = 0;
+            v.capturingKingdomId = null;
+            v.annexedInto = captor.id;
+
+            // Transfer 100% of Tribe B's territory tiles into Tribe A
+            for (const key of v.tiles) {
+                const [tx, ty] = key.split(',').map(Number);
+                const t = this.world.getTile(tx, ty);
+                if (t) t.zoneOwner = captor.id;
+                captor.tiles.add(key);
+            }
+            v.tiles.clear();
+
+            // Transfer surviving buildings (removing dividing border walls; shifting ruins to Tribe A style)
+            for (const b of v.buildings) {
+                if (b.type === BuildingType.TOWN_HALL) continue;
+                b.villageId = captor.id;
+                b.styleRace = b.ruined ? captor.race : (b.styleRace || prevRace);
+                captor.buildings.push(b);
+            }
+            v.buildings = [];
+
+            // Transfer all citizens & vessels of conquered city into Tribe A
+            for (const e of this.entities) {
+                if (e.villageId === v.id) {
+                    e.villageId = captor.id;
+                    e.isMilitia = false;
+                    e.campaignId = null;
+                    e.target = null;
+                    e.routedTimer = 0;
+                    if (e.memory) e.memory.morale = 65;
+                }
+            }
+            for (const s of this.vessels) {
+                if (s.villageId === v.id) s.villageId = captor.id;
+            }
+
+            const centerX = v.centerX;
+            const centerY = v.centerY;
+            const oldName = v.name;
+            this._removeVillage(v);
+            this._placeConquerorStructures(captor, centerX, centerY, [BuildingType.BARRACKS, BuildingType.WATCHTOWER, BuildingType.HOUSE]);
+            captor.recalcMaxPop();
+            syncBuildingTiles(this.world, this.villages);
+
+            this.vfx?.spawnExplosion((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, 1.0);
+            this.vfx?.spawnPillar?.((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
+            this.audio?.playWarHorn?.();
+            this.world.logEvent('war', 'event.annexed', `${captor.name} ← ${oldName}`, centerX, centerY);
+            this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${oldName} (${prevKingdomName})`, centerX, centerY);
+            return;
+        }
+
+        // ===== MODE 2: DISTANT / OVERSEAS TRIBE A PROVINCE =====
+        v.race = captor.race;
         v.kingdomId = captor.kingdomId;
         v.kingdomName = captor.kingdomName;
         v.color = captor.color;
@@ -2413,13 +2796,20 @@ export class AISystem {
         v.activeTactic = null;
         v.warTargetVillageId = null;
 
-        // Restore Town Hall under the victorious empire's banner (55% HP)
-        const hall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
-        if (hall) {
-            hall.ruined = false;
-            hall.constructed = true;
-            hall.hp = Math.max(Math.round(hall.maxHp * 0.55), hall.hp);
+        for (const b of v.buildings) {
+            b.styleRace = b.ruined ? captor.race : (b.styleRace || prevRace);
         }
+
+        // Place a NEW Tribe A Town Hall blueprint + military outpost blueprint on the conquered plaza!
+        if (v.canPlaceFootprint(this.world, BuildingType.TOWN_HALL, oldHallAnchor.x, oldHallAnchor.y)) {
+            const newHall = new Building(BuildingType.TOWN_HALL, oldHallAnchor.x, oldHallAnchor.y, v.id, false);
+            newHall.styleRace = captor.race;
+            v.buildings.unshift(newHall);
+            occupyFootprint(this.world, newHall);
+        } else {
+            this._placeConquerorStructures(v, v.centerX, v.centerY, [BuildingType.TOWN_HALL]);
+        }
+        this._placeConquerorStructures(v, v.centerX, v.centerY, [BuildingType.WATCHTOWER, BuildingType.BARRACKS]);
 
         // Demobilize militia & clear broken morale among assimilated citizens
         for (const m of members) {
@@ -2430,28 +2820,148 @@ export class AISystem {
             if (m.memory) m.memory.morale = 65;
         }
 
-        // Spoils of conquest (Orc/Blood Hegemon pillagers take extra gold & food!)
-        const pillageBonus = captor.activeTactic === 'orc_pillage' ? 1.8 : 1.0;
-        captor.resources.gold += Math.round(35 * pillageBonus);
-        captor.resources.stone += 30;
-        captor.resources.wood += 25;
-        captor.addTech(15, this.world);
-        captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
-        if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
-
-        // Disband campaigns aimed at this now-conquered city
-        for (const [cid, camp] of Array.from(this.campaigns.entries())) {
-            if (camp.targetVillageId === v.id || camp.villageId === v.id) this._disbandCampaign(cid);
-        }
-
-        // Sync diplomacy, trust, feuds & doctrine with captor's entire kingdom (never self-war!)
         this._adoptKingdomStance(v, captor);
         this._pruneDeadKingdoms();
+        v.recalcMaxPop();
+        syncBuildingTiles(this.world, this.villages);
 
         this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 1.0);
         this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
         this.audio?.playWarHorn?.();
         this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name} (${prevKingdomName})`, v.centerX, v.centerY);
+    }
+
+    /**
+     * v28.0 Peace Treaty & Allied Mutual Aid:
+     * - Famine Relief & Reconstruction shipments (Food/Meat/Wood/Stone) to struggling partners
+     * - Tech & Medical sharing among close allies
+     * - Allied Reconstruction Corps: dispatches idle builders from A to finish B's blueprints & ruins!
+     * - Peace Connector Road paving between nearby peaceful neighbors
+     */
+    _updatePeaceMutualAid() {
+        if (!this.world.laws.diplomacy || this.villages.length < 2) return;
+        for (let i = 0; i < this.villages.length; i++) {
+            const a = this.villages[i];
+            for (let j = i + 1; j < this.villages.length; j++) {
+                const b = this.villages[j];
+                if (a.isAtWarWith(b.id)) continue;
+
+                const sameKingdom = a.kingdomId === b.kingdomId;
+                const tier = sameKingdom ? 'allied' : a.getRelationTier(b.kingdomId);
+                const trust = sameKingdom ? 100 : a.getTrust(b.kingdomId);
+                if (!sameKingdom && tier !== 'allied' && tier !== 'trade_pact' && trust < 10) continue;
+
+                // Evaluate aid in both directions (donor -> recipient)
+                for (const [donor, rec] of [[a, b], [b, a]]) {
+                    let aided = false;
+                    // 1. Famine Relief
+                    if (rec.resources.food < Math.max(18, rec.population * 3) && donor.resources.food >= 32) {
+                        const sendFood = 14;
+                        donor.resources.food -= sendFood;
+                        rec.resources.food += sendFood;
+                        if ((donor.resources.meat ?? 0) >= 12 && (rec.resources.meat ?? 0) < 6) {
+                            donor.resources.meat -= 5;
+                            rec.resources.meat = (rec.resources.meat ?? 0) + 5;
+                        }
+                        aided = true;
+                        this.vfx?.spawnText?.((rec.centerX + 0.5) * this.world.tileSize, rec.centerY * this.world.tileSize - 8, `+${sendFood}🌾 🤝`, '#74d680', 1.1);
+                    }
+                    // 2. Reconstruction Wood & Stone Aid
+                    const recNeedsBuild = rec.buildings.some((x) => !x.constructed || x.ruined);
+                    if (recNeedsBuild && (rec.resources.wood < 18 || rec.resources.stone < 12)) {
+                        let sent = false;
+                        if (rec.resources.wood < 18 && donor.resources.wood >= 32) {
+                            donor.resources.wood -= 12;
+                            rec.resources.wood += 12;
+                            sent = true;
+                        }
+                        if (rec.resources.stone < 12 && donor.resources.stone >= 22) {
+                            donor.resources.stone -= 8;
+                            rec.resources.stone += 8;
+                            sent = true;
+                        }
+                        if (sent) {
+                            aided = true;
+                            this.vfx?.spawnText?.((rec.centerX + 0.5) * this.world.tileSize, rec.centerY * this.world.tileSize - 10, '+🪨🪵 🤝', '#ffd166', 1.0);
+                        }
+                    }
+                    if (aided) {
+                        if (!sameKingdom) {
+                            donor.adjustTrust(rec.kingdomId, 6);
+                            rec.adjustTrust(donor.kingdomId, 6);
+                        }
+                        this.audio?.playTradeBell?.();
+                        this.world.logEvent('village', 'event.aidShipment', `${donor.name} → ${rec.name}`, rec.centerX, rec.centerY);
+                    }
+
+                    // 3. Tech & Medical Aid between allies
+                    if (tier === 'allied' && donor.techLevel > rec.techLevel) {
+                        rec.addTech(4, this.world);
+                    }
+                    if ((donor.countActive(BuildingType.HOSPITAL) + donor.countActive(BuildingType.APOTHECARY)) > 0) {
+                        let cured = 0;
+                        for (const e of this.entities) {
+                            if (cured >= 2) break;
+                            if (e.isAlive() && e.villageId === rec.id && e.infected) {
+                                e.infected = false;
+                                cured++;
+                            }
+                        }
+                    }
+
+                    // 4. Allied Reconstruction Corps: dispatch idle/worker builders to help finish partner's buildings!
+                    const dCities = dist(donor.centerX, donor.centerY, rec.centerX, rec.centerY);
+                    const crossesSea = routeCrossesDeepWater(this.world, donor.centerX, donor.centerY, rec.centerX, rec.centerY);
+                    if (dCities <= 44 && (!crossesSea || donor.hasBoats)) {
+                        let targetBld = rec.buildings.find((x) => !x.constructed && !x.ruined);
+                        if (!targetBld) {
+                            const ruin = rec.buildings.find((x) => x.ruined);
+                            if (ruin) {
+                                ruin.resetForRebuild();
+                                targetBld = ruin;
+                            }
+                        }
+                        if (targetBld) {
+                            const door = buildingDoorPoint(targetBld);
+                            const helpers = this.entities.filter((e) =>
+                                e.isAlive() && e.villageId === donor.id && e.role === 'worker' &&
+                                !e.isChild?.() && e.onVesselId == null &&
+                                e.state !== EntityState.DEFEND && e.state !== EntityState.REST &&
+                                e.target?.kind !== 'ally_build'
+                            );
+                            // Prefer builders; spare up to 2 workers when donor has >= 3 workers
+                            if (helpers.length >= 3) {
+                                helpers.sort((x, y) => (x.profession === 'builder' ? 0 : 1) - (y.profession === 'builder' ? 0 : 1));
+                                for (const helper of helpers.slice(0, 2)) {
+                                    helper.state = EntityState.BUILD;
+                                    helper.target = { kind: 'ally_build', villageId: rec.id, buildingId: targetBld.id, x: door.x, y: door.y };
+                                    helper.memory.intent = 'ally_build';
+                                    helper.memory.intentReason = `Building for ${rec.name}`;
+                                    helper.stateTimer = 14;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Peace Road Connector: pave connecting road tiles between nearby peaceful cities
+                const pairDist = dist(a.centerX, a.centerY, b.centerX, b.centerY);
+                if (pairDist <= 26 && !routeCrossesDeepWater(this.world, a.centerX, a.centerY, b.centerX, b.centerY)) {
+                    const steps = Math.max(4, Math.ceil(pairDist));
+                    let pavedNow = 0;
+                    for (let s = 1; s < steps && pavedNow < 4; s++) {
+                        const tx = Math.floor(a.centerX + ((b.centerX - a.centerX) * s) / steps);
+                        const ty = Math.floor(a.centerY + ((b.centerY - a.centerY) * s) / steps);
+                        const t = this.world.getTile(tx, ty);
+                        if (t && t.isLand() && t.type !== TileType.LAVA && t.buildingId == null && !t.paved) {
+                            t.paved = 1;
+                            this.world.markDirty(t);
+                            pavedNow++;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -2824,7 +3334,15 @@ export class AISystem {
             return true; // prey === null attacks all other species
         };
 
-        if (hostiles(aDef, b.race)) return true;
+        if (hostiles(aDef, b.race)) {
+            if (MEAT_FAUNA_SET.has(b.race)) {
+                if (b.corralId !== null) return false; // Livestock inside a village Corral are guarded from wild predators!
+                if (this.entities.length > 0 && !aDef?.isCivilized && Array.isArray(aDef?.prey) && this._getSpeciesCount(b.race) <= 3) {
+                    return false; // Predator restraint: spare the last 3 wild animals of any meat species!
+                }
+            }
+            return true;
+        }
         // Civilized units retaliate in self-defense against any hostile creature
         if (aDef?.isCivilized && bDef?.isHostile && !bDef.isCivilized) return true;
 

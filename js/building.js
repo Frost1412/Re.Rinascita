@@ -109,7 +109,7 @@ export const BUILDING_ERA_RULES = Object.freeze({
     [BuildingType.HUNTER_POST]:  { minTier: 1, maxTier: 2,    upgradesTo: BuildingType.CORRAL, obsoletePolicy: 'upgrade', roleTag: 'food' },
     [BuildingType.TOTEM]:        { minTier: 1, maxTier: 2,    upgradesTo: BuildingType.TEMPLE, obsoletePolicy: 'heritage', roleTag: 'culture' },
     [BuildingType.SCOUT_POST]:   { minTier: 1, maxTier: 4,    upgradesTo: BuildingType.OBSERVATORY, obsoletePolicy: 'upgrade', roleTag: 'scout' },
-    [BuildingType.CORRAL]:       { minTier: 1, maxTier: 4,    upgradesTo: BuildingType.FARM, obsoletePolicy: 'heritage', roleTag: 'food' },
+    [BuildingType.CORRAL]:       { minTier: 1, maxTier: null, upgradesTo: null, obsoletePolicy: 'heritage', roleTag: 'food' },
     [BuildingType.WATCHTOWER]:   { minTier: 1, maxTier: 3,    upgradesTo: BuildingType.TURRET, obsoletePolicy: 'upgrade', roleTag: 'military' },
     [BuildingType.GRANARY]:      { minTier: 2, maxTier: 4,    upgradesTo: BuildingType.MARKET, obsoletePolicy: 'upgrade', roleTag: 'food' },
     [BuildingType.QUARRY]:       { minTier: 2, maxTier: 3,    upgradesTo: BuildingType.MINE, obsoletePolicy: 'upgrade', roleTag: 'resource' },
@@ -814,6 +814,8 @@ export class Building {
         this.attackCooldown = 0;
         /** Old (pre-footprint) save building that did not fit its new footprint: keeps 1 tile until rebuilt. */
         this.legacy1x1 = false;
+        /** Optional racial architecture override (e.g. conquered territory keeping heritage or shifting to captor race). */
+        this.styleRace = null;
     }
 
     /** Advances construction progress; returns true once completed. */

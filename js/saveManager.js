@@ -227,6 +227,7 @@ export class SaveManager {
                 constructed: b.constructed,
                 ruined: Boolean(b.ruined),
                 ...(b.legacy1x1 ? { legacy1x1: true } : {}),
+                ...(b.styleRace ? { styleRace: b.styleRace } : {}),
             })),
         }));
 
@@ -560,7 +561,7 @@ export class SaveManager {
             if (!absent(se.unitClass) && !UNIT_CLASSES.has(se.unitClass)) fail(`${ctx}.unitClass "${se.unitClass}" is unknown`);
             if (!absent(se.traits) && (!Array.isArray(se.traits) || se.traits.some((t) => typeof t !== 'string'))) fail(`${ctx}.traits is malformed`);
             if (!absent(se.parentIds) && !Array.isArray(se.parentIds)) fail(`${ctx}.parentIds must be an array`);
-            numberBag(se.inventory, { wood: 0, stone: 0, food: 0, iron: 0, gold: 0, crystal: 0, herb: 0 }, `${ctx}.inventory`);
+            numberBag(se.inventory, { wood: 0, stone: 0, food: 0, meat: 0, iron: 0, gold: 0, crystal: 0, herb: 0 }, `${ctx}.inventory`);
         }
         const oldVesselIds = new Set();
         for (let i = 0; i < savedVessels.length; i++) {
@@ -650,6 +651,7 @@ export class SaveManager {
                 b.ruined = Boolean(sb.ruined);
                 if (b.ruined) b.constructed = false; // older saves kept ruins flagged as constructed
                 b.legacy1x1 = version >= FOOTPRINT_SAVE_VERSION && sb.legacy1x1 === true;
+                b.styleRace = (typeof sb.styleRace === 'string' && RACES[sb.styleRace]?.isCivilized) ? sb.styleRace : null;
                 if (Number.isInteger(sb.id)) buildingIdMap.set(sb.id, b.id);
                 v.buildings.push(b);
             }

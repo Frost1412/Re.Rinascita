@@ -523,6 +523,12 @@ export const DICTIONARY = Object.freeze({
         'defense.militia_levy': 'Militia Levy',
         'defense.dispersed_evacuation': 'Dispersed Evacuation',
         'defense.allied_reinforcement': 'Allied Relief',
+        'insp.meat': 'Meat',
+        'event.ranchHarvest': 'Corral meat harvest',
+        'event.huntSuccess': 'Hunters brought home game',
+        'event.annexed': 'Territory annexed',
+        'event.aidShipment': 'Allied aid sent',
+        'event.alliedBuild': 'Allied builders finished project',
     },
 
     vi: {
@@ -1028,6 +1034,12 @@ export const DICTIONARY = Object.freeze({
         'defense.militia_levy': 'Tổng Động Viên Dân Quân',
         'defense.dispersed_evacuation': 'Sơ Tán Phân Tán',
         'defense.allied_reinforcement': 'Cầu Viện Liên Minh',
+        'insp.meat': 'Thịt',
+        'event.ranchHarvest': 'Thu hoạch thịt chuồng trại',
+        'event.huntSuccess': 'Thợ săn mang thịt về làng',
+        'event.annexed': 'Sát nhập lãnh thổ',
+        'event.aidShipment': 'Viện trợ hòa bình',
+        'event.alliedBuild': 'Thợ xây đồng minh hoàn thành công trình',
     },
 
     it: {
@@ -1533,6 +1545,12 @@ export const DICTIONARY = Object.freeze({
         'defense.militia_levy': 'Leva della Milizia',
         'defense.dispersed_evacuation': 'Evacuazione Dispersa',
         'defense.allied_reinforcement': 'Soccorso Alleato',
+        'insp.meat': 'Carne',
+        'event.ranchHarvest': 'Raccolto di carne dal recinto',
+        'event.huntSuccess': 'I cacciatori portano selvaggina',
+        'event.annexed': 'Territorio annesso',
+        'event.aidShipment': 'Aiuti alleati inviati',
+        'event.alliedBuild': 'Costruttori alleati completano opera',
     },
 });
 

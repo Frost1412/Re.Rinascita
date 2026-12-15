@@ -515,6 +515,7 @@ export class ArmyGroup {
         const live = targetVillage.buildings.filter((b) => b.constructed && !b.ruined && b.hp > 0);
         if (live.length === 0) return null;
 
+        const liveTowers = live.filter((b) => b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET).length;
         const order = this.tactic.focusBuildings || ['turret', 'watchtower', 'wall', 'town_hall'];
         let best = null;
         let bestScore = -Infinity;
@@ -523,10 +524,15 @@ export class ArmyGroup {
             let score = 0;
             const idx = order.indexOf(b.type);
             if (idx >= 0) score += (order.length - idx) * 18;
-            else if (b.type === BuildingType.TOWN_HALL) score += 24;
-            else if (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET) score += 32;
-            else if (b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL) score += 20;
-            else score += 4;
+            if (b.type === BuildingType.TOWN_HALL) {
+                score += liveTowers === 0 ? 90 : 36; // Focus down Town Hall immediately once towers fall!
+            } else if (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET) {
+                score += 32;
+            } else if (b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL) {
+                score += 20;
+            } else if (idx < 0) {
+                score += 4;
+            }
 
             if (unitClass === CombatClass.SIEGE && (b.type === BuildingType.TURRET || b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL)) {
                 score += 28;
