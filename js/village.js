@@ -5,10 +5,16 @@
 
 import { TileType } from './config.js';
 import { RACES } from './race.js';
-import { Building, BUILDING_DEFS, BUILDING_ERA_RULES, BuildingType, isBuildingAllowedInTier } from './building.js';
+import {
+    Building, BUILDING_DEFS, BUILDING_ERA_RULES, BuildingType, isBuildingAllowedInTier,
+    footprintOfType, getFootprint, footprintContains, buildingDoorTile, buildingDoorPoint,
+    occupyFootprint, releaseFootprint, footprintTilesFree,
+} from './building.js';
 import { MAX_TECH_TIER, TECH_THRESHOLDS, getTechNode } from './techTree.js';
 import { simRandom, nextSimId } from './simContext.js';
 
+/** Starter territory radius around the Town Hall (was 3 before multi-tile footprints). */
+const INITIAL_CLAIM_RADIUS = 5;
 
 export class Village {
     /**
@@ -114,11 +120,51 @@ export class Village {
         this.taskTimer = 0;
         this._nextJobId = 1;
 
-        // Place initial Town Hall & claim starter radius
+        // Claim starter radius & seat the Town Hall (3x3) so its door is the village centre tile
+        this._claimInitialTerritory(world, INITIAL_CLAIM_RADIUS);
         const townHall = new Building(BuildingType.TOWN_HALL, centerX, centerY, this.id, true);
+        this._seatTownHall(world, townHall);
         this.buildings.push(townHall);
-        this._claimInitialTerritory(world, 3);
+        occupyFootprint(world, townHall);
         this.recalcMaxPop();
+    }
+
+    /**
+     * Picks the Town Hall anchor. Preferred: door (bottom-centre) on the village centre, i.e. anchor
+     * (centerX-1, centerY-2), so every "go to the village centre" walks to the hall's front step.
+     * Otherwise any 3x3 placement covering the centre tile; if none fits, a legacy 1x1 hall.
+     */
+    _seatTownHall(world, hall) {
+        const f = footprintOfType(BuildingType.TOWN_HALL);
+        const door = BUILDING_DEFS[BuildingType.TOWN_HALL].door;
+        const cx = this.centerX;
+        const cy = this.centerY;
+        const anchors = [[cx - door.dx, cy - door.dy]];
+        for (let oy = f.h - 1; oy >= 0; oy--) {
+            for (let ox = 0; ox < f.w; ox++) {
+                const a = [cx - ox, cy - oy];
+                if (a[0] !== anchors[0][0] || a[1] !== anchors[0][1]) anchors.push(a);
+            }
+        }
+        for (const [ax, ay] of anchors) {
+            if (world?.tiles && footprintTilesFree(world, BuildingType.TOWN_HALL, ax, ay)) {
+                hall.x = ax;
+                hall.y = ay;
+                return true;
+            }
+        }
+        hall.x = cx;
+        hall.y = cy;
+        hall.legacy1x1 = true;
+        return false;
+    }
+
+    /** The village's Town Hall building (first one), or null. */
+    getTownHall() {
+        for (let i = 0; i < this.buildings.length; i++) {
+            if (this.buildings[i].type === BuildingType.TOWN_HALL) return this.buildings[i];
+        }
+        return null;
     }
 
     _generateName(raceDef) {
@@ -158,7 +204,8 @@ export class Village {
      */
     /** Dynamic urban radius expanding naturally as the city grows from village to metropolis! */
     getUrbanRadius() {
-        return Math.min(28, 7 + Math.floor(Math.sqrt(this.buildings.length) * 1.8));
+        // Multi-tile footprints (+1 tile lanes) need ~4x the land of the old 1-tile buildings.
+        return Math.min(34, 9 + Math.floor(Math.sqrt(this.buildings.length) * 2.4));
     }
 
     /** Frontier-Only Expansion: expands directly from real outer border tiles (never wastes attempts on interior tiles!). */
@@ -183,7 +230,7 @@ export class Village {
             return rank(a) - rank(b) + (simRandom() - 0.5) * 0.6;
         });
 
-        const quota = Math.min(10, Math.max(2, Math.floor(this.population / 10) + this.techLevel));
+        const quota = Math.min(15, Math.max(3, Math.floor((Math.floor(this.population / 10) + this.techLevel) * 1.5)));
         let claimed = 0;
         for (let i = 0; i < frontier.length && claimed < quota; i++) {
             const t = frontier[i];
@@ -238,7 +285,7 @@ export class Village {
             if (cheb > urbanR) continue;
             const t = world.getTile(tx, ty);
             if (!t || !t.isLand() || t.type === TileType.LAVA || t.type === TileType.MOUNTAIN) continue;
-            if (this.getBuildingAt(tx, ty)) continue;
+            if (t.buildingId != null) continue; // world tile index (kept in sync by AISystem.step / placement)
 
             // ONLY clear & pave actual planned roads (Grand Boulevards, Ring Roads, Block Lanes) — never strip-mine forests!
             if (this._isPlannedRoad(dx, dy, urbanR)) {
@@ -318,7 +365,7 @@ export class Village {
         this.techPoints -= needed;
         this.techLevel++;
         // Automatically transform obsolete era-exclusive buildings flagged 'upgrade'
-        this.upgradeObsoleteBuildings();
+        this.upgradeObsoleteBuildings(world);
         if (this.techLevel >= 2 && !this.hasBoats && r.wood >= 12) {
             this.hasBoats = true;
             r.wood -= 8;
@@ -331,7 +378,7 @@ export class Village {
     }
 
     /** Upgrades obsolete buildings whose era policy is 'upgrade' into their successor architecture. */
-    upgradeObsoleteBuildings() {
+    upgradeObsoleteBuildings(world = null) {
         let upgraded = 0;
         for (const b of this.buildings) {
             if (!b.constructed || b.ruined) continue;
@@ -339,8 +386,16 @@ export class Village {
             if (!rule || rule.maxTier === null || this.techLevel <= rule.maxTier) continue;
             if (rule.obsoletePolicy === 'upgrade' && rule.upgradesTo && BUILDING_DEFS[rule.upgradesTo] &&
                 isBuildingAllowedInTier(rule.upgradesTo, this.techLevel)) {
+                // The successor may need a bigger footprint: grow in place (any anchor covering the old
+                // anchor tile) or keep the old building until there is room.
+                const anchor = this._findUpgradeAnchor(world, b, rule.upgradesTo);
+                if (!anchor) continue;
                 const nextDef = BUILDING_DEFS[rule.upgradesTo];
+                if (world) releaseFootprint(world, b);
+                b.x = anchor.x;
+                b.y = anchor.y;
                 b.type = rule.upgradesTo;
+                if (world) occupyFootprint(world, b);
                 b.maxHp = nextDef.maxHp;
                 b.hp = nextDef.maxHp;
                 b.buildWork = nextDef.buildWork;
@@ -349,6 +404,30 @@ export class Village {
             }
         }
         return upgraded;
+    }
+
+    /** Anchor for upgrading `b` in place to `nextType`, or null when the larger footprint does not fit. */
+    _findUpgradeAnchor(world, b, nextType) {
+        const cur = getFootprint(b);
+        const nf = footprintOfType(nextType);
+        if (!b.legacy1x1 && nf.w === cur.w && nf.h === cur.h) return { x: b.x, y: b.y };
+        if (!world?.tiles) return null;
+        if (b.legacy1x1) return null; // legacy buildings keep their single tile until rebuilt
+        const occ = this._occupancyMap();
+        const opts = { occ, ignoreId: b.id, requireZone: false, boulevards: false, needWater: false };
+        let best = null;
+        let bestD = Infinity;
+        for (let ay = b.y - Math.max(0, nf.h - cur.h); ay <= b.y; ay++) {
+            for (let ax = b.x - Math.max(0, nf.w - cur.w); ax <= b.x; ax++) {
+                if (!this.canPlaceFootprint(world, nextType, ax, ay, opts)) continue;
+                const d = Math.abs(ax - b.x) + Math.abs(ay - b.y);
+                if (d < bestD) {
+                    bestD = d;
+                    best = { x: ax, y: ay };
+                }
+            }
+        }
+        return best;
     }
 
     /** Records intel discovered by a Scout once they physically return to Town Hall. */
@@ -376,12 +455,87 @@ export class Village {
         this.maxPop = cap;
     }
 
+    /** Building whose footprint covers tile (x, y), or null. */
     getBuildingAt(x, y) {
         for (let i = 0; i < this.buildings.length; i++) {
             const b = this.buildings[i];
             if (b.x === x && b.y === y) return b;
+            if (x >= b.x && y >= b.y && x < b.x + 5 && y < b.y + 5 && footprintContains(b, x, y)) return b;
         }
         return null;
+    }
+
+    /** Map "x,y" -> building for every footprint tile of this village (one pass; for placement scans). */
+    _occupancyMap() {
+        const occ = new Map();
+        for (const b of this.buildings) {
+            const f = getFootprint(b);
+            for (let dy = 0; dy < f.h; dy++) {
+                for (let dx = 0; dx < f.w; dx++) occ.set(`${b.x + dx},${b.y + dy}`, b);
+            }
+        }
+        return occ;
+    }
+
+    /** Building on tile (x, y) from this village's occupancy map or the world tile index. */
+    _occupantAt(world, occ, x, y) {
+        const own = occ.get(`${x},${y}`);
+        if (own) return own;
+        const t = world.getTile(x, y);
+        if (t && t.buildingId != null) return world.buildingIndex?.get(t.buildingId) || { id: t.buildingId, type: null, multi: t.blocked };
+        return null;
+    }
+
+    /**
+     * Full placement rule for a new building of `type` anchored (top-left) at (ax, ay):
+     * every footprint tile in bounds, dry land (not lava / burning), owned by this village, empty;
+     * multi-tile buildings also keep a 1-tile lane to every other multi-tile footprint (so no door or
+     * yard is ever walled in) and need a walkable step in front of the door.
+     */
+    canPlaceFootprint(world, type, ax, ay, opts = {}) {
+        const f = footprintOfType(type);
+        const occ = opts.occ || this._occupancyMap();
+        const district = opts.district || this._getBuildingDistrict(type);
+        const urbanR = opts.urbanR ?? this.getUrbanRadius();
+        const ignoreId = opts.ignoreId ?? null;
+        const requireZone = opts.requireZone !== false;
+        let nearWater = false;
+        for (let dy = 0; dy < f.h; dy++) {
+            for (let dx = 0; dx < f.w; dx++) {
+                const x = ax + dx;
+                const y = ay + dy;
+                const t = world.getTile(x, y);
+                if (!t || t.isWater() || t.type === TileType.LAVA || t.isBurning) return false;
+                if (requireZone && t.zoneOwner !== this.id) return false;
+                const o = this._occupantAt(world, occ, x, y);
+                if (o && o.id !== ignoreId) return false;
+                if (district === 'farm' && (t.type === TileType.MOUNTAIN || t.type === TileType.SNOW)) return false;
+                if (type === BuildingType.MINE && t.type === TileType.SAND) return false;
+                if (opts.boulevards !== false && district !== 'waterfront') {
+                    const rx = x - this.centerX;
+                    const ry = y - this.centerY;
+                    if ((rx === 0 || ry === 0) && Math.max(Math.abs(rx), Math.abs(ry)) <= urbanR) return false;
+                }
+                if (!nearWater && this._isAdjacentToWater(world, x, y)) nearWater = true;
+            }
+        }
+        if (district === 'waterfront' && opts.needWater !== false && !nearWater) return false;
+        if (f.w * f.h > 1) {
+            // 1-tile lane around multi-tile footprints (1x1 props are walkable and may sit in lanes)
+            for (let y = ay - 1; y <= ay + f.h; y++) {
+                for (let x = ax - 1; x <= ax + f.w; x++) {
+                    if (x >= ax && x < ax + f.w && y >= ay && y < ay + f.h) continue;
+                    const o = this._occupantAt(world, occ, x, y);
+                    if (!o || o.id === ignoreId) continue;
+                    const of = o.type ? getFootprint(o) : null;
+                    if (of ? of.w * of.h > 1 : o.multi) return false;
+                }
+            }
+            const door = BUILDING_DEFS[type].door;
+            const step = world.getTile(ax + door.dx, ay + f.h);
+            if (!step || step.type === TileType.DEEP_WATER || step.type === TileType.LAVA) return false;
+        }
+        return true;
     }
 
     getPendingBlueprint() {
@@ -624,6 +778,7 @@ export class Village {
         if (!def || this.resources.wood < def.cost.wood || this.resources.stone < def.cost.stone) return;
 
         // v22.0 Master Urban Grid: dynamic urbanRadius + road-first city blocks!
+        // Candidates are footprint anchors (top-left tiles); the whole footprint must pass canPlaceFootprint.
         const district = this._getBuildingDistrict(desired);
         const urbanR = this.getUrbanRadius();
         const allTiles = Array.from(this.tiles);
@@ -634,25 +789,15 @@ export class Village {
                 return Math.abs(tx - this.centerX) <= urbanR && Math.abs(ty - this.centerY) <= urbanR;
             });
         const candidates = coreTiles.length >= 16 ? coreTiles : allTiles;
+        const occ = this._occupancyMap();
+        const placeOpts = { occ, district, urbanR };
         let bestTile = null;
         let bestScore = -Infinity;
-        const maxTry = Math.min(candidates.length, 96);
+        const maxTry = Math.min(candidates.length, 128);
         for (let attempt = 0; attempt < maxTry; attempt++) {
             const [tx, ty] = candidates[Math.floor(simRandom() * candidates.length)].split(',').map(Number);
-            const tile = world.getTile(tx, ty);
-            if (!tile || tile.isWater() || tile.type === TileType.LAVA || tile.isBurning) continue;
-            if (this.getBuildingAt(tx, ty)) continue;
-            if (district === 'farm' && (tile.type === TileType.MOUNTAIN || tile.type === TileType.SNOW)) continue;
-            if (desired === BuildingType.MINE && tile.type === TileType.SAND) continue;
-            if (district === 'waterfront' && !this._isAdjacentToWater(world, tx, ty)) continue;
-
-            // Road-First Reservation: keep Grand Boulevards & Ring Roads unobstructed (gates stay open!)
-            const dx = tx - this.centerX;
-            const dy = ty - this.centerY;
-            const onMainBoulevard = (dx === 0 || dy === 0) && Math.max(Math.abs(dx), Math.abs(dy)) <= urbanR;
-            if (onMainBoulevard && district !== 'waterfront') continue;
-
-            const score = this._scoreUrbanTile(world, tx, ty, desired, district, urbanR);
+            if (!this.canPlaceFootprint(world, desired, tx, ty, placeOpts)) continue;
+            const score = this._scoreUrbanTile(world, tx, ty, desired, district, urbanR, occ);
             if (score > bestScore) {
                 bestScore = score;
                 bestTile = { x: tx, y: ty };
@@ -661,27 +806,28 @@ export class Village {
         if (bestTile) {
             this.resources.wood -= def.cost.wood;
             this.resources.stone -= def.cost.stone;
-            const bt = world.getTile(bestTile.x, bestTile.y);
-            if (bt) {
-                // Step 1 & 2: Clear site & lay paved stone/brick foundation before constructing fortified buildings
-                bt.cleared = true;
-                if (bt.type === TileType.FOREST) {
-                    bt.type = TileType.GRASS;
-                    this.resources.wood += 2;
-                    world.markDirty(bt);
-                }
-                const paveTier = this.techLevel >= 5 ? 3 : this.techLevel >= 3 ? 2 : 1;
-                if (bt.isLand()) {
-                    bt.paved = Math.max(bt.paved || 0, paveTier);
-                    world.markDirty(bt);
-                    this.pavePathToTownHall(bestTile.x, bestTile.y, world, paveTier);
-                } else if (bt.type === TileType.SHALLOW_WATER) {
-                    bt.hasStilts = true;
+            const fp = footprintOfType(desired);
+            const paveTier = this.techLevel >= 5 ? 3 : this.techLevel >= 3 ? 2 : 1;
+            // Step 1 & 2: Clear every footprint tile & lay a paved foundation before constructing
+            for (let dy = 0; dy < fp.h; dy++) {
+                for (let dx = 0; dx < fp.w; dx++) {
+                    const bt = world.getTile(bestTile.x + dx, bestTile.y + dy);
+                    if (!bt) continue;
+                    bt.cleared = true;
+                    if (bt.type === TileType.FOREST) {
+                        bt.type = TileType.GRASS;
+                        this.resources.wood += 2;
+                    }
+                    if (bt.isLand()) bt.paved = Math.max(bt.paved || 0, paveTier);
                     world.markDirty(bt);
                 }
             }
             const bp = new Building(desired, bestTile.x, bestTile.y, this.id, false);
+            const door = buildingDoorTile(bp);
+            // Paved street from the door's front step back to the Town Hall
+            this.pavePathToTownHall(door.x, fp.w * fp.h > 1 ? door.y + 1 : door.y, world, paveTier);
             this.buildings.push(bp);
+            occupyFootprint(world, bp);
             if (desired === BuildingType.HARBOR || desired === BuildingType.FISHING_HUT) {
                 this.hasBoats = true;
             }
@@ -740,82 +886,114 @@ export class Village {
         return false;
     }
 
-    /** Scores candidate tile using human-like Master Urban Architecture (Road-First City Blocks, Quadrants, Curtain Walls & Service Hubs). */
-    _scoreUrbanTile(world, tx, ty, desired, district, urbanR = this.getUrbanRadius()) {
-        const dx = tx - this.centerX;
-        const dy = ty - this.centerY;
+    /**
+     * Scores a footprint anchored (top-left) at (tx, ty) using human-like Master Urban Architecture
+     * (Road-First City Blocks, Quadrants, Curtain Walls & Service Hubs). Geometry is measured from the
+     * footprint centre; "adjacent" buildings are those across the 1-tile lane (ring distance <= 2).
+     */
+    _scoreUrbanTile(world, tx, ty, desired, district, urbanR = this.getUrbanRadius(), occ = null) {
+        const f = footprintOfType(desired);
+        occ = occ || this._occupancyMap();
+        const fcx = tx + (f.w - 1) * 0.5;
+        const fcy = ty + (f.h - 1) * 0.5;
+        const dx = fcx - this.centerX;
+        const dy = fcy - this.centerY;
         const r = Math.hypot(dx, dy);
         let score = 10 + simRandom() * 0.35;
 
-        const onPlannedRoad = this._isPlannedRoad(dx, dy, urbanR);
-        const roadAdjacent =
-            this._isPlannedRoad(dx + 1, dy, urbanR) ||
-            this._isPlannedRoad(dx - 1, dy, urbanR) ||
-            this._isPlannedRoad(dx, dy + 1, urbanR) ||
-            this._isPlannedRoad(dx, dy - 1, urbanR);
+        // Planned streets under / around the footprint
+        let roadTiles = 0;
+        for (let oy = 0; oy < f.h; oy++) {
+            for (let ox = 0; ox < f.w; ox++) {
+                if (this._isPlannedRoad(tx + ox - this.centerX, ty + oy - this.centerY, urbanR)) roadTiles++;
+            }
+        }
+        let roadAdjacent = false;
+        const ring1 = [];
+        for (let y = ty - 1; y <= ty + f.h; y++) {
+            for (let x = tx - 1; x <= tx + f.w; x++) {
+                if (x >= tx && x < tx + f.w && y >= ty && y < ty + f.h) continue;
+                const edge = (x >= tx && x < tx + f.w) || (y >= ty && y < ty + f.h); // orthogonal ring
+                if (edge && !roadAdjacent && this._isPlannedRoad(x - this.centerX, y - this.centerY, urbanR)) roadAdjacent = true;
+                const t = world.getTile(x, y);
+                if (t) ring1.push(t);
+            }
+        }
+        // Neighbouring buildings across the lane (ring distance 1..2)
+        const near = new Set();
+        for (let y = ty - 2; y <= ty + f.h + 1; y++) {
+            for (let x = tx - 2; x <= tx + f.w + 1; x++) {
+                if (x >= tx && x < tx + f.w && y >= ty && y < ty + f.h) continue;
+                const b = occ.get(`${x},${y}`);
+                if (b) near.add(b);
+            }
+        }
+        let sameDistrictAdj = 0;
+        let horizSameAdj = 0;
+        let houseAdj = false;
+        let industrialAdj = false;
+        let wallAdj = 0;
+        for (const b of near) {
+            const bd = this._getBuildingDistrict(b.type);
+            if (bd === district) {
+                sameDistrictAdj++;
+                const bf = getFootprint(b);
+                if (b.y <= ty + f.h - 1 && b.y + bf.h - 1 >= ty) horizSameAdj++; // shares rows: terraced street
+            }
+            if (b.type === BuildingType.HOUSE) houseAdj = true;
+            if (bd === 'industrial') industrialAdj = true;
+            if (b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL) wallAdj++;
+        }
 
         // Road-First Rule: never block planned streets (except perimeter curtain walls); reward street frontage!
-        if (onPlannedRoad && district !== 'defense' && district !== 'waterfront') score -= 9.5;
+        if (roadTiles > 0 && district !== 'defense' && district !== 'waterfront') score -= 9.5 * (roadTiles / (f.w * f.h));
         if (roadAdjacent && district !== 'farm') score += 5.5;
 
-        const adj4 = [
-            this.getBuildingAt(tx + 1, ty),
-            this.getBuildingAt(tx - 1, ty),
-            this.getBuildingAt(tx, ty + 1),
-            this.getBuildingAt(tx, ty - 1),
-        ];
-        const sameDistrictAdj = adj4.filter((b) => b && this._getBuildingDistrict(b.type) === district).length;
-        const horizSameAdj = [this.getBuildingAt(tx + 1, ty), this.getBuildingAt(tx - 1, ty)]
-            .filter((b) => b && this._getBuildingDistrict(b.type) === district).length;
-
         if (district === 'civic') {
-            score -= Math.abs(r - 2.6) * 1.9;
-            if (Math.abs(dx) <= 2 || Math.abs(dy) <= 2) score += 4.0; // Fronting Grand Piazza!
+            score -= Math.abs(r - 4.5) * 1.9;
+            if (Math.abs(dx) <= 2 + f.w * 0.5 || Math.abs(dy) <= 2 + f.h * 0.5) score += 4.0; // Fronting Grand Piazza!
         } else if (district === 'residential') {
-            const targetResR = Math.min(urbanR * 0.58, 4.0 + Math.floor(this.buildings.length / 18));
+            const targetResR = Math.min(urbanR * 0.58, 6.0 + Math.floor(this.buildings.length / 12));
             score -= Math.abs(r - targetResR) * 1.1;
-            if (Math.abs(dy) % 3 !== 0 && Math.abs(dx) % 3 !== 0) score += 4.5; // Inside clean 2x2 / 2x4 city block!
+            if (roadTiles === 0) score += 4.5; // Inside a clean city block!
             if (horizSameAdj > 0) score += 4.2; // Snap neatly into terraced row!
             // Service buildings (Well/Bakery/Tavern/Hospital) prefer central spots near houses
             const isService = desired === BuildingType.WELL || desired === BuildingType.BAKERY || desired === BuildingType.TAVERN || desired === BuildingType.HOSPITAL;
-            if (isService && adj4.some((b) => b && b.type === BuildingType.HOUSE)) score += 4.0;
-            if (adj4.some((b) => b && this._getBuildingDistrict(b.type) === 'industrial')) score -= 5.0;
+            if (isService && houseAdj) score += 4.0;
+            if (industrialAdj) score -= 5.0;
         } else if (district === 'farm') {
-            const targetFarmR = Math.max(5.5, urbanR * 0.72);
+            const targetFarmR = Math.max(8.0, urbanR * 0.72);
             score -= Math.abs(r - targetFarmR) * 1.0;
             score += sameDistrictAdj * 5.5; // Large contiguous agricultural estates!
             if (dx >= 0 && dy >= 0) score += 1.8; // Gentle quadrant cohesion
-            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 4.5;
+            if (houseAdj) score -= 4.5;
         } else if (district === 'industrial') {
-            const targetIndR = Math.max(5.0, urbanR * 0.65);
+            const targetIndR = Math.max(7.5, urbanR * 0.65);
             score -= Math.abs(r - targetIndR) * 1.0;
             score += sameDistrictAdj * 4.0;
-            const nearRock = [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty), world.getTile(tx, ty + 1), world.getTile(tx, ty - 1)]
-                .some((t) => t && (t.type === TileType.MOUNTAIN || t.resource === 'iron' || t.resource === 'gold'));
+            const nearRock = ring1.some((t) => t.type === TileType.MOUNTAIN || t.resource === 'iron' || t.resource === 'gold');
             if (nearRock) score += 4.5;
-            if (adj4.some((b) => b && b.type === BuildingType.HOUSE)) score -= 5.0; // Buffer industry away from homes!
+            if (houseAdj) score -= 5.0; // Buffer industry away from homes!
         } else if (district === 'waterfront') {
             score += sameDistrictAdj * 4.0 - r * 0.35;
         } else if (district === 'defense') {
-            const targetDefR = Math.max(6.5, urbanR * 0.88);
+            const targetDefR = Math.max(9.0, urbanR * 0.88);
             score -= Math.abs(r - targetDefR) * 1.0;
-            const isBorder = [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty), world.getTile(tx, ty + 1), world.getTile(tx, ty - 1)]
-                .some((t) => t && t.isLand() && t.zoneOwner !== this.id);
+            const isBorder = ring1.some((t) => t.isLand() && t.zoneOwner !== this.id);
             if (isBorder) score += 6.0;
             // Continuous straight Curtain Walls (+7.0 collinear wall chaining!) & Gatehouse Watchtowers flanking Boulevards
             if (desired === BuildingType.WALL || desired === BuildingType.PRISM_WALL) {
-                const wallAdj = adj4.filter((b) => b && (b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL)).length;
                 if (wallAdj === 1) score += 7.0;
-            } else if (Math.abs(dx) === 1 || Math.abs(dy) === 1) {
+            } else if (Math.abs(dx) <= f.w * 0.5 + 1 || Math.abs(dy) <= f.h * 0.5 + 1) {
                 score += 4.0; // Gatehouse tower/keep flanking the main boulevard gate!
             }
         }
 
         // Race-specific architectural layout flavor
         if (this.race === 'human' && roadAdjacent) score += 1.8;
-        else if (this.race === 'elf' && [world.getTile(tx + 1, ty), world.getTile(tx - 1, ty)].some((t) => t?.type === TileType.FOREST)) score += 2.2;
+        else if (this.race === 'elf' && ring1.some((t) => t.type === TileType.FOREST && t.y >= ty && t.y < ty + f.h)) score += 2.2;
         else if (this.race === 'dwarf' && world.getTile(tx, ty)?.type === TileType.MOUNTAIN) score += 2.6;
-        else if (this.race === 'orc' && Math.abs(r - Math.max(4.5, urbanR * 0.45)) < 1.8) score += 1.6;
+        else if (this.race === 'orc' && Math.abs(r - Math.max(6.0, urbanR * 0.45)) < 1.8) score += 1.6;
 
         return score;
     }
@@ -889,8 +1067,10 @@ export class Village {
                         for (const wt of span) {
                             wt.hasStilts = true;
                             world.markDirty(wt);
-                            if (!this.getBuildingAt(wt.x, wt.y)) {
-                                this.buildings.push(new Building(BuildingType.BRIDGE, wt.x, wt.y, this.id, true));
+                            if (!this.getBuildingAt(wt.x, wt.y) && wt.buildingId == null) {
+                                const span = new Building(BuildingType.BRIDGE, wt.x, wt.y, this.id, true);
+                                this.buildings.push(span);
+                                occupyFootprint(world, span);
                             }
                             built++;
                         }
@@ -959,10 +1139,11 @@ export class Village {
 
         // 1. Blueprint construction & rebuilding burned ruins (highest during expand_realm)
         for (const b of this.buildings) {
+            const door = buildingDoorPoint(b);
             if (b.ruined) {
-                addJob('rebuild_ruin', b.x + 0.5, b.y + 0.5, 86, b.id);
+                addJob('rebuild_ruin', door.x, door.y, 86, b.id);
             } else if (!b.constructed) {
-                addJob('build', b.x + 0.5, b.y + 0.5, d === 'expand_realm' ? 94 : 74);
+                addJob('build', door.x, door.y, d === 'expand_realm' ? 94 : 74);
             }
         }
         // 2. Sustainable Forestry: if forest reserve < 14 trees, STOP cutting & issue replant_tree jobs!
@@ -995,7 +1176,8 @@ export class Village {
         if (d === 'survive_famine' || this.resources.food < Math.max(24, this.population * 3.5)) {
             const foodBld = this.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.FARM || b.type === BuildingType.FISHING_HUT || b.type === BuildingType.WINDMILL || b.type === BuildingType.BAKERY || b.type === BuildingType.NURSERY || b.type === BuildingType.GREENHOUSE));
             for (const f of foodBld.slice(0, 4)) {
-                addJob(f.type === BuildingType.FISHING_HUT ? 'fish' : 'farm', f.x + 0.5, f.y + 0.5, d === 'survive_famine' ? 98 : 80);
+                const fd = buildingDoorPoint(f);
+                addJob(f.type === BuildingType.FISHING_HUT ? 'fish' : 'farm', fd.x, fd.y, d === 'survive_famine' ? 98 : 80);
             }
             if (foodBld.length < 2) {
                 let forageJobs = 0;
@@ -1021,16 +1203,21 @@ export class Village {
         // 4. Knowledge / Research sites
         const studyBld = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY || b.type === BuildingType.OBSERVATORY));
         for (const s of studyBld.slice(0, 3)) {
-            addJob('study', s.x + 0.5, s.y + 0.5, d === 'golden_renaissance' ? 86 : 56);
+            const sd = buildingDoorPoint(s);
+            addJob('study', sd.x, sd.y, d === 'golden_renaissance' ? 86 : 56);
         }
         // 5. Security patrol posts
         const posts = this.buildings.filter((b) => b.constructed && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.WALL || b.type === BuildingType.BARRACKS || b.type === BuildingType.TURRET));
         for (const p of posts.slice(0, 3)) {
-            addJob('patrol', p.x + 0.5, p.y + 0.5, (d === 'prepare_war' || d === 'crisis_defense' || d === 'total_war') ? 90 : 48);
+            const pd = buildingDoorPoint(p);
+            addJob('patrol', pd.x, pd.y, (d === 'prepare_war' || d === 'crisis_defense' || d === 'total_war') ? 90 : 48);
         }
         // 6. Healing at Hospital / Temple
         const healBld = this.buildings.find((b) => b.constructed && (b.type === BuildingType.HOSPITAL || b.type === BuildingType.TEMPLE));
-        if (healBld) addJob('heal', healBld.x + 0.5, healBld.y + 0.5, d === 'crisis_defense' ? 88 : 44);
+        if (healBld) {
+            const hd = buildingDoorPoint(healBld);
+            addJob('heal', hd.x, hd.y, d === 'crisis_defense' ? 88 : 44);
+        }
 
         jobs.sort((a, b) => b.priority - a.priority);
         this.taskBoard = jobs;

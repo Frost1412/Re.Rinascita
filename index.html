@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;0,900;1,700;1,800;1,900&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=27.0" />
+    <link rel="stylesheet" href="./css/style.css?v=28.0" />
     <link rel="stylesheet" href="./css/title.css?v=27.1" />
 </head>
 <body>
@@ -157,54 +157,67 @@
 
     <canvas id="worldCanvas" aria-label="RE.Rinascita Simulation Canvas"></canvas>
 
-    <!-- Single Slim Floating Top Bar (WorldBox-inspired clean layout) -->
+    <!-- Top bar: three clusters — identity | world clock & speed | panels & menu -->
     <header class="top-bar" aria-label="Top Controls">
-        <!-- Brand & Language -->
-        <div class="pill-group brand-pill">
+        <!-- Left: kingdom crest & current age -->
+        <div class="hud-cluster hud-left">
             <img src="./assets/favicon.svg" alt="" class="mini-logo" />
-            <span class="brand-name">RE.Rinascita</span>
-            <div class="lang-switch lang-switch-sm" data-lang-group="hud">
-                <button type="button" class="lang-btn" data-lang="vi" title="Tiếng Việt">VI</button>
-                <button type="button" class="lang-btn" data-lang="en" title="English">EN</button>
-                <button type="button" class="lang-btn" data-lang="it" title="Italiano">IT</button>
+            <span class="brand-name">RE<span class="brand-dot">·</span>Rinascita</span>
+            <span class="hud-dot" aria-hidden="true">✦</span>
+            <span class="age-badge" id="statAgeBadge" title="Current Age">
+                <span id="statAgeIcon">☀</span>
+                <span id="statAgeName" class="age-name">Hope</span>
+            </span>
+        </div>
+
+        <!-- Centre: year · population · villages · speed -->
+        <div class="hud-cluster hud-centre">
+            <span class="mini-stat" id="statYearWrap" title="Year"><em id="lblYear">Y</em> <strong id="statYear">1</strong></span>
+            <span class="mini-stat" id="statPopWrap" title="Population"><span data-icon="pop"></span> <strong id="statPop">0</strong></span>
+            <span class="mini-stat" id="statVillagesWrap" title="Villages"><span data-icon="village"></span> <strong id="statVillages">0</strong></span>
+            <span class="mini-stat mini-stat-fire is-quiet" id="statFiresWrap" title="Active Fires"><span data-icon="fire_stat"></span> <strong id="statFires">0</strong></span>
+            <span class="pill-sep"></span>
+            <div class="speed-group" role="group" aria-label="Speed">
+                <button type="button" class="icon-btn" data-speed="0" title="Pause (P)"><span data-icon="pause"></span></button>
+                <button type="button" class="icon-btn is-active" data-speed="1" title="1x (1)">1×</button>
+                <button type="button" class="icon-btn" data-speed="2" title="2x (2)">2×</button>
+                <button type="button" class="icon-btn" data-speed="5" title="5x (3)">5×</button>
             </div>
         </div>
 
-        <!-- World Status & Speed Controls -->
-        <div class="pill-group status-pill">
-            <span class="age-badge" id="statAgeBadge" title="Current Age">
-                <span id="statAgeIcon">☀</span>
-                <span id="statAgeName">Hope</span>
-            </span>
-            <span class="pill-sep"></span>
-            <span class="mini-stat" title="Year"><em id="lblYear">Y</em> <strong id="statYear">1</strong></span>
-            <span class="mini-stat" title="Population"><span data-icon="pop"></span> <strong id="statPop">0</strong></span>
-            <span class="mini-stat" title="Villages"><span data-icon="village"></span> <strong id="statVillages">0</strong></span>
-            <span class="mini-stat" title="Active Fires"><span data-icon="fire_stat"></span> <strong id="statFires">0</strong></span>
-            <span class="pill-sep"></span>
-            <button type="button" class="icon-btn" data-speed="0" title="Pause (P)"><span data-icon="pause"></span></button>
-            <button type="button" class="icon-btn is-active" data-speed="1" title="1x (1)">1×</button>
-            <button type="button" class="icon-btn" data-speed="2" title="2x (2)">2×</button>
-            <button type="button" class="icon-btn" data-speed="5" title="5x (3)">5×</button>
-        </div>
-
-        <!-- Compact Icon Utility Cluster (Custom Pixel SVGs) -->
-        <div class="pill-group utility-pill">
-            <button type="button" class="icon-btn" id="btnSave" title="Save"><span data-icon="save"></span></button>
-            <button type="button" class="icon-btn" id="btnLoad" title="Load"><span data-icon="load"></span></button>
-            <button type="button" class="icon-btn" id="btnExport" title="Export .json"><span data-icon="export"></span></button>
-            <button type="button" class="icon-btn" id="btnImport" title="Import .json"><span data-icon="import"></span></button>
-            <input type="file" id="fileImport" accept=".json,application/json" hidden />
-            <span class="pill-sep"></span>
-            <button type="button" class="icon-btn" id="btnPan" title="Free Mode / Hand Pan (H)"><span data-icon="hand"></span></button>
-            <button type="button" class="icon-btn" id="btnTarget" title="Target / Inspect (I)"><span data-icon="target"></span></button>
-            <span class="pill-sep"></span>
-            <button type="button" class="icon-btn" id="btnRanking" title="Kingdom Ranking"><span data-icon="trophy"></span></button>
-            <button type="button" class="icon-btn" id="btnCodex" title="Codex / Lore"><span data-icon="codex"></span></button>
+        <!-- Right: chronicle · ranking · help · Menu -->
+        <div class="hud-cluster hud-right">
             <button type="button" class="icon-btn" id="btnHistory" title="World Chronicle"><span data-icon="history"></span></button>
-            <button type="button" class="icon-btn" id="btnLaws" title="World Laws & Map"><span data-icon="laws"></span></button>
-            <button type="button" class="icon-btn is-active" id="btnSound" title="Toggle SFX (M)"></button>
-            <button type="button" class="icon-btn is-active" id="btnMusic" title="Toggle Lo-Fi BGM (B)"></button>
+            <button type="button" class="icon-btn" id="btnRanking" title="Kingdom Ranking"><span data-icon="trophy"></span></button>
+            <button type="button" class="icon-btn hud-help-btn" id="btnHelp" title="Hotkeys (?)" aria-haspopup="dialog" aria-controls="helpSheet">?</button>
+            <div class="hud-menu-wrap">
+                <button type="button" class="hud-menu-btn" id="btnMenu" aria-haspopup="menu" aria-expanded="false" aria-controls="hudMenu">
+                    <span class="hud-menu-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span id="lblMenu">Menu</span>
+                </button>
+                <div class="hud-menu is-hidden" id="hudMenu" role="menu" aria-labelledby="btnMenu">
+                    <button type="button" class="hud-menu-item" role="menuitem" id="btnSave"><span class="hm-ico" data-icon="save"></span><span class="hm-lbl" id="lblMenuSave">Save</span></button>
+                    <button type="button" class="hud-menu-item" role="menuitem" id="btnLoad"><span class="hm-ico" data-icon="load"></span><span class="hm-lbl" id="lblMenuLoad">Load</span></button>
+                    <button type="button" class="hud-menu-item" role="menuitem" id="btnExport"><span class="hm-ico" data-icon="export"></span><span class="hm-lbl" id="lblMenuExport">Export .json</span></button>
+                    <button type="button" class="hud-menu-item" role="menuitem" id="btnImport"><span class="hm-ico" data-icon="import"></span><span class="hm-lbl" id="lblMenuImport">Import .json</span></button>
+                    <input type="file" id="fileImport" accept=".json,application/json" hidden />
+                    <span class="hud-menu-sep" role="separator"></span>
+                    <button type="button" class="hud-menu-item" role="menuitem" id="btnLaws"><span class="hm-ico" data-icon="laws"></span><span class="hm-lbl" id="lblMenuLaws">World Laws</span></button>
+                    <button type="button" class="hud-menu-item" role="menuitem" id="btnCodex"><span class="hm-ico" data-icon="codex"></span><span class="hm-lbl" id="lblMenuCodex">Codex</span></button>
+                    <span class="hud-menu-sep" role="separator"></span>
+                    <button type="button" class="hud-menu-item" role="menuitemcheckbox" aria-checked="true" id="btnSound" data-keep-open><span class="hm-ico"></span><span class="hm-lbl" id="lblMenuSfx">SFX</span><kbd class="hm-key">M</kbd></button>
+                    <button type="button" class="hud-menu-item" role="menuitemcheckbox" aria-checked="true" id="btnMusic" data-keep-open><span class="hm-ico"></span><span class="hm-lbl" id="lblMenuBgm">Music</span><kbd class="hm-key">B</kbd></button>
+                    <span class="hud-menu-sep" role="separator"></span>
+                    <div class="hud-menu-lang" role="group" aria-labelledby="lblMenuLang">
+                        <span class="hm-lbl" id="lblMenuLang">Language</span>
+                        <div class="lang-switch lang-switch-sm" data-lang-group="hud">
+                            <button type="button" class="lang-btn" role="menuitemradio" data-lang="vi" data-keep-open title="Tiếng Việt">VI</button>
+                            <button type="button" class="lang-btn" role="menuitemradio" data-lang="en" data-keep-open title="English">EN</button>
+                            <button type="button" class="lang-btn" role="menuitemradio" data-lang="it" data-keep-open title="Italiano">IT</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
     </header>
 
@@ -306,35 +319,49 @@
         <div class="modal-body" id="codexBody"></div>
     </aside>
 
-    <!-- Imperial Divine Altar Toolbar -->
+    <!-- God-powers dock: a tab spine bound to a scrolling tool tray -->
     <footer class="bottom-dock" aria-label="God Powers Toolbar">
-        <div class="dock-tabs" id="toolbarTabs" role="tablist">
-            <span class="tab-finial" aria-hidden="true">✦</span>
+        <div class="dock-spine" id="toolbarTabs" role="tablist">
             <button type="button" class="dock-tab is-active" data-tab="genesis" role="tab">Genesis</button>
             <button type="button" class="dock-tab" data-tab="flora" role="tab">Flora &amp; Riches</button>
             <button type="button" class="dock-tab" data-tab="realms" role="tab">Realms</button>
             <button type="button" class="dock-tab" data-tab="fauna" role="tab">Mortals &amp; Fauna</button>
             <button type="button" class="dock-tab" data-tab="myths" role="tab">Myths &amp; Terrors</button>
             <button type="button" class="dock-tab" data-tab="cataclysm" role="tab">Cataclysm</button>
-            <span class="tab-finial" aria-hidden="true">✦</span>
         </div>
 
         <div class="dock-tray">
-            <span class="dock-crown-gem" aria-hidden="true">❖</span>
-            <span class="dock-orn dock-orn-tl" aria-hidden="true"></span>
-            <span class="dock-orn dock-orn-tr" aria-hidden="true"></span>
-            <span class="dock-orn dock-orn-bl" aria-hidden="true"></span>
-            <span class="dock-orn dock-orn-br" aria-hidden="true"></span>
-            <div class="tool-list" id="toolDock"></div>
-            <span class="pill-sep dock-sep"></span>
-            <div class="brush-list" id="brushGroup">
+            <div class="dock-modes" role="group" id="dockModes">
+                <button type="button" class="mode-btn" id="btnPan" data-tip-key="H"><span data-icon="hand"></span></button>
+                <button type="button" class="mode-btn" id="btnTarget" data-tip-key="I"><span data-icon="target"></span></button>
+            </div>
+            <div class="tool-scroll" id="toolScroll">
+                <div class="tool-list" id="toolDock" role="toolbar"></div>
+            </div>
+            <div class="brush-list" id="brushGroup" role="group" aria-labelledby="lblBrush">
                 <span class="brush-lbl" id="lblBrush">BRUSH</span>
+                <div class="brush-row" id="brushRow"></div>
             </div>
         </div>
     </footer>
 
-    <div class="hud-hint" id="hudHint"></div>
+    <!-- Shared tooltip for dock buttons (name · description · hotkey) -->
+    <div class="hud-tip" id="hudTip" role="tooltip" aria-hidden="true">
+        <div class="hud-tip-head"><span class="hud-tip-name" id="hudTipName"></span><kbd class="hud-tip-key" id="hudTipKey"></kbd></div>
+        <div class="hud-tip-desc" id="hudTipDesc"></div>
+    </div>
 
-    <script type="module" src="./js/main.js?v=27.0"></script>
+    <!-- Hotkey cheat-sheet (opened with ? or the ? button) -->
+    <div class="help-sheet is-hidden" id="helpSheet" role="dialog" aria-modal="true" aria-labelledby="lblHelpTitle">
+        <div class="help-card" tabindex="-1" id="helpCard">
+            <div class="help-head">
+                <h2 class="help-title" id="lblHelpTitle">Hotkeys</h2>
+                <button type="button" class="modal-close" id="btnCloseHelp" aria-label="Close">×</button>
+            </div>
+            <div class="help-body" id="helpBody"></div>
+        </div>
+    </div>
+
+    <script type="module" src="./js/main.js?v=30.0"></script>
 </body>
 </html>

@@ -11,8 +11,8 @@
 
 import { TileType } from './config.js';
 import { RACES, RaceId, TRAIT_DEFS, RANDOM_TRAIT_POOL, PERSONALITY_DEFS, pickPersonalityForRace } from './race.js';
-import { BuildingType } from './building.js';
-import { dist, findPath, isTileWalkable } from './pathfinding.js';
+import { BuildingType, restoreLegacyFootprint, buildingAtTile, buildingApproachPoint, buildingCenter, buildingDoorPoint, buildingRingPoint, distToBuilding } from './building.js';
+import { dist, findPath, isTileWalkable, isTerrainWalkable } from './pathfinding.js';
 import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses } from './warfare.js';
 import { simRandom, nextSimId } from './simContext.js';
 
@@ -489,6 +489,17 @@ export class Entity {
             return;
         }
 
+        // Caught inside a building footprint (a site laid out / a hall founded under this unit) with
+        // nowhere to go: walk out through the door instead of idling inside the walls.
+        const here = world.tiles?.[Math.floor(this.y)]?.[Math.floor(this.x)];
+        if (here?.blocked && this.path.length === 0) {
+            const shell = buildingAtTile(world, here.x, here.y);
+            if (shell) {
+                const door = buildingDoorPoint(shell);
+                this._stepDirect(dt, ai, door.x, door.y);
+            }
+        }
+
         this.bobPhase += dt * (this.path.length > 0 ? 10 : 3);
         this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
         this.attackCooldown = Math.max(0, this.attackCooldown - dt);
@@ -690,8 +701,9 @@ export class Entity {
         if (sights.length > 0 && simRandom() < 0.42) {
             const pick = sights[Math.floor(simRandom() * sights.length)];
             const ang = (this.id * 1.61803) % (Math.PI * 2);
-            const gx = pick.x + 0.5 + Math.cos(ang) * 1.4;
-            const gy = pick.y + 0.5 + Math.sin(ang) * 1.4;
+            const ring = buildingRingPoint(pick, ang, 0.9);
+            const gx = ring.x;
+            const gy = ring.y;
             if (!this._isSpotCrowded(ai, gx, gy, 3) && isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false)) {
                 this.path = [{ x: gx, y: gy }];
                 this.memory.intent = 'cultural_visit';
@@ -809,7 +821,7 @@ export class Entity {
                     b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY)
                 );
                 if (school && simRandom() < 0.65) {
-                    this.path = [{ x: school.x + 0.5, y: school.y + 0.5 }];
+                    this.path = [buildingDoorPoint(school)];
                     this.memory.intent = 'study';
                     this.memory.intentReason = 'Learning';
                     this.gainSkillXp(2);
@@ -971,11 +983,13 @@ export class Entity {
                     (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET || b.type === BuildingType.WALL || b.type === BuildingType.TOWN_HALL)
                 );
                 if (dmgDef) {
-                    if (dist(this.x, this.y, dmgDef.x + 0.5, dmgDef.y + 0.5) <= 2.2) {
+                    if (distToBuilding(this.x, this.y, dmgDef) <= 2.2) {
                         dmgDef.repair(22);
-                        ai.vfx?.spawnBurst?.((dmgDef.x + 0.5) * ai.world.tileSize, (dmgDef.y + 0.5) * ai.world.tileSize, 2, { color: '#72efdd', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.45, gravity: -12 });
+                        const dc = buildingCenter(dmgDef);
+                        ai.vfx?.spawnBurst?.(dc.x * ai.world.tileSize, dc.y * ai.world.tileSize, 2, { color: '#72efdd', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.45, gravity: -12 });
                     } else {
-                        this._navigateTo(ai, dmgDef.x + 0.5, dmgDef.y + 0.5, 72);
+                        const sp = this._buildingStandPoint(ai, dmgDef);
+                        this._navigateTo(ai, sp.x, sp.y, 72);
                     }
                     this.memory.intent = 'repair';
                     this.memory.intentReason = `Repairing ${dmgDef.type}`;
@@ -987,7 +1001,7 @@ export class Entity {
             const shelters = village.buildings.filter((b) =>
                 b.constructed && !b.ruined &&
                 (b.type === BuildingType.HOUSE || b.type === BuildingType.TEMPLE || b.type === BuildingType.KEEP) &&
-                !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 3)
+                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
             );
             let pick = null;
             if (shelters.length > 0) {
@@ -1000,8 +1014,9 @@ export class Entity {
             }
             if (pick) {
                 const ang = (this.id * 2.39996) % (Math.PI * 2);
-                const sx = pick.x + 0.5 + Math.cos(ang) * 1.3;
-                const sy = pick.y + 0.5 + Math.sin(ang) * 1.3;
+                const ring = buildingRingPoint(pick, ang, 0.8);
+                const sx = ring.x;
+                const sy = ring.y;
                 if (dist(this.x, this.y, sx, sy) > 1.8) {
                     this._navigateTo(ai, sx, sy, 72);
                     this.memory.intent = 'evacuate';
@@ -1040,10 +1055,11 @@ export class Entity {
                     const ruin = village.buildings.find((b) => b.id === job.buildingId && b.ruined);
                     if (ruin) {
                         ruin.resetForRebuild();
+                        restoreLegacyFootprint(ai.world, ruin);
                         this.state = EntityState.BUILD;
                         this.memory.intent = 'build';
                         this.memory.intentReason = 'Rebuilding ruin';
-                        this.target = { kind: 'building', buildingId: ruin.id, x: ruin.x + 0.5, y: ruin.y + 0.5 };
+                        this.target = { kind: 'building', buildingId: ruin.id, ...buildingDoorPoint(ruin) };
                         this.stateTimer = 5;
                         return;
                     }
@@ -1054,7 +1070,7 @@ export class Entity {
                         this.state = EntityState.BUILD;
                         this.memory.intent = 'build';
                         this.memory.intentReason = 'Decree: build';
-                        this.target = { kind: 'building', buildingId: bp.id, x: bp.x + 0.5, y: bp.y + 0.5 };
+                        this.target = { kind: 'building', buildingId: bp.id, ...buildingDoorPoint(bp) };
                         this.stateTimer = 5;
                         return;
                     }
@@ -1181,7 +1197,7 @@ export class Entity {
 
                     if (prioritizeBuilding && prioBld && (!enemy || dist(this.x, this.y, enemy.x, enemy.y) > 2.8)) {
                         this.state = EntityState.DEFEND;
-                        this.target = { kind: 'building', buildingId: prioBld.id, villageId: targetCity.id, x: prioBld.x + 0.5, y: prioBld.y + 0.5 };
+                        this.target = { kind: 'building', buildingId: prioBld.id, villageId: targetCity.id, ...buildingCenter(prioBld) };
                         this.memory.intent = 'siege';
                         this.memory.intentReason = `Sieging ${prioBld.type}`;
                         this.stateTimer = 5.5;
@@ -1197,7 +1213,7 @@ export class Entity {
                     }
                     if (prioBld) {
                         this.state = EntityState.DEFEND;
-                        this.target = { kind: 'building', buildingId: prioBld.id, villageId: targetCity.id, x: prioBld.x + 0.5, y: prioBld.y + 0.5 };
+                        this.target = { kind: 'building', buildingId: prioBld.id, villageId: targetCity.id, ...buildingCenter(prioBld) };
                         this.memory.intent = 'siege';
                         this.memory.intentReason = `Sieging ${prioBld.type}`;
                         this.stateTimer = 5.5;
@@ -1270,7 +1286,8 @@ export class Entity {
                     if (walls.length > 0) {
                         const post = walls[this.id % walls.length];
                         const ang = (this.id * 2.39996) % (Math.PI * 2);
-                        this._navigateTo(ai, post.x + 0.5 + Math.cos(ang) * 1.3, post.y + 0.5 + Math.sin(ang) * 1.3, 84);
+                        const ring = buildingRingPoint(post, ang, 0.8);
+                        this._navigateTo(ai, ring.x, ring.y, 84);
                         this.memory.intent = 'fortress_stand';
                         this.memory.intentReason = 'Holding ramparts';
                         this.stateTimer = 2.2;
@@ -1284,10 +1301,9 @@ export class Entity {
         if (this.workBuildingId !== null && this.role === 'worker' && simRandom() < 0.45) {
             const work = village.buildings.find((b) => b.id === this.workBuildingId && b.constructed && !b.ruined);
             if (work) {
-                const wx = work.x + 0.5;
-                const wy = work.y + 0.5;
-                if (dist(this.x, this.y, wx, wy) > 1.8) {
-                    this.path = [{ x: wx, y: wy }];
+                if (distToBuilding(this.x, this.y, work) > 1.8) {
+                    const sp = this._buildingStandPoint(ai, work);
+                    this.path = [sp];
                     this.memory.intent = 'commute';
                     this.memory.intentReason = `Working at ${work.type}`;
                     this.stateTimer = 2.8;
@@ -1310,7 +1326,7 @@ export class Entity {
             if (civic.length > 0 && simRandom() < 0.75) {
                 const dest = civic[Math.floor(simRandom() * civic.length)];
                 const ang = (this.id * 1.618) % (Math.PI * 2);
-                this.path = [{ x: dest.x + 0.5 + Math.cos(ang) * 0.85, y: dest.y + 0.5 + Math.sin(ang) * 0.85 }];
+                this.path = [buildingRingPoint(dest, ang, 0.35)];
                 this.stateTimer = 2.8 + simRandom() * 2.2;
                 return;
             }
@@ -1324,7 +1340,7 @@ export class Entity {
             if (posts.length > 0 && simRandom() < 0.72) {
                 const post = posts[Math.floor(simRandom() * posts.length)];
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
-                this.path = [{ x: post.x + 0.5 + Math.cos(ang) * 1.0, y: post.y + 0.5 + Math.sin(ang) * 1.0 }];
+                this.path = [buildingRingPoint(post, ang, 0.5)];
                 this.stateTimer = 2.4 + simRandom() * 2.2;
                 return;
             }
@@ -1338,10 +1354,10 @@ export class Entity {
             );
             if (wild) {
                 wild.corralId = corral.id;
-                wild.path = [{ x: corral.x + 0.5, y: corral.y + 0.5 }];
+                wild.path = [buildingDoorPoint(corral)];
                 this.memory.intent = 'herd';
                 this.memory.intentReason = 'Herding livestock';
-                this.path = [{ x: wild.x, y: wild.y }, { x: corral.x + 0.5, y: corral.y + 0.5 }];
+                this.path = [{ x: wild.x, y: wild.y }, buildingDoorPoint(corral)];
                 this.stateTimer = 2.6;
                 ai.vfx?.spawnBurst(wild.x * ai.world.tileSize, wild.y * ai.world.tileSize - 6, 3, { color: '#ff8fab', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.65, gravity: -14 });
                 return;
@@ -1352,11 +1368,11 @@ export class Entity {
         const nursery = village.buildings.find((b) => (b.type === BuildingType.NURSERY || b.type === BuildingType.TEMPLE) && b.constructed);
         if (this.race === RaceId.ELF && nursery && this.role === 'worker' && simRandom() < 0.32) {
             const ang = (this.id * 1.91) % (Math.PI * 2);
-            this.path = [{ x: nursery.x + 0.5 + Math.cos(ang) * 0.9, y: nursery.y + 0.5 + Math.sin(ang) * 0.9 }];
+            this.path = [buildingRingPoint(nursery, ang, 0.4)];
             this.memory.intent = 'sing';
             this.memory.intentReason = 'Grove Singing';
             this.stateTimer = 2.8;
-            ai.vfx?.spawnBurst((nursery.x + 0.5) * ai.world.tileSize, (nursery.y + 0.5) * ai.world.tileSize, 3, { color: '#72efdd', minSpeed: 6, maxSpeed: 18, size: 1.5, life: 0.6, gravity: -10 });
+            ai.vfx?.spawnBurst(buildingCenter(nursery).x * ai.world.tileSize, buildingCenter(nursery).y * ai.world.tileSize, 3, { color: '#72efdd', minSpeed: 6, maxSpeed: 18, size: 1.5, life: 0.6, gravity: -10 });
             return;
         }
 
@@ -1366,7 +1382,7 @@ export class Entity {
             this.state = EntityState.BUILD;
             this.memory.intent = 'build';
             this.memory.intentReason = 'Building';
-            this.target = { kind: 'building', buildingId: blueprint.id, x: blueprint.x + 0.5, y: blueprint.y + 0.5 };
+            this.target = { kind: 'building', buildingId: blueprint.id, ...buildingDoorPoint(blueprint) };
             this.stateTimer = 5;
             return;
         }
@@ -1389,9 +1405,9 @@ export class Entity {
             const ang = (this.id * 1.91) % (Math.PI * 2);
             this.memory.intent = 'study';
             this.memory.intentReason = 'Studying';
-            this.path = [{ x: site.x + 0.5 + Math.cos(ang) * 0.9, y: site.y + 0.5 + Math.sin(ang) * 0.9 }];
+            this.path = [buildingRingPoint(site, ang, 0.4)];
             // Grant tech & XP only once the citizen actually arrives at the knowledge site
-            if (dist(this.x, this.y, site.x + 0.5, site.y + 0.5) <= 2.2) {
+            if (distToBuilding(this.x, this.y, site) <= 2.2) {
                 village.addTech(0.6, ai.world);
                 this.gainXp(2);
             }
@@ -1546,9 +1562,11 @@ export class Entity {
         // Return to Town Hall storage at a personal radial slot (never collapsing into one pixel!)
         if (totalCarry >= 4) {
             const slotAng = (this.id * 2.39996) % (Math.PI * 2);
+            // Slots fan out in front of the Town Hall door (the hall itself sits behind/above it).
             const hx = village.centerX + 0.5 + Math.cos(slotAng) * 0.95;
-            const hy = village.centerY + 0.5 + Math.sin(slotAng) * 0.95;
-            if (dist(this.x, this.y, village.centerX + 0.5, village.centerY + 0.5) < 1.85) {
+            const hy = village.centerY + 0.5 + Math.abs(Math.sin(slotAng)) * 0.95;
+            const hall = village.getTownHall?.();
+            if (dist(this.x, this.y, village.centerX + 0.5, village.centerY + 0.5) < 1.85 || (hall && distToBuilding(this.x, this.y, hall) <= 1.35)) {
                 const techGain =
                     this.inventory.gold * 5 +
                     this.inventory.crystal * 8 +
@@ -1648,9 +1666,8 @@ export class Entity {
             return;
         }
 
-        const bx = blueprint.x + 0.5;
-        const by = blueprint.y + 0.5;
-        if (dist(this.x, this.y, bx, by) < 1.25) {
+        const dSite = distToBuilding(this.x, this.y, blueprint);
+        if (dSite < 1.25) {
             const finished = blueprint.addWork(dt * 12);
             if (finished) {
                 village.recalcMaxPop();
@@ -1662,14 +1679,15 @@ export class Entity {
                 this.stateTimer = 0.6;
             }
         } else {
-            if (this._approachStalled(dt, `b:${blueprint.id}`, dist(this.x, this.y, bx, by))) {
+            if (this._approachStalled(dt, `b:${blueprint.id}`, dSite)) {
                 // Site unreachable: leave it to someone else for a while
                 this.target = null;
                 this.state = EntityState.IDLE;
                 this.stateTimer = 1.0;
                 return;
             }
-            this._moveToward(dt, ai, bx, by);
+            const sp = this._buildingStandPoint(ai, blueprint);
+            this._moveToward(dt, ai, sp.x, sp.y);
         }
     }
 
@@ -1700,23 +1718,24 @@ export class Entity {
             dest = village.buildings.find((b) =>
                 b.constructed && !b.ruined &&
                 (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY) &&
-                !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 3)
+                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
             );
         }
         if (!dest && this.hunger > 55) {
             dest = village.buildings.find((b) =>
                 b.constructed && !b.ruined &&
                 (b.type === BuildingType.TAVERN || b.type === BuildingType.BAKERY || b.type === BuildingType.GRANARY) &&
-                !this._isSpotCrowded(ai, b.x + 0.5, b.y + 0.5, 3)
+                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
             );
         }
         if (!dest && this.homeBuildingId !== null) {
             dest = village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined);
         }
         const restAng = (this.id * 2.39996) % (Math.PI * 2);
-        const hx = (dest ? dest.x + 0.5 : village.centerX + 0.5) + Math.cos(restAng) * 1.35;
-        const hy = (dest ? dest.y + 0.5 : village.centerY + 0.5) + Math.sin(restAng) * 1.35;
-        if (dist(this.x, this.y, hx, hy) < 1.95) {
+        const restPt = dest ? buildingRingPoint(dest, restAng, 0.85) : null;
+        const hx = restPt ? restPt.x : village.centerX + 0.5 + Math.cos(restAng) * 1.35;
+        const hy = restPt ? restPt.y : village.centerY + 0.5 + Math.sin(restAng) * 1.35;
+        if (dist(this.x, this.y, hx, hy) < 1.95 || (dest && distToBuilding(this.x, this.y, dest) <= 1.35)) {
             if (village.resources.food > 0 && this.hunger > 15) {
                 village.resources.food--;
                 this.hunger = Math.max(0, this.hunger - 55);
@@ -1784,9 +1803,10 @@ export class Entity {
                 this.stateTimer = 0.4;
                 return;
             }
-            const bx = bld.x + 0.5;
-            const by = bld.y + 0.5;
-            const d = dist(this.x, this.y, bx, by);
+            const bc = buildingCenter(bld);
+            const bx = bc.x;
+            const by = bc.y;
+            const d = distToBuilding(this.x, this.y, bld);
             const siegeRange = Math.max(1.45, atkRange);
             if (d <= siegeRange) {
                 if (this.attackCooldown <= 0) {
@@ -1812,7 +1832,7 @@ export class Entity {
                     }
                     // Orc Raider Pillage ignites buildings & loots resources!
                     if (tac?.pillageBurn && simRandom() < 0.35) {
-                        const bt = ai.world.getTile(bld.x, bld.y);
+                        const bt = ai.world.getTile(Math.floor(bx), Math.floor(by));
                         if (bt && !bt.isWater()) ai.world.igniteTile(bt, 30);
                     }
                     ai.audio?.playHit?.();
@@ -1831,7 +1851,8 @@ export class Entity {
                     this.attackCooldown = atkCd;
                 }
             } else {
-                this._moveToward(dt, ai, bx, by, 140, tac?.forestStealth ? { preferForest: true } : null);
+                const sp = this._buildingStandPoint(ai, bld);
+                this._moveToward(dt, ai, sp.x, sp.y, 140, tac?.forestStealth ? { preferForest: true } : null);
             }
             return;
         }
@@ -1958,8 +1979,9 @@ export class Entity {
         this.scoutGoal = null;
         this.scoutTimer = 0;
             } else {
-                const cx = pen.x + 0.5;
-                const cy = pen.y + 0.5;
+                const pp = buildingDoorPoint(pen);
+                const cx = pp.x;
+                const cy = pp.y;
                 if (dist(this.x, this.y, cx, cy) > 0.55) {
                     this._stepDirect(dt, ai, cx + (simRandom() - 0.5) * 0.4, cy + (simRandom() - 0.5) * 0.4);
                 }
@@ -2087,7 +2109,7 @@ export class Entity {
         if (needFood) {
             for (const b of village.buildings) {
                 if (b.type === BuildingType.FARM && b.constructed && !this._isSkippedTarget(`t:${b.x},${b.y}`)) {
-                    return { kind: 'resource', resourceType: 'food', x: b.x + 0.5, y: b.y + 0.5 };
+                    return { kind: 'resource', resourceType: 'food', ...buildingDoorPoint(b) };
                 }
             }
         }
@@ -2179,8 +2201,38 @@ export class Entity {
     }
 
     /** Unified A* path setter replacing raw straight-line assignments that caused beach/wall clumping. */
+    /**
+     * Goals that fall on a blocked building-footprint tile are moved to where a person can actually
+     * stand: the footprint edge facing this unit, or the door.
+     */
+    _resolveGoal(ai, gx, gy) {
+        const w = ai.world;
+        const tx = Math.floor(gx);
+        const ty = Math.floor(gy);
+        const t = w.tiles?.[ty]?.[tx];
+        if (!t || !t.blocked) return null;
+        const b = buildingAtTile(w, tx, ty);
+        if (!b) return null;
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
+        return buildingApproachPoint(b, this.x, this.y, (x, y) => isTileWalkable(w, x, y, fireImmune, sail));
+    }
+
+    /** Stand point for visiting / working at a building (edge facing this unit, door as fallback). */
+    _buildingStandPoint(ai, b) {
+        const w = ai.world;
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
+        return buildingApproachPoint(b, this.x, this.y, (x, y) => isTileWalkable(w, x, y, fireImmune, sail));
+    }
+
     _navigateTo(ai, gx, gy, maxNodes = 84, options = null) {
         const w = ai.world;
+        const fixed = this._resolveGoal(ai, gx, gy);
+        if (fixed) {
+            gx = fixed.x;
+            gy = fixed.y;
+        }
         const cx = Math.max(1.2, Math.min(w.width - 1.2, gx));
         const cy = Math.max(1.2, Math.min(w.height - 1.2, gy));
         const fireImmune = this.isFireImmune();
@@ -2196,6 +2248,11 @@ export class Entity {
     }
 
     _moveToward(dt, ai, gx, gy, maxNodes = 84, options = null) {
+        const fixed = this._resolveGoal(ai, gx, gy);
+        if (fixed) {
+            gx = fixed.x;
+            gy = fixed.y;
+        }
         const fireImmune = this.isFireImmune();
         const sail = this.canSail(ai);
         // Direct steering if close and walkable
@@ -2223,7 +2280,13 @@ export class Entity {
 
     _followPath(dt, ai) {
         if (this.path.length === 0) return;
-        const wp = this.path[0];
+        let wp = this.path[0];
+        // A hand-set waypoint inside a building footprint: retarget it to the reachable edge / door.
+        const fixed = this._resolveGoal(ai, wp.x, wp.y);
+        if (fixed) {
+            wp = { x: fixed.x, y: fixed.y };
+            this.path[0] = wp;
+        }
         this._stepDirect(dt, ai, wp.x, wp.y);
         if (dist(this.x, this.y, wp.x, wp.y) < 0.25) {
             this.path.shift();
@@ -2247,7 +2310,10 @@ export class Entity {
         const nx = this.x + (dx / d) * step;
         const ny = this.y + (dy / d) * step;
 
-        if (isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail)) {
+        // Units caught inside a footprint (site laid out under them) may always walk out of it.
+        const canStep = isTileWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail) ||
+            (curTile?.blocked && isTerrainWalkable(ai.world, Math.floor(nx), Math.floor(ny), this.isFireImmune(), sail));
+        if (canStep) {
             if (Math.abs(dx) > 0.02) this.facing = dx >= 0 ? 1 : -1;
             this.x = Math.max(0.2, Math.min(ai.world.width - 0.2, nx));
             this.y = Math.max(0.2, Math.min(ai.world.height - 0.2, ny));

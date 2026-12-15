@@ -5,7 +5,7 @@
 
 import { TileType } from './config.js';
 import { RACES, RaceId } from './race.js';
-import { BUILDING_DEFS, BuildingType } from './building.js';
+import { BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
 import { Village } from './village.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
@@ -319,6 +319,8 @@ export class AISystem {
         this.vessels = [];
         this.campaigns.clear();
         this.warfareTimer = 0;
+        this._buildingSig = null;
+        if (this.world?.tiles) syncBuildingTiles(this.world, this.villages);
     }
 
     /** Populates a freshly generated world with small starter groups & wildlife. */
@@ -451,8 +453,15 @@ export class AISystem {
         const def = RACES[raceId];
         if (!def) return null;
 
-        const gx = Math.max(0.5, Math.min(this.world.width - 0.5, tx));
-        const gy = Math.max(0.5, Math.min(this.world.height - 0.5, ty));
+        let gx = Math.max(0.5, Math.min(this.world.width - 0.5, tx));
+        let gy = Math.max(0.5, Math.min(this.world.height - 0.5, ty));
+        // Never spawn inside a building footprint: step out onto its door instead.
+        const inside = buildingAtTile(this.world, Math.floor(gx), Math.floor(gy));
+        if (inside && this.world.getTile(Math.floor(gx), Math.floor(gy))?.blocked) {
+            const door = buildingDoorPoint(inside);
+            gx = door.x;
+            gy = door.y;
+        }
         const allowWater =
             raceId === RaceId.KRAKEN ||
             raceId === RaceId.SEA_SERPENT ||
@@ -526,7 +535,10 @@ export class AISystem {
 
     getBuildingAt(tx, ty) {
         const tile = this.world.getTile(tx, ty);
-        if (!tile || tile.zoneOwner === null) return null;
+        if (!tile) return null;
+        const indexed = buildingAtTile(this.world, tx, ty);
+        if (indexed) return indexed;
+        if (tile.zoneOwner === null) return null;
         const v = this.getVillage(tile.zoneOwner);
         return v ? v.getBuildingAt(tx, ty) : null;
     }
@@ -540,6 +552,15 @@ export class AISystem {
     step(dt) {
         this._activateContext();
         this.aiTick++;
+        // Per-tile building footprints (buildingId / blocked) are re-derived from the building lists
+        // whenever any list changes size (and every 20 ticks regardless), so no add/remove path can
+        // leave a stale blocker behind. Placement/upgrade/removal also update tiles immediately.
+        let sig = this.villages.length;
+        for (let i = 0; i < this.villages.length; i++) sig = (Math.imul(sig, 31) + this.villages[i].buildings.length + this.villages[i].id) | 0;
+        if (sig !== this._buildingSig || this.aiTick % 20 === 0 || !this.world.buildingIndex) {
+            this._buildingSig = sig;
+            syncBuildingTiles(this.world, this.villages);
+        }
         this._rebuildSpatialHash();
 
         // 1. Staggered AI updates (20% of units run full FSM update per tick with 5x dt)
@@ -956,7 +977,7 @@ export class AISystem {
                 const liveCoreTowers = v.buildings.filter((b) =>
                     b.constructed && !b.ruined && b.hp > 0 &&
                     (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET) &&
-                    dist(b.x + 0.5, b.y + 0.5, v.centerX + 0.5, v.centerY + 0.5) <= 5.5
+                    dist(buildingCenter(b).x, buildingCenter(b).y, v.centerX + 0.5, v.centerY + 0.5) <= 5.5
                 ).length;
 
                 let attackersInCore = 0;
@@ -1070,7 +1091,7 @@ export class AISystem {
                 const pickKey = tileKeys[Math.floor(simRandom() * tileKeys.length)];
                 const [kx, ky] = pickKey.split(',').map(Number);
                 const rt = this.world.getTile(kx, ky);
-                if (rt && !rt.isBurning && !rt.cleared && !rt.paved && !v.getBuildingAt(kx, ky)) {
+                if (rt && !rt.isBurning && !rt.cleared && !rt.paved && rt.buildingId == null && !v.getBuildingAt(kx, ky)) {
                     const distFromCenter = Math.hypot(kx - v.centerX, ky - v.centerY);
                     const inOuterForestBelt = distFromCenter > (v.getUrbanRadius ? v.getUrbanRadius() * 0.72 : 8);
                     if (v.race === RaceId.ELF) {
@@ -1164,11 +1185,12 @@ export class AISystem {
                     b.attackCooldown = Math.max(0, b.attackCooldown - dt);
                     if (b.attackCooldown <= 0) {
                         const def = BUILDING_DEFS[b.type];
-                        const enemy = this._findTowerTarget(b.x + 0.5, b.y + 0.5, v, def.attackRange);
+                        const bc = buildingCenter(b);
+                        const enemy = this._findTowerTarget(bc.x, bc.y, v, def.attackRange);
                         if (enemy) {
                             const kind = v.techLevel >= 6 ? 'plasma' : (b.type === BuildingType.TURRET && v.techLevel >= 4 ? 'cannon' : 'stone');
                             this.vfx?.spawnProjectile(
-                                (b.x + 0.5) * this.world.tileSize,
+                                bc.x * this.world.tileSize,
                                 b.y * this.world.tileSize,
                                 enemy.x * this.world.tileSize,
                                 enemy.y * this.world.tileSize,
@@ -1285,7 +1307,7 @@ export class AISystem {
             b.constructed && (b.type === BuildingType.HARBOR || b.type === BuildingType.SHIPYARD || b.type === BuildingType.FISHING_HUT)
         );
         if (!dock) return false;
-        const wp = this._findWaterTileNear(dock.x, dock.y);
+        const wp = this._findWaterTileNear(dock.x, dock.y, getFootprint(dock).w, getFootprint(dock).h);
         if (!wp) return false;
         const lake = this._measureWaterBody(Math.floor(wp.x), Math.floor(wp.y), 75);
         if (lake.size >= 65 || lake.touchesEdge) return false; // Already connected to open sea!
@@ -1393,11 +1415,22 @@ export class AISystem {
         }
     }
 
-    _findWaterTileNear(bx, by) {
+    /** First water tile touching the tile (bx, by), or the w x h footprint anchored there. */
+    _findWaterTileNear(bx, by, w = 1, h = 1) {
         const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-        for (const [dx, dy] of dirs) {
-            const t = this.world.getTile(bx + dx, by + dy);
-            if (t && t.isWater()) return { x: t.x + 0.5, y: t.y + 0.5 };
+        if (w === 1 && h === 1) {
+            for (const [dx, dy] of dirs) {
+                const t = this.world.getTile(bx + dx, by + dy);
+                if (t && t.isWater()) return { x: t.x + 0.5, y: t.y + 0.5 };
+            }
+            return null;
+        }
+        for (let y = by - 1; y <= by + h; y++) {
+            for (let x = bx - 1; x <= bx + w; x++) {
+                if (x >= bx && x < bx + w && y >= by && y < by + h) continue;
+                const t = this.world.getTile(x, y);
+                if (t && t.isWater()) return { x: t.x + 0.5, y: t.y + 0.5 };
+            }
         }
         return null;
     }
@@ -1450,13 +1483,13 @@ export class AISystem {
 
                 if (!hasFisher) {
                     const dock = docks.find((b) => b.type === BuildingType.FISHING_HUT) || docks[0];
-                    const waterPt = this._findWaterTileNear(dock.x, dock.y);
+                    const waterPt = this._findWaterTileNear(dock.x, dock.y, getFootprint(dock).w, getFootprint(dock).h);
                     if (waterPt) {
                         this.vessels.push(new Vessel(v.race, 'fishing', v.id, waterPt.x, waterPt.y));
                     }
                 } else if (!hasTrader && v.techLevel >= 2 && docks.some((b) => b.type === BuildingType.HARBOR)) {
                     const harbor = docks.find((b) => b.type === BuildingType.HARBOR);
-                    const waterPt = this._findWaterTileNear(harbor.x, harbor.y);
+                    const waterPt = this._findWaterTileNear(harbor.x, harbor.y, getFootprint(harbor).w, getFootprint(harbor).h);
                     if (waterPt) {
                         this.vessels.push(new Vessel(v.race, 'trader', v.id, waterPt.x, waterPt.y));
                     }
@@ -1604,8 +1637,9 @@ export class AISystem {
                                 const bld = enemyCity.buildings.find((b) => b.constructed && !b.ruined);
                                 if (bld) {
                                     if (bld.takeDamage(55)) enemyCity.recalcMaxPop();
-                                    this.vfx?.spawnProjectile?.(s.x * this.world.tileSize, s.y * this.world.tileSize - 6, (bld.x + 0.5) * this.world.tileSize, (bld.y + 0.5) * this.world.tileSize, 'cannon');
-                                    this.vfx?.spawnExplosion?.((bld.x + 0.5) * this.world.tileSize, (bld.y + 0.5) * this.world.tileSize, 0.7);
+                                    const bc = buildingCenter(bld);
+                                    this.vfx?.spawnProjectile?.(s.x * this.world.tileSize, s.y * this.world.tileSize - 6, bc.x * this.world.tileSize, bc.y * this.world.tileSize, 'cannon');
+                                    this.vfx?.spawnExplosion?.(bc.x * this.world.tileSize, bc.y * this.world.tileSize, 0.7);
                                 }
                             }
                             this.world.logEvent('war', 'event.navalAssault', `${v.kingdomName} → ${enemyCity?.name || ''}`, shore.x, shore.y);
@@ -1866,7 +1900,7 @@ export class AISystem {
             }
 
             const dock = v.buildings.find((b) => b.constructed && (b.type === BuildingType.SHIPYARD || b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)) || v.buildings[0];
-            const startWater = dock ? this._findWaterTileNear(dock.x, dock.y) : null;
+            const startWater = dock ? this._findWaterTileNear(dock.x, dock.y, getFootprint(dock).w, getFootprint(dock).h) : null;
 
             if (crossesSea && startWater) {
                 const canSail = v.hasBoats || v.techLevel >= 2 || v.countActive(BuildingType.HARBOR) > 0 || v.countActive(BuildingType.SHIPYARD) > 0;
@@ -2535,7 +2569,7 @@ export class AISystem {
                         const dock = attacker.buildings.find((b) =>
                             b.constructed && !b.ruined && (b.type === BuildingType.MYTHIC_SHIPYARD || b.type === BuildingType.SHIPYARD || b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)
                         );
-                        const startWater = dock ? this._findWaterTileNear(dock.x, dock.y) : null;
+                        const startWater = dock ? this._findWaterTileNear(dock.x, dock.y, getFootprint(dock).w, getFootprint(dock).h) : null;
                         const landing = this._findCoastalLandingNear(target);
                         if (startWater && landing && this.vessels.length < 24) {
                             const warship = new Vessel(attacker.race, 'warship', attacker.id, startWater.x, startWater.y);
@@ -2687,7 +2721,11 @@ export class AISystem {
             let changed = false;
             for (let j = v.buildings.length - 1; j >= 0; j--) {
                 const b = v.buildings[j];
-                if (dist(b.x + 0.5, b.y + 0.5, cx, cy) <= radius) {
+                // Footprint-aware: any part of the building inside the blast counts
+                const f = getFootprint(b);
+                const nx = Math.max(b.x + 0.5, Math.min(b.x + f.w - 0.5, cx));
+                const ny = Math.max(b.y + 0.5, Math.min(b.y + f.h - 0.5, cy));
+                if (dist(nx, ny, cx, cy) <= radius) {
                     const wasRuined = b.ruined;
                     if (b.takeDamage(amount)) {
                         if (b.type !== BuildingType.BRIDGE && !wasRuined) {
@@ -2696,6 +2734,7 @@ export class AISystem {
                             b.hp = 1;
                             this.world.logEvent('🏚', 'event.ruin', `${v.name}`, b.x, b.y);
                         } else {
+                            releaseFootprint(this.world, b);
                             v.buildings.splice(j, 1);
                         }
                         changed = true;

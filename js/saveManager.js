@@ -12,7 +12,7 @@ import { RACES, WORLD_AGES } from './race.js';
 import { MAX_TECH_TIER } from './techTree.js';
 import { CombatClass } from './warfare.js';
 import { Village } from './village.js';
-import { Building, BUILDING_DEFS } from './building.js';
+import { Building, BUILDING_DEFS, BuildingType, getFootprint, syncBuildingTiles } from './building.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
 import { IdCounters, createSimRng, withSimIds, withSimRng, windAngleForSeed } from './simContext.js';
@@ -21,10 +21,18 @@ const STORAGE_KEY = 'worldbox_mini_save_v1';
 const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
 
 /** Current save format. v5 adds building/vessel ids, tile paving/stilts/clearing, chronicle & war state. */
-export const SAVE_VERSION = 5;
+/**
+ * v6: buildings have multi-tile footprints derived from their type, anchored at the top-left tile.
+ * v5 and older saves (1-tile buildings packed side by side) still load: a building whose new
+ * footprint does not fit gets `legacy1x1` and keeps its single tile until destroyed and rebuilt.
+ */
+export const SAVE_VERSION = 6;
+/** First save version whose building positions are footprint anchors. */
+const FOOTPRINT_SAVE_VERSION = 6;
 
 // Compact integer mapping to keep save files small & fast
 const TYPE_LIST = Object.values(TileType);
+const WATER_TYPES = new Set([TileType.DEEP_WATER, TileType.SHALLOW_WATER]);
 const TYPE_TO_IDX = new Map(TYPE_LIST.map((t, i) => [t, i]));
 const PRESET_IDS = new Set(WORLD_PRESETS.map((p) => p.id));
 const UNIT_CLASSES = new Set(Object.values(CombatClass));
@@ -218,6 +226,7 @@ export class SaveManager {
                 progress: b.progress,
                 constructed: b.constructed,
                 ruined: Boolean(b.ruined),
+                ...(b.legacy1x1 ? { legacy1x1: true } : {}),
             })),
         }));
 
@@ -640,11 +649,14 @@ export class SaveManager {
                 b.progress = Math.max(0, Math.min(b.buildWork, num(sb, 'progress', 'building', b.buildWork)));
                 b.ruined = Boolean(sb.ruined);
                 if (b.ruined) b.constructed = false; // older saves kept ruins flagged as constructed
+                b.legacy1x1 = version >= FOOTPRINT_SAVE_VERSION && sb.legacy1x1 === true;
                 if (Number.isInteger(sb.id)) buildingIdMap.set(sb.id, b.id);
                 v.buildings.push(b);
             }
             v.recalcMaxPop();
         }
+
+        SaveManager._fitFootprints(villages, tileType, W, H);
 
         // Cross-village links (kingdoms, diplomacy, trust, feuds, war targets)
         for (let i = 0; i < savedVillages.length; i++) {
@@ -788,6 +800,45 @@ export class SaveManager {
         };
     }
 
+    /**
+     * Gives every loaded building its footprint, first come first served (Town Halls first, then save
+     * order). Every building keeps at least its anchor tile; a building whose full footprint would
+     * leave the map, stand on water (bridges excepted) or overlap another building's anchor or
+     * footprint is flagged legacy1x1 and stays a single tile. Old (v5) saves land here with every
+     * building 1 tile apart; v6 saves fit unchanged.
+     */
+    static _fitFootprints(villages, tileType, W, H) {
+        const taken = new Map(); // tile index -> building
+        const all = [];
+        for (const v of villages) for (const b of v.buildings) all.push(b);
+        all.sort((a, b) => (b.type === BuildingType.TOWN_HALL) - (a.type === BuildingType.TOWN_HALL));
+        for (const b of all) {
+            const k = b.y * W + b.x;
+            if (!taken.has(k)) taken.set(k, b);
+        }
+        for (const b of all) {
+            if (b.legacy1x1) continue;
+            const f = getFootprint(b);
+            if (f.w === 1 && f.h === 1) continue;
+            let fits = b.x + f.w <= W && b.y + f.h <= H;
+            for (let dy = 0; fits && dy < f.h; dy++) {
+                for (let dx = 0; fits && dx < f.w; dx++) {
+                    const k = (b.y + dy) * W + b.x + dx;
+                    const owner = taken.get(k);
+                    if (owner && owner !== b) fits = false;
+                    else if (WATER_TYPES.has(tileType[k]) && b.type !== BuildingType.BRIDGE) fits = false;
+                }
+            }
+            if (!fits) {
+                b.legacy1x1 = true;
+                continue;
+            }
+            for (let dy = 0; dy < f.h; dy++) {
+                for (let dx = 0; dx < f.w; dx++) taken.set((b.y + dy) * W + b.x + dx, b);
+            }
+        }
+    }
+
     /** Swaps a fully built state into the live engine. Only plain assignments: cannot fail half-way. */
     static _commit(engine, state) {
         const w = engine.world;
@@ -850,6 +901,7 @@ export class SaveManager {
             ai.entityMap.set(e.id, e);
         }
         ai.vessels = state.vessels;
+        syncBuildingTiles(w, ai.villages, true);
         w.needsFullRedraw = true;
     }
 

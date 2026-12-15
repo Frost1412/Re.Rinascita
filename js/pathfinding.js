@@ -36,9 +36,24 @@ export function manhattan(x1, y1, x2, y2) {
 export function isTileWalkable(world, tx, ty, fireImmune = false, canSail = false) {
     const tile = world.getTile(tx, ty);
     if (!tile) return false;
+    if (tile.blocked) return false; // building footprint (every tile but the door)
     if (tile.type === TileType.DEEP_WATER && !canSail) return false;
     if (tile.type === TileType.LAVA && !fireImmune) return false;
     return true;
+}
+
+/** Terrain-only walkability (ignores building footprints): used to let units already inside a footprint walk out. */
+export function isTerrainWalkable(world, tx, ty, fireImmune = false, canSail = false) {
+    const tile = world.getTile(tx, ty);
+    if (!tile) return false;
+    if (tile.type === TileType.DEEP_WATER && !canSail) return false;
+    if (tile.type === TileType.LAVA && !fireImmune) return false;
+    return true;
+}
+
+/** True if the tile is a blocked building-footprint tile. */
+export function isBuildingBlocked(world, tx, ty) {
+    return Boolean(world.getTile(tx, ty)?.blocked);
 }
 
 /**
@@ -116,17 +131,19 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
             bestNode = current;
         }
 
+        // A unit standing inside a footprint (e.g. a site laid out under it) may walk out through it.
+        const walk = isBuildingBlocked(world, current.x, current.y) ? isTerrainWalkable : isTileWalkable;
         for (let i = 0; i < DIRS.length; i++) {
             const dx = DIRS[i].dx;
             const dy = DIRS[i].dy;
             const nx = current.x + dx;
             const ny = current.y + dy;
-            if (!isTileWalkable(world, nx, ny, fireImmune, canSail)) continue;
-            // Prevent diagonal corner-cutting across forbidden tiles (e.g. lava or deep ocean)
+            if (!walk(world, nx, ny, fireImmune, canSail)) continue;
+            // Prevent diagonal corner-cutting across forbidden tiles (e.g. lava, deep ocean, building corners)
             if (dx !== 0 && dy !== 0) {
                 if (
-                    !isTileWalkable(world, current.x + dx, current.y, fireImmune, canSail) ||
-                    !isTileWalkable(world, current.x, current.y + dy, fireImmune, canSail)
+                    !walk(world, current.x + dx, current.y, fireImmune, canSail) ||
+                    !walk(world, current.x, current.y + dy, fireImmune, canSail)
                 ) continue;
             }
 

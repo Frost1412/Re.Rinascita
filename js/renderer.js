@@ -7,10 +7,19 @@
 
 import { PALETTE, TileType, ZONE_COLORS } from './config.js';
 import { SeededRandom } from './noise.js';
-import { BUILDING_DEFS, BuildingType } from './building.js';
-import { RaceId, RACES } from './race.js';
+import { BuildingType, getFootprint } from './building.js';
+import { RaceId } from './race.js';
 import { EntityState } from './entity.js';
-import { VESSEL_SPECS } from './vessel.js';
+import { worldAtlas, drawAtlasSprite } from './art/spriteAtlas.js';
+import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
+import { BuildingSprites } from './render/buildingSprites.js';
+import { RoadLayer, roadTileCanvas, roadStyle } from './render/roads.js';
+import { WorldPass, footprintSortY } from './render/worldPass.js';
+import { PeopleRenderer } from './render/characterSprites.js';
+import { CreatureSprites, vesselHalfLength } from './render/creatureSprites.js';
+
+/** Below this effective zoom, creature / vessel sprites (32px art at 0.5) use the half-size LOD. */
+const CREATURE_LOD_ZOOM = 1;
 
 const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ff99ac', '#a8dadc', '#f4a261'];
 
@@ -62,6 +71,20 @@ export class Renderer {
         this.bufferCanvas.height = world.pixelHeight;
         this.bufferCtx = this.bufferCanvas.getContext('2d', { alpha: false });
         this.bufferCtx.imageSmoothingEnabled = false;
+
+        // Sprite pipeline + y-sorted world pass (trees, buildings, vessels, entities)
+        this.atlas = worldAtlas;
+        this.natureSprites = new NatureSpriteCache(this.atlas);
+        this.pass = new WorldPass();
+        this._buildingTiles = new Set();
+        this._entRecs = [];
+        this._entCount = 0;
+        this.people = new PeopleRenderer(); // civilised people: procedural layered sprites
+        this.buildingSprites = new BuildingSprites(this.atlas); // procedural per-race building sprites
+        this.roads = new RoadLayer(world); // village roads as paved tiles, cached per village
+        this.KIND_VESSEL = this.pass.register('vessel', (ctx, s) => this._drawVessel(ctx, s));
+        this.KIND_ENTITY = this.pass.register('entity', (ctx, rec) => this._drawEntityBody(ctx, rec));
+        this.creatures = new CreatureSprites(this.atlas);
     }
 
     getNightFactor(elapsedTime) {
@@ -90,12 +113,14 @@ export class Renderer {
                 }
             }
             w.clearDirty();
+            this.roads.clear();
             return;
         }
 
         if (w.dirtyTiles.size > 0) {
             for (const tile of w.dirtyTiles) {
                 this._drawBaseTile(tile);
+                this.roads.markTile(tile.x, tile.y);
                 const n = w.getTile(tile.x, tile.y - 1);
                 const s = w.getTile(tile.x, tile.y + 1);
                 const l = w.getTile(tile.x - 1, tile.y);
@@ -452,34 +477,12 @@ export class Renderer {
             blendEdge(right, 'r');
         }
 
-        // Paved stone/brick/marble foundations & boulevards (T1-T2 dirt/gravel, T3-T4 brick, T5-T6 marble-cyan)
+        // Paved tiles (sim-built boulevards, mountain passes): auto-connecting road tiles, surface by
+        // paving tier (1 dirt, 2 cobblestone, 3 flagstone) — the same tiles as the village road layer
         if (tile.paved > 0 && tile.isLand()) {
-            if (tile.paved === 1) {
-                ctx.fillStyle = '#a48f71';
-                ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
-                ctx.fillStyle = '#bfa988';
-                ctx.fillRect(px + 3, py + 3, 4, 3);
-                ctx.fillRect(px + 9, py + 8, 4, 3);
-            } else if (tile.paved === 2) {
-                ctx.fillStyle = '#5c636a';
-                ctx.fillRect(px, py, ts, ts);
-                ctx.fillStyle = '#adb5bd';
-                ctx.fillRect(px + 1, py + 1, 6, 6);
-                ctx.fillRect(px + 9, py + 1, 6, 6);
-                ctx.fillRect(px + 1, py + 9, 6, 6);
-                ctx.fillRect(px + 9, py + 9, 6, 6);
-                ctx.fillStyle = '#dee2e6';
-                ctx.fillRect(px + 1, py + 1, 5, 1);
-                ctx.fillRect(px + 9, py + 9, 5, 1);
-            } else {
-                ctx.fillStyle = '#334155';
-                ctx.fillRect(px, py, ts, ts);
-                ctx.fillStyle = '#cbd5e1';
-                ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
-                ctx.fillStyle = '#72efdd';
-                ctx.fillRect(px + 7, py, 2, ts);
-                ctx.fillRect(px, py + 7, ts, 2);
-            }
+            const pv = (t) => Boolean(t && t.paved > 0 && t.isLand());
+            const mask = (pv(up) ? 1 : 0) | (pv(right) ? 2 : 0) | (pv(down) ? 4 : 0) | (pv(left) ? 8 : 0);
+            ctx.drawImage(roadTileCanvas(roadStyle(tile.paved), 'human', mask), px, py);
         }
 
         // Universal 2.5D Diorama Bevels (WorldBox-inspired south-face overhangs + top-left sunlit rim)
@@ -661,17 +664,32 @@ export class Renderer {
         // 2. Animated water waves, lava glow & fire flames
         this._drawAnimatedOverlays(ctx, elapsedTime);
 
-        // 3. Rich Y-sorted organic foliage & coastal palms with gentle wind sway
-        this._drawPropsAndFoliage(ctx, elapsedTime);
-
-        // 4. Village borders, outlined buildings & distinct race sprites
+        // 3. Ground layer: village borders, roads (under everything that stands up)
         if (ai) {
             if (this.showZones) {
                 this._drawVillageBorders(ctx, ai);
             }
-            this._drawBuildings(ctx, ai, elapsedTime, nightFactor);
-            this._drawVessels(ctx, ai, elapsedTime);
-            this._drawEntities(ctx, ai, elapsedTime, uiState);
+            this.roads.draw(ctx, ai.villages, cam.getVisibleBounds(), ts);
+        }
+
+        // 4. World pass: trees/props, buildings, vessels & entities, y-sorted by bottom edge
+        const pass = this.pass;
+        pass.begin();
+        this._indexBuildingTiles(ai);
+        this._collectNature(pass, ctx, elapsedTime);
+        if (ai) {
+            this._collectBuildings(pass, ai, elapsedTime, nightFactor);
+            this._collectVessels(pass, ai, elapsedTime);
+            this._collectEntities(pass, ai, elapsedTime, uiState);
+            this.creatures.collectCorpses(pass, elapsedTime, ts, this._spriteLod(), cam.getVisibleBounds());
+        } else {
+            this._entCount = 0;
+        }
+        pass.flush(ctx);
+        if (ai) {
+            this._drawCaptureRings(ctx, ai);
+            this._drawEntityOverlays(ctx);
+            if (this.showZones) this._drawVillageLabels(ctx, ai);
         }
 
         // 5. Drifting cloud shadows & tiny ambient gliding birds
@@ -711,298 +729,135 @@ export class Renderer {
     }
 
     /**
-     * Draws rich handcrafted pixel landmarks across ALL biomes:
-     * - Forest: Pine, Broad Oak, Golden Autumn Birch & Berry Bushes
-     * - Sand: Coastal leaning Palm Trees near water
-     * - Grass: Sparse lush flowering Bushes & sunlit boulders
-     * - Mountain: Sculpted rocky Peak Spires with snow dust
+     * Collects the handcrafted pixel landmarks across ALL biomes into the world pass
+     * (atlas sprites from js/art/sprites/nature.js, pixel-exact ports of the old fillRect props):
+     * - Forest: Pine, Broad Oak, Cypress, seasonal Cherry / Maple / Snow Pine, Berry Bushes, logs
+     * - Sand: Coastal Palm Trees & Saguaro cacti
+     * - Grass: Reeds, Willows, flowering Shrubs & ancient ruin pillars
+     * - Mountain: Sculpted rocky Peak Spires with snow dust; Snow: ice spires
      * - Ash: Charred dead tree stumps
+     * Flat ground details (fallen logs, lily pads, fish) are drawn immediately, under the pass.
      */
-    _drawPropsAndFoliage(ctx, elapsedTime = 0) {
+    _collectNature(pass, ctx, elapsedTime = 0) {
         const ts = this.world.tileSize;
+        const world = this.world;
         const bounds = this.camera.getVisibleBounds();
         const startX = Math.max(0, Math.floor(bounds.left / ts) - 1);
-        const endX = Math.min(this.world.width - 1, Math.ceil(bounds.right / ts) + 1);
+        const endX = Math.min(world.width - 1, Math.ceil(bounds.right / ts) + 1);
         const startY = Math.max(0, Math.floor(bounds.top / ts) - 1);
-        const endY = Math.min(this.world.height - 1, Math.ceil(bounds.bottom / ts) + 1);
+        const endY = Math.min(world.height - 1, Math.ceil(bounds.bottom / ts) + 1);
         const windBase = elapsedTime * 1.9;
+        const cache = this.natureSprites;
+        const N = NATURE_ID;
+        // 16px sprites: switch to the half-scale LOD once a sprite pixel is under half a screen pixel
+        const lod = this.camera.zoom < 0.5;
+        const bset = this._buildingTiles;
+        const W = world.width;
+        const area = W * world.height;
 
         for (let y = startY; y <= endY; y++) {
+            const row = world.tiles[y];
             for (let x = startX; x <= endX; x++) {
-                const tile = this.world.tiles[y][x];
+                const tile = row[x];
                 if (tile.isBurning) continue;
                 // Keep village tiles clean of wild overgrowth so buildings stay crisp & readable
                 if (tile.zoneOwner !== null && tile.type !== TileType.MOUNTAIN && tile.type !== TileType.SNOW) {
-                    const hasBuilding = this.aiRef?.villages?.some((v) => v.id === tile.zoneOwner && v.buildings.some((b) => b.x === x && b.y === y));
-                    if (hasBuilding) continue;
+                    if (bset.has(tile.zoneOwner * area + y * W + x)) continue;
                 }
 
                 const h = SeededRandom.hash2D(x, y, 509);
+                const type = tile.type;
+                if (type === TileType.FOREST) {
+                    if (h < 0.36) continue; // Airy mossy clearings
+                } else if (type === TileType.GRASS) {
+                    if (h <= 0.82) continue;
+                } else if (type === TileType.SHALLOW_WATER) {
+                    if (h <= 0.935 && h >= 0.045) continue;
+                } else if (type === TileType.SAND) {
+                    if (h <= 0.92 && h >= 0.045) continue;
+                } else if (type === TileType.SNOW) {
+                    if (h <= 0.94) continue;
+                } else if (type === TileType.MOUNTAIN) {
+                    if (h <= 0.87) continue;
+                } else if (type === TileType.ASH) {
+                    if (h <= 0.9) continue;
+                } else {
+                    continue;
+                }
+
                 const h2 = SeededRandom.hash2D(x, y, 719);
                 const cx = x * ts + 8 + Math.round((h2 - 0.5) * 6);
                 const cy = y * ts + 10;
+                // Depth key: the tile's centre row (an entity standing on this tile, at its centre,
+                // draws in front of the prop; one standing behind it is covered by the canopy)
+                const baseY = y * ts + 8;
                 // Gentle wind sway on canopy (trunk stays anchored!)
                 const sway = Math.round(Math.sin(windBase + x * 0.45 + y * 0.3) * 0.9);
 
-                if (tile.type === TileType.FOREST) {
-                    if (h < 0.36) continue; // Airy mossy clearings
-                    const sn = this.world.getEffectiveSeason(tile);
+                if (type === TileType.FOREST) {
+                    const sn = world.getEffectiveSeason(tile);
                     if (h < 0.43) {
-                        // Mossy fallen log
-                        ctx.fillStyle = '#3b2416';
-                        ctx.fillRect(cx - 6, cy - 1, 12, 4);
-                        ctx.fillStyle = '#6f4e37';
-                        ctx.fillRect(cx - 5, cy, 10, 2);
-                        ctx.fillStyle = sn === 'winter' ? '#edf3f8' : sn === 'autumn' ? '#e9b44c' : '#52b788';
-                        ctx.fillRect(cx - 3, cy - 1, 4, 2);
+                        // Mossy fallen log (flat)
+                        drawAtlasSprite(ctx, cache.get(N.log, seasonIndex(sn), 0, lod), cx, cy);
                     } else if (h < 0.51) {
-                        // Seasonal bush
-                        ctx.fillStyle = sn === 'winter' ? '#3b505c' : sn === 'autumn' ? '#4f2818' : '#11291e';
-                        ctx.fillRect(cx - 5, cy - 4, 10, 7);
-                        ctx.fillStyle = sn === 'winter' ? '#9cb5c4' : sn === 'autumn' ? '#c85a17' : '#2d6a4f';
-                        ctx.fillRect(cx - 4, cy - 3, 8, 5);
-                        ctx.fillStyle = sn === 'winter' ? '#edf3f8' : sn === 'autumn' ? '#f4a261' : '#52b788';
-                        ctx.fillRect(cx - 3, cy - 3, 4, 2);
-                        if (sn !== 'winter') {
-                            ctx.fillStyle = '#e63946';
-                            ctx.fillRect(cx - 2, cy - 1, 1, 1);
-                            ctx.fillRect(cx + 2, cy - 2, 1, 1);
-                        }
+                        pass.addSprite(cache.get(N.bush, seasonIndex(sn), 0, lod), cx, cy, baseY);
                     } else if (sn === 'spring' && h < 0.76) {
                         // Eternal Spring: swaying Pink Cherry Blossom grove!
-                        ctx.fillStyle = 'rgba(0,0,0,0.2)';
-                        ctx.fillRect(cx - 6, cy + 2, 12, 3);
-                        ctx.fillStyle = '#5c3d28';
-                        ctx.fillRect(cx - 1, cy - 2, 2, 5);
-                        ctx.fillStyle = '#4a2030';
-                        ctx.fillRect(cx - 7 + sway, cy - 11, 14, 9);
-                        ctx.fillRect(cx - 5 + sway, cy - 14, 10, 12);
-                        ctx.fillStyle = h > 0.63 ? '#ff8fab' : '#ffb3c6';
-                        ctx.fillRect(cx - 6 + sway, cy - 10, 12, 7);
-                        ctx.fillRect(cx - 4 + sway, cy - 13, 8, 10);
-                        ctx.fillStyle = '#fff0f5';
-                        ctx.fillRect(cx - 5 + sway, cy - 11, 5, 4);
+                        pass.addSprite(cache.get(N.cherry, h > 0.63 ? 1 : 0, sway, lod), cx, cy, baseY);
                     } else if (sn === 'autumn' && h < 0.85) {
                         // Eternal Autumn: swaying Crimson, Burnt Orange & Golden Amber maples!
-                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-                        ctx.fillRect(cx - 7, cy + 2, 14, 3);
-                        ctx.fillStyle = '#4a2f1d';
-                        ctx.fillRect(cx - 2, cy - 2, 4, 5);
-                        ctx.fillStyle = '#3b150c';
-                        ctx.fillRect(cx - 7 + sway, cy - 11, 14, 9);
-                        ctx.fillRect(cx - 5 + sway, cy - 14, 10, 12);
-                        ctx.fillStyle = h > 0.72 ? '#d62828' : h > 0.61 ? '#f77f00' : '#fcbf49';
-                        ctx.fillRect(cx - 6 + sway, cy - 10, 12, 7);
-                        ctx.fillRect(cx - 4 + sway, cy - 13, 8, 10);
-                        ctx.fillStyle = h > 0.72 ? '#ff758f' : '#ffe082';
-                        ctx.fillRect(cx - 5 + sway, cy - 11, 5, 4);
+                        pass.addSprite(cache.get(N.maple, h > 0.72 ? 2 : h > 0.61 ? 1 : 0, sway, lod), cx, cy, baseY);
                     } else if (sn === 'winter') {
-                        // Eternal Winter: Frost-kissed Snow-capped Alpine Pines!
-                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-                        ctx.fillRect(cx - 7, cy + 2, 14, 4);
-                        ctx.fillStyle = '#4a3220';
-                        ctx.fillRect(cx - 2, cy - 2, 4, 6);
-                        ctx.fillStyle = '#1c2f3b';
-                        ctx.fillRect(cx - 7, cy - 6, 14, 6);
-                        ctx.fillRect(cx - 5, cy - 11, 10, 6);
-                        ctx.fillRect(cx - 3, cy - 16, 6, 6);
-                        ctx.fillStyle = '#3b5c6e';
-                        ctx.fillRect(cx - 6, cy - 5, 12, 4);
-                        ctx.fillRect(cx - 4, cy - 10, 8, 5);
-                        // Heavy sparkling snow blankets on every tier
-                        ctx.fillStyle = '#eef5fa';
-                        ctx.fillRect(cx - 6, cy - 6, 12, 2);
-                        ctx.fillRect(cx - 4, cy - 11, 8, 2);
-                        ctx.fillRect(cx - 2, cy - 15, 4, 3);
+                        pass.addSprite(cache.get(N.snowPine, 0, 0, lod), cx, cy, baseY);
                     } else if (h < 0.65) {
-                        // Slender Mediterranean Cypress
-                        ctx.fillStyle = 'rgba(0,0,0,0.2)';
-                        ctx.fillRect(cx - 3, cy + 2, 7, 3);
-                        ctx.fillStyle = '#4a3220';
-                        ctx.fillRect(cx - 1, cy, 2, 4);
-                        ctx.fillStyle = '#0f281c';
-                        ctx.fillRect(cx - 4, cy - 12, 8, 12);
-                        ctx.fillRect(cx - 2, cy - 18, 4, 16);
-                        ctx.fillStyle = '#1f593c';
-                        ctx.fillRect(cx - 3, cy - 11, 6, 10);
-                        ctx.fillRect(cx - 1, cy - 17, 2, 14);
-                        ctx.fillStyle = '#3f966a';
-                        ctx.fillRect(cx - 2, cy - 12, 2, 7);
+                        pass.addSprite(cache.get(N.cypress, 0, 0, lod), cx, cy, baseY);
                     } else if (h < 0.85) {
-                        // Tall Alpine Pine Tree
-                        ctx.fillStyle = 'rgba(0,0,0,0.25)';
-                        ctx.fillRect(cx - 7, cy + 2, 14, 4);
-                        ctx.fillStyle = '#5c3d28';
-                        ctx.fillRect(cx - 2, cy - 2, 4, 6);
-                        ctx.fillStyle = '#0e241a';
-                        ctx.fillRect(cx - 7, cy - 6, 14, 6);
-                        ctx.fillRect(cx - 5, cy - 11, 10, 6);
-                        ctx.fillRect(cx - 3, cy - 16, 6, 6);
-                        ctx.fillStyle = '#1b5139';
-                        ctx.fillRect(cx - 6, cy - 5, 12, 4);
-                        ctx.fillRect(cx - 4, cy - 10, 8, 5);
-                        ctx.fillRect(cx - 2, cy - 15, 4, 5);
-                        ctx.fillStyle = '#40996d';
-                        ctx.fillRect(cx - 5, cy - 5, 5, 2);
-                        ctx.fillRect(cx - 3, cy - 10, 4, 3);
-                        ctx.fillStyle = '#7de0a8';
-                        ctx.fillRect(cx - 1, cy - 14, 2, 2);
+                        pass.addSprite(cache.get(N.pine, 0, 0, lod), cx, cy, baseY);
                     } else {
-                        // Grand Broad Oak Tree
-                        ctx.fillStyle = 'rgba(0,0,0,0.25)';
-                        ctx.fillRect(cx - 8, cy + 2, 16, 4);
-                        ctx.fillStyle = '#5c3d28';
-                        ctx.fillRect(cx - 2, cy - 1, 4, 5);
-                        ctx.fillStyle = '#0e241a';
-                        ctx.fillRect(cx - 8, cy - 11, 16, 10);
-                        ctx.fillRect(cx - 6, cy - 15, 12, 15);
-                        ctx.fillStyle = '#2d7352';
-                        ctx.fillRect(cx - 7, cy - 10, 14, 8);
-                        ctx.fillRect(cx - 5, cy - 14, 10, 13);
-                        ctx.fillStyle = '#58c283';
-                        ctx.fillRect(cx - 6, cy - 12, 7, 5);
-                        ctx.fillStyle = '#92ebb5';
-                        ctx.fillRect(cx - 4, cy - 13, 3, 2);
+                        pass.addSprite(cache.get(N.oak, 0, 0, lod), cx, cy, baseY);
                     }
-                } else if (tile.type === TileType.GRASS) {
+                } else if (type === TileType.GRASS) {
                     const nearWater =
-                        this.world.getTile(x, y - 1)?.isWater() ||
-                        this.world.getTile(x, y + 1)?.isWater() ||
-                        this.world.getTile(x - 1, y)?.isWater() ||
-                        this.world.getTile(x + 1, y)?.isWater();
-                    // Sparse lively bushes, reeds, willow trees, wildflowers & ancient ruins breaking up wide meadows!
+                        world.getTile(x, y - 1)?.isWater() ||
+                        world.getTile(x, y + 1)?.isWater() ||
+                        world.getTile(x - 1, y)?.isWater() ||
+                        world.getTile(x + 1, y)?.isWater();
                     if (nearWater && h > 0.82 && h <= 0.91) {
-                        // Swaying waterside reeds / cattails
-                        ctx.fillStyle = '#2d6a4f';
-                        ctx.fillRect(cx - 3, cy - 3, 1, 6);
-                        ctx.fillRect(cx + 1 + sway, cy - 5, 1, 8);
-                        ctx.fillRect(cx + 4, cy - 2, 1, 5);
-                        ctx.fillStyle = '#6f4518';
-                        ctx.fillRect(cx + 1 + sway, cy - 6, 2, 3);
+                        pass.addSprite(cache.get(N.reeds, 0, sway, lod), cx, cy, baseY);
                     } else if (nearWater && h > 0.965) {
-                        // Graceful riverside weeping willow
-                        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-                        ctx.fillRect(cx - 6, cy + 2, 12, 3);
-                        ctx.fillStyle = '#5a3d28';
-                        ctx.fillRect(cx - 1, cy - 3, 3, 6);
-                        ctx.fillStyle = '#1d4d32';
-                        ctx.fillRect(cx - 6 + sway, cy - 10, 12, 8);
-                        ctx.fillStyle = '#52b788';
-                        ctx.fillRect(cx - 5 + sway, cy - 9, 10, 6);
-                        ctx.fillStyle = '#74c69d';
-                        ctx.fillRect(cx - 5 + sway, cy - 5, 2, 5);
-                        ctx.fillRect(cx + 3 + sway, cy - 4, 2, 4);
+                        pass.addSprite(cache.get(N.willow, 0, sway, lod), cx, cy, baseY);
                     } else if (h > 0.945 && h <= 0.985) {
-                        // Lush flowering meadow shrub
-                        ctx.fillStyle = 'rgba(0,0,0,0.2)';
-                        ctx.fillRect(cx - 5, cy + 1, 10, 3);
-                        ctx.fillStyle = '#143322';
-                        ctx.fillRect(cx - 5, cy - 4, 10, 6);
-                        ctx.fillStyle = '#38995d';
-                        ctx.fillRect(cx - 4, cy - 3, 8, 4);
-                        ctx.fillStyle = '#74d680';
-                        ctx.fillRect(cx - 3, cy - 3, 4, 2);
-                        if (h2 > 0.5) {
-                            ctx.fillStyle = '#ffd166';
-                            ctx.fillRect(cx - 2, cy - 2, 1, 1);
-                            ctx.fillRect(cx + 2, cy - 1, 1, 1);
-                        }
+                        pass.addSprite(cache.get(N.shrub, h2 > 0.5 ? 1 : 0, 0, lod), cx, cy, baseY);
                     } else if (h > 0.992) {
                         // Ancient moss-covered stone pillar / ruin (environmental storytelling)
-                        ctx.fillStyle = 'rgba(0,0,0,0.24)';
-                        ctx.fillRect(cx - 4, cy + 2, 9, 3);
-                        ctx.fillStyle = '#495057';
-                        ctx.fillRect(cx - 3, cy - 8, 6, 11);
-                        ctx.fillStyle = '#adb5bd';
-                        ctx.fillRect(cx - 2, cy - 7, 4, 9);
-                        ctx.fillStyle = '#dee2e6';
-                        ctx.fillRect(cx - 4, cy - 9, 8, 2);
-                        ctx.fillStyle = '#52b788';
-                        ctx.fillRect(cx - 2, cy - 3, 2, 3);
+                        pass.addSprite(cache.get(N.ruinPillar, 0, 0, lod), cx, cy, baseY);
                     }
-                } else if (tile.type === TileType.SHALLOW_WATER && h > 0.935) {
-                    // Floating lily pad with occasional pink lotus blossom
-                    const bobY = Math.round(Math.sin(windBase * 0.9 + x + y) * 0.7);
-                    ctx.fillStyle = '#1f5e3b';
-                    ctx.fillRect(cx - 3, cy - 1 + bobY, 6, 3);
-                    ctx.fillStyle = '#40916c';
-                    ctx.fillRect(cx - 2, cy - 1 + bobY, 4, 2);
-                    if (h2 > 0.65) {
-                        ctx.fillStyle = '#ff99ac';
-                        ctx.fillRect(cx - 1, cy - 2 + bobY, 2, 2);
-                        ctx.fillStyle = '#fff3b0';
-                        ctx.fillRect(cx, cy - 2 + bobY, 1, 1);
+                } else if (type === TileType.SHALLOW_WATER) {
+                    if (h > 0.935) {
+                        // Floating lily pad with occasional pink lotus blossom (flat)
+                        const bobY = Math.round(Math.sin(windBase * 0.9 + x + y) * 0.7);
+                        drawAtlasSprite(ctx, cache.get(N.lily, h2 > 0.65 ? 1 : 0, 0, lod), cx, cy + bobY);
+                    } else {
+                        // Subtle swimming underwater fish silhouette (procedural, flat)
+                        const fx = cx + Math.round(Math.sin(elapsedTime * 1.6 + x * 1.3 + y) * 4);
+                        const fy = cy + Math.round(Math.cos(elapsedTime * 1.1 + y * 1.5) * 2);
+                        ctx.fillStyle = 'rgba(12, 54, 78, 0.36)';
+                        ctx.fillRect(fx - 2, fy, 4, 2);
+                        ctx.fillRect(fx + (Math.cos(elapsedTime * 1.6 + x * 1.3 + y) >= 0 ? -4 : 2), fy, 2, 1);
                     }
-                } else if (tile.type === TileType.SHALLOW_WATER && h < 0.045) {
-                    // Subtle swimming underwater fish silhouette
-                    const fx = cx + Math.round(Math.sin(elapsedTime * 1.6 + x * 1.3 + y) * 4);
-                    const fy = cy + Math.round(Math.cos(elapsedTime * 1.1 + y * 1.5) * 2);
-                    ctx.fillStyle = 'rgba(12, 54, 78, 0.36)';
-                    ctx.fillRect(fx - 2, fy, 4, 2);
-                    ctx.fillRect(fx + (Math.cos(elapsedTime * 1.6 + x * 1.3 + y) >= 0 ? -4 : 2), fy, 2, 1);
-                } else if (tile.type === TileType.SAND) {
+                } else if (type === TileType.SAND) {
                     // Iconic coastal palm trees near shore & desert cacti further inland!
                     if (h > 0.92 && tile.elevation > 0.36) {
-                        ctx.fillStyle = 'rgba(0,0,0,0.18)';
-                        ctx.fillRect(cx - 5, cy + 2, 11, 3);
-                        ctx.fillStyle = '#8a5a32';
-                        ctx.fillRect(cx - 1, cy - 8, 2, 10);
-                        ctx.fillRect(cx, cy - 11, 2, 4);
-                        // Palm fronds swaying gently in sea breeze
-                        ctx.fillStyle = '#1e5c35';
-                        ctx.fillRect(cx - 6 + sway, cy - 13, 14, 3);
-                        ctx.fillStyle = '#409e58';
-                        ctx.fillRect(cx - 5 + sway, cy - 14, 12, 2);
-                        ctx.fillRect(cx - 7 + sway, cy - 11, 3, 2);
-                        ctx.fillRect(cx + 6 + sway, cy - 11, 3, 2);
+                        pass.addSprite(cache.get(N.palm, 0, sway, lod), cx, cy, baseY);
                     } else if (h < 0.045 && tile.elevation > 0.42) {
-                        // Sun-baked Saguaro Cactus
-                        ctx.fillStyle = 'rgba(0,0,0,0.16)';
-                        ctx.fillRect(cx - 3, cy + 2, 7, 2);
-                        ctx.fillStyle = '#1e5631';
-                        ctx.fillRect(cx - 1, cy - 9, 3, 12);
-                        ctx.fillRect(cx - 4, cy - 5, 3, 2);
-                        ctx.fillRect(cx - 4, cy - 8, 2, 4);
-                        ctx.fillRect(cx + 2, cy - 6, 3, 2);
-                        ctx.fillRect(cx + 3, cy - 9, 2, 4);
-                        ctx.fillStyle = '#52b788';
-                        ctx.fillRect(cx, cy - 8, 1, 9);
+                        pass.addSprite(cache.get(N.cactus, 0, 0, lod), cx, cy, baseY);
                     }
-                } else if (tile.type === TileType.SNOW && h > 0.94) {
-                    // Sparkling alpine ice crystal spire
-                    ctx.fillStyle = 'rgba(50, 95, 130, 0.25)';
-                    ctx.fillRect(cx - 4, cy + 1, 9, 3);
-                    ctx.fillStyle = '#4895ef';
-                    ctx.fillRect(cx - 2, cy - 8, 4, 10);
-                    ctx.fillStyle = '#90e0ef';
-                    ctx.fillRect(cx - 1, cy - 10, 2, 11);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(cx - 1, cy - 9, 1, 4);
-                } else if (tile.type === TileType.MOUNTAIN) {
-                    // Dramatic sculpted peak spires breaking up flat mountain plateaus!
-                    if (h > 0.87) {
-                        ctx.fillStyle = '#2d3338';
-                        ctx.fillRect(cx - 7, cy - 4, 14, 8);
-                        ctx.fillRect(cx - 5, cy - 9, 10, 6);
-                        ctx.fillRect(cx - 3, cy - 13, 6, 5);
-                        // Lit NW face
-                        ctx.fillStyle = '#a0a9b2';
-                        ctx.fillRect(cx - 6, cy - 4, 6, 7);
-                        ctx.fillRect(cx - 4, cy - 9, 4, 5);
-                        // Shaded SE face
-                        ctx.fillStyle = '#535b64';
-                        ctx.fillRect(cx, cy - 4, 6, 7);
-                        ctx.fillRect(cx, cy - 9, 4, 5);
-                        // Snow cap glint on tall peaks
-                        ctx.fillStyle = '#f0f5fa';
-                        ctx.fillRect(cx - 2, cy - 12, 4, 3);
-                    }
-                } else if (tile.type === TileType.ASH && h > 0.90) {
-                    // Charred dead stump
-                    ctx.fillStyle = '#1a1617';
-                    ctx.fillRect(cx - 2, cy - 4, 4, 6);
-                    ctx.fillStyle = '#332c2d';
-                    ctx.fillRect(cx - 1, cy - 3, 2, 4);
+                } else if (type === TileType.SNOW) {
+                    pass.addSprite(cache.get(N.iceSpire, 0, 0, lod), cx, cy, baseY);
+                } else if (type === TileType.MOUNTAIN) {
+                    pass.addSprite(cache.get(N.peak, 0, 0, lod), cx, cy, baseY);
+                } else if (type === TileType.ASH) {
+                    pass.addSprite(cache.get(N.ashStump, 0, 0, lod), cx, cy, baseY);
                 }
             }
         }
@@ -1202,1589 +1057,176 @@ export class Renderer {
                 }
             }
             ctx.stroke();
-
-            if (this.camera.zoom >= 0.42) {
-                ctx.globalAlpha = 0.96;
-                ctx.font = '700 11px "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif';
-                ctx.textAlign = 'center';
-                const label = `${v.name} (${v.population})`;
-                const ly = v.centerY * ts - 16;
-                const lx = (v.centerX + 0.5) * ts;
-                const tw = ctx.measureText(label).width;
-                ctx.fillStyle = 'rgba(8, 16, 24, 0.68)';
-                ctx.fillRect(lx - tw * 0.5 - 5, ly - 10, tw + 10, 14);
-                ctx.lineJoin = 'round';
-                ctx.lineWidth = 2.2;
-                ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-                ctx.strokeText(label, lx, ly);
-                ctx.fillStyle = v.isAtWar() ? '#ff7b7b' : '#fff3b0';
-                ctx.fillText(label, lx, ly);
-            }
         }
         ctx.globalAlpha = 1;
     }
 
-    _drawBuildings(ctx, ai, elapsedTime, nightFactor) {
+    /** Village name / population labels, drawn after the world pass so props never cover them. */
+    _drawVillageLabels(ctx, ai) {
+        if (this.camera.zoom < 0.42) return;
         const ts = this.world.tileSize;
-        const bounds = this.camera.getVisibleBounds();
-        const wave = Math.sin(elapsedTime * 6) > 0 ? 1 : 0;
-        const winColor = nightFactor > 0.2 ? '#ffe066' : '#3a2a1e';
-        const flicker = Math.sin(elapsedTime * 11) > 0 ? 1 : 0;
-
         for (let i = 0; i < ai.villages.length; i++) {
             const v = ai.villages[i];
-            // Hand-laid pixel cobblestone / stepping-stone / slate / cyan roads linking every building to Town Hall
-            const hallX = v.centerX * ts + 8;
-            const hallY = v.centerY * ts + 11;
-            const roadOutline =
-                v.techLevel >= 6 ? 'rgba(18, 68, 78, 0.55)' :
-                v.race === RaceId.ELF ? 'rgba(45, 78, 58, 0.45)' :
-                v.race === RaceId.DWARF ? 'rgba(30, 36, 48, 0.58)' :
-                v.race === RaceId.ORC ? 'rgba(58, 32, 22, 0.52)' :
-                'rgba(82, 62, 42, 0.48)';
-            const roadStone =
-                v.techLevel >= 6 ? 'rgba(114, 239, 221, 0.58)' :
-                v.race === RaceId.ELF ? 'rgba(225, 238, 214, 0.72)' :
-                v.race === RaceId.DWARF ? 'rgba(118, 128, 140, 0.78)' :
-                v.race === RaceId.ORC ? 'rgba(148, 96, 62, 0.68)' :
-                'rgba(212, 194, 162, 0.75)';
-            const drawPixelSpan = (x1, y1, x2, y2) => {
-                const steps = Math.ceil(Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) / 4);
-                for (let s = 0; s <= steps; s++) {
-                    const t = steps === 0 ? 0 : s / steps;
-                    const rx = Math.round(x1 + (x2 - x1) * t);
-                    const ry = Math.round(y1 + (y2 - y1) * t);
-                    ctx.fillStyle = roadOutline;
-                    ctx.fillRect(rx - 2, ry - 1, 4, 3);
-                    ctx.fillStyle = roadStone;
-                    ctx.fillRect(rx - 1, ry - 1, 3, 2);
-                }
-            };
+            ctx.globalAlpha = 0.96;
+            ctx.font = '700 11px "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            const label = `${v.name} (${v.population})`;
+            const ly = v.centerY * ts - 16;
+            const lx = (v.centerX + 0.5) * ts;
+            const tw = ctx.measureText(label).width;
+            ctx.fillStyle = 'rgba(8, 16, 24, 0.68)';
+            ctx.fillRect(lx - tw * 0.5 - 5, ly - 10, tw + 10, 14);
+            ctx.lineJoin = 'round';
+            ctx.lineWidth = 2.2;
+            ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+            ctx.strokeText(label, lx, ly);
+            ctx.fillStyle = v.isAtWar() ? '#ff7b7b' : '#fff3b0';
+            ctx.fillText(label, lx, ly);
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    /** Building tiles per owning village, so props are skipped there in O(1) (was O(villages*buildings) per tile). */
+    _indexBuildingTiles(ai) {
+        const set = this._buildingTiles;
+        set.clear();
+        if (!ai) return;
+        const W = this.world.width;
+        const area = W * this.world.height;
+        for (let i = 0; i < ai.villages.length; i++) {
+            const v = ai.villages[i];
             for (let j = 0; j < v.buildings.length; j++) {
                 const b = v.buildings[j];
-                if (b.type === BuildingType.TOWN_HALL) continue;
-                const bx = b.x * ts + 8;
-                const by = b.y * ts + 11;
-                if (Math.hypot(bx - hallX, by - hallY) > ts * 14) continue;
-                drawPixelSpan(hallX, hallY, bx, hallY);
-                drawPixelSpan(bx, hallY, bx, by);
-            }
-
-            for (let j = 0; j < v.buildings.length; j++) {
-                const b = v.buildings[j];
-                const px = b.x * ts;
-                const py = b.y * ts;
-                if (px + ts < bounds.left || px > bounds.right || py + ts < bounds.top || py > bounds.bottom) {
-                    continue;
+                const f = getFootprint(b);
+                for (let dy = 0; dy < f.h; dy++) {
+                    for (let dx = 0; dx < f.w; dx++) set.add(v.id * area + (b.y + dy) * W + b.x + dx);
                 }
-                const def = BUILDING_DEFS[b.type];
-                const arch = RACES[v.race]?.archStyle || { wall: def.primaryColor, roof: def.roofColor, trim: v.color };
-
-                ctx.save();
-                if (b.ruined) {
-                    // WorldBox-inspired charred ruin silhouette preserving war/disaster storytelling!
-                    ctx.fillStyle = 'rgba(15, 12, 10, 0.34)';
-                    ctx.fillRect(px + 2, py + 12, 13, 4);
-                    ctx.fillStyle = '#2b2626';
-                    ctx.fillRect(px + 2, py + 6, 12, 8);
-                    ctx.fillStyle = '#4a4341';
-                    ctx.fillRect(px + 3, py + 5, 4, 8);
-                    ctx.fillRect(px + 10, py + 7, 3, 6);
-                    ctx.fillStyle = '#1a1616';
-                    ctx.fillRect(px + 6, py + 9, 4, 5);
-                    ctx.fillStyle = '#6c584c';
-                    ctx.fillRect(px + 2, py + 8, 9, 1);
-                    ctx.restore();
-                    continue;
-                }
-                if (!b.constructed) ctx.globalAlpha = 0.58;
-
-                // Subtle SE hue-shifted contact shadow (skip under bridges sitting on water!)
-                if (b.type !== BuildingType.BRIDGE) {
-                    ctx.fillStyle = 'rgba(15, 12, 10, 0.30)';
-                    ctx.fillRect(px + 2, py + 13, 14, 3);
-                    ctx.fillStyle = 'rgba(15, 12, 10, 0.14)';
-                    ctx.fillRect(px + 1, py + 12, 15, 2);
-                }
-                // Crisp outer warm/cool night halo for fire, knowledge & arcane buildings
-                if (b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.PORTAL || b.type === BuildingType.WONDER || (nightFactor > 0.2 && (b.type === BuildingType.TOWN_HALL || b.type === BuildingType.TEMPLE || b.type === BuildingType.ACADEMY)))) {
-                    ctx.fillStyle = b.type === BuildingType.PORTAL || b.type === BuildingType.WONDER ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.18)';
-                    ctx.fillRect(px - 3, py - 2, 22, 19);
-                }
-
-                this._drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime);
-
-                // Hand-crafted 16x16 village micro-props (crates, barrels, lanterns) for lived-in towns
-                if (b.constructed && (b.type === BuildingType.MARKET || b.type === BuildingType.WORKSHOP || b.type === BuildingType.TOWN_HALL)) {
-                    ctx.fillStyle = '#5c3a21';
-                    ctx.fillRect(px + 13, py + 11, 3, 4);
-                    ctx.fillStyle = '#a47148';
-                    ctx.fillRect(px + 13, py + 11, 2, 2);
-                    if (b.type === BuildingType.MARKET) {
-                        ctx.fillStyle = '#ffd166';
-                        ctx.fillRect(px, py + 12, 2, 2);
-                    }
-                } else if (b.constructed && (b.type === BuildingType.HARBOR || b.type === BuildingType.FISHING_HUT)) {
-                    // Wooden dock mooring bollard & rope coil
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px + 1, py + 12, 2, 3);
-                    ctx.fillStyle = '#d4a373';
-                    ctx.fillRect(px + 12, py + 13, 3, 2);
-                }
-
-                // Universal Era Visual Evolution Overlay: REAL multi-story architecture upgrades (T3 -> T6)!
-                if (b.constructed && b.type === BuildingType.HOUSE) {
-                    if (v.techLevel >= 3) {
-                        // 2nd story stone/timber expansion with warm windows
-                        ctx.fillStyle = v.race === RaceId.ORC ? '#3b1418' : v.race === RaceId.ELF ? '#144532' : '#1e2430';
-                        ctx.fillRect(px + 2, py - 2, 12, 6);
-                        ctx.fillStyle = v.techLevel >= 5 ? '#495057' : v.race === RaceId.ELF ? '#f4f1de' : v.race === RaceId.DWARF ? '#8d99ae' : v.race === RaceId.ORC ? '#7f5539' : '#e6ccb2';
-                        ctx.fillRect(px + 3, py - 1, 10, 4);
-                        ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : winColor;
-                        ctx.fillRect(px + 4, py, 2, 2);
-                        ctx.fillRect(px + 10, py, 2, 2);
-                    }
-                    if (v.techLevel >= 5) {
-                        // 3rd story Modern Industrial / Skyline tower extension
-                        ctx.fillStyle = '#1f2328';
-                        ctx.fillRect(px + 3, py - 7, 10, 6);
-                        ctx.fillStyle = v.race === RaceId.ELF ? '#2ec4b6' : v.race === RaceId.ORC ? '#6a040f' : '#6c757d';
-                        ctx.fillRect(px + 4, py - 6, 8, 4);
-                        ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : '#ffe066';
-                        ctx.fillRect(px + 5, py - 5, 2, 2);
-                        ctx.fillRect(px + 9, py - 5, 2, 2);
-                    }
-                    if (v.techLevel >= 6) {
-                        // Futuristic Glowing Spire Skyscraper Cap!
-                        ctx.fillStyle = '#0f3040';
-                        ctx.fillRect(px + 5, py - 11, 6, 5);
-                        ctx.fillStyle = Math.sin(elapsedTime * 5 + b.x) > 0 ? '#caf0f8' : '#72efdd';
-                        ctx.fillRect(px + 6, py - 12, 4, 2);
-                        ctx.fillRect(px + 7, py - 14, 2, 2);
-                    }
-                } else if (b.constructed && b.type !== BuildingType.FARM && b.type !== BuildingType.WALL && b.type !== BuildingType.WONDER && b.type !== BuildingType.CORRAL && b.type !== BuildingType.WINDMILL && b.type !== BuildingType.NURSERY) {
-                    if (v.techLevel >= 4) {
-                        ctx.fillStyle = '#ffd166';
-                        ctx.fillRect(px + 2, py + 4, 12, 1);
-                    }
-                    if (v.techLevel >= 5 && nightFactor > 0.15) {
-                        ctx.fillStyle = 'rgba(255, 224, 102, 0.35)';
-                        ctx.fillRect(px, py + 8, 3, 5);
-                        ctx.fillStyle = '#ffe066';
-                        ctx.fillRect(px + 1, py + 9, 1, 2);
-                    }
-                    if (v.techLevel >= 6) {
-                        ctx.fillStyle = Math.sin(elapsedTime * 5 + b.x) > 0 ? '#caf0f8' : '#72efdd';
-                        ctx.fillRect(px + 7, py - 2, 2, 2);
-                    }
-                }
-                // Live Siege Capture Progress Ring around Town Hall while being captured!
-                if (b.type === BuildingType.TOWN_HALL && (v.captureProgress || 0) > 1) {
-                    const pct = Math.min(1, v.captureProgress / 100);
-                    ctx.beginPath();
-                    ctx.arc(px + 8, py + 8, 13, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
-                    ctx.strokeStyle = '#ff595e';
-                    ctx.lineWidth = 2.4;
-                    ctx.stroke();
-                    ctx.fillStyle = 'rgba(0,0,0,0.65)';
-                    ctx.fillRect(px - 2, py - 11, 20, 4);
-                    ctx.fillStyle = '#ff595e';
-                    ctx.fillRect(px - 1, py - 10, Math.round(18 * pct), 2);
-                }
-                ctx.restore();
             }
         }
     }
 
     /**
-     * Distinct architectural silhouettes for all 4 civilized races (Human, Elf, Dwarf, Orc)
-     * across all 8 building types (Town Hall, House, Farm, Watchtower, Mine, Temple, Barracks, Market).
+     * Queues every visible building into the world pass as one atlas sprite (js/render/buildingSprites.js):
+     * anchored at the footprint origin, sorted by the footprint's front edge.
      */
-    _drawRaceBuilding(ctx, b, v, px, py, arch, winColor, wave, flicker, elapsedTime) {
-        const race = v.race;
-        const puff = (elapsedTime * 7 + b.x * 3 + b.y) % 10;
-
-        switch (b.type) {
-            case BuildingType.TOWN_HALL: {
-                if (race === RaceId.ELF) {
-                    // Graceful Elven Great-Tree Palace & Ivory Archways
-                    ctx.fillStyle = '#5c4033';
-                    ctx.fillRect(px + 5, py + 6, 6, 9);
-                    ctx.fillStyle = '#f4f1de';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#0f3d2e';
-                    ctx.fillRect(px + 6, py + 9, 4, 5);
-                    ctx.fillStyle = '#72efdd'; // glowing moon-window
-                    ctx.fillRect(px + 3, py + 7, 2, 2);
-                    ctx.fillRect(px + 11, py + 7, 2, 2);
-                    // Cascading emerald leaf canopy roof
-                    ctx.fillStyle = '#144532';
-                    ctx.fillRect(px - 1, py, 18, 6);
-                    ctx.fillStyle = '#2d9b72';
-                    ctx.fillRect(px, py + 1, 16, 4);
-                    ctx.fillRect(px + 2, py - 2, 12, 4);
-                    ctx.fillStyle = '#74d6a8';
-                    ctx.fillRect(px + 3, py - 1, 6, 2);
-                    // Golden spire
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 7, py - 6, 2, 5);
-                    ctx.fillStyle = '#caf0f8';
-                    ctx.fillRect(px + 7, py - 7, 2, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Massive Dwarven Mountain Citadel & Molten Vault Gate
-                    ctx.fillStyle = '#1f2328';
-                    ctx.fillRect(px - 1, py + 2, 18, 13);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px, py + 3, 16, 11);
-                    ctx.fillStyle = '#adb5bd'; // carved buttresses
-                    ctx.fillRect(px, py + 3, 3, 11);
-                    ctx.fillRect(px + 13, py + 3, 3, 11);
-                    // Crenellated iron roof
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px - 1, py, 5, 4);
-                    ctx.fillRect(px + 6, py - 1, 4, 5);
-                    ctx.fillRect(px + 12, py, 5, 4);
-                    // Gold-rimmed grand gate with magma glow
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 5, py + 8, 6, 6);
-                    ctx.fillStyle = '#1a1210';
-                    ctx.fillRect(px + 6, py + 9, 4, 5);
-                    ctx.fillStyle = '#ff9f1c';
-                    ctx.fillRect(px + 3, py + 6, 2, 2);
-                    ctx.fillRect(px + 11, py + 6, 2, 2);
-                    // Twin forge chimney smoke
-                    ctx.fillStyle = `rgba(210, 215, 220, ${(0.55 - puff * 0.05).toFixed(2)})`;
-                    ctx.fillRect(px + 1, py - 2 - Math.floor(puff), 2, 2);
-                } else if (race === RaceId.ORC) {
-                    // Jagged Orc Warlord Skull Fortress with Curved Tusks
-                    ctx.fillStyle = '#1b110d';
-                    ctx.fillRect(px, py + 4, 16, 11);
-                    ctx.fillStyle = '#6b4226';
-                    ctx.fillRect(px + 1, py + 5, 14, 9);
-                    // Spiked hide roof
-                    ctx.fillStyle = '#3b0a0e';
-                    ctx.fillRect(px - 1, py + 1, 18, 5);
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(px + 1, py + 2, 14, 3);
-                    ctx.fillRect(px + 4, py - 1, 8, 3);
-                    // Giant white ivory tusks framing roof
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px - 1, py - 2, 2, 5);
-                    ctx.fillRect(px + 15, py - 2, 2, 5);
-                    ctx.fillRect(px + 1, py - 3, 1, 2);
-                    ctx.fillRect(px + 14, py - 3, 1, 2);
-                    // War skull emblem & dark gate
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 6, py + 2, 4, 3);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 7, py + 3, 1, 1);
-                    ctx.fillRect(px + 9, py + 3, 1, 1);
-                    ctx.fillStyle = '#1a0f0a';
-                    ctx.fillRect(px + 5, py + 9, 6, 5);
-                    ctx.fillStyle = flicker ? '#ff9f1c' : '#e63946';
-                    ctx.fillRect(px + 2, py + 10, 2, 2);
-                    ctx.fillRect(px + 12, py + 10, 2, 2);
-                } else {
-                    // Human European Stone Keep & Pitched Roof
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px, py + 4, 16, 11);
-                    ctx.fillStyle = arch.wall;
-                    ctx.fillRect(px + 1, py + 5, 14, 9);
-                    // Twin corner turrets
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px, py + 2, 3, 12);
-                    ctx.fillRect(px + 13, py + 2, 3, 12);
-                    // Pitched terracotta/royal roof
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 2, py, 12, 5);
-                    ctx.fillStyle = arch.roof;
-                    ctx.fillRect(px + 3, py + 1, 10, 3);
-                    ctx.fillRect(px + 5, py - 1, 6, 2);
-                    // Windows & arched oak door
-                    ctx.fillStyle = winColor;
-                    ctx.fillRect(px + 4, py + 7, 2, 2);
-                    ctx.fillRect(px + 10, py + 7, 2, 2);
-                    ctx.fillStyle = '#4a3222';
-                    ctx.fillRect(px + 6, py + 9, 4, 5);
-                }
-
-                // 6-Stage Civilization Era upgrades layered on top of every race's Town Hall
-                if (v.techLevel >= 2) {
-                    ctx.fillStyle = v.techLevel >= 4 ? '#ffd166' : v.techLevel === 3 ? '#e9ecef' : '#cd7f32';
-                    ctx.fillRect(px + 1, py + 4, 14, 1);
-                }
-                if (v.techLevel >= 4) {
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 5, py - 3, 6, 2);
-                }
-                if (v.techLevel >= 5) {
-                    ctx.fillStyle = '#2b2d42';
-                    ctx.fillRect(px + 4, py - 8, 8, 7);
-                    ctx.fillStyle = '#8d99ae';
-                    ctx.fillRect(px + 5, py - 7, 6, 5);
-                    ctx.fillStyle = '#ffe066';
-                    ctx.fillRect(px + 6, py - 6, 1, 1);
-                    ctx.fillRect(px + 9, py - 6, 1, 1);
-                }
-                if (v.techLevel >= 6) {
-                    ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(px + 7, py - 13, 2, 6);
-                    ctx.fillStyle = Math.sin(elapsedTime * 5) > 0 ? '#caf0f8' : '#48bfe3';
-                    ctx.fillRect(px + 5, py - 15, 6, 2);
-                    ctx.fillStyle = 'rgba(114, 239, 221, 0.35)';
-                    ctx.fillRect(px + 3, py - 16, 10, 4);
-                }
-                // Kingdom flag banner
-                ctx.fillStyle = '#f4ead2';
-                ctx.fillRect(px + 7, py - 6, 1, 5);
-                ctx.fillStyle = v.color;
-                ctx.fillRect(px + 8, py - 6 + wave, 4, 2);
-                break;
-            }
-
-            case BuildingType.HOUSE: {
-                if (race === RaceId.ELF) {
-                    // Rounded Living Treehouse / Leaf Dome
-                    ctx.fillStyle = '#11291e';
-                    ctx.fillRect(px + 3, py + 7, 10, 7);
-                    ctx.fillStyle = v.techLevel >= 5 ? '#cad2c5' : '#f4f1de';
-                    ctx.fillRect(px + 4, py + 8, 8, 5);
-                    // Dome leaf roof
-                    ctx.fillStyle = '#144532';
-                    ctx.fillRect(px + 1, py + 2, 14, 6);
-                    ctx.fillStyle = v.techLevel >= 6 ? '#0f766e' : '#2d9b72';
-                    ctx.fillRect(px + 2, py + 3, 12, 4);
-                    ctx.fillRect(px + 4, py + 1, 8, 2);
-                    ctx.fillStyle = '#74d6a8';
-                    ctx.fillRect(px + 4, py + 2, 4, 2);
-                    // Round warm doorway & glowing lantern
-                    ctx.fillStyle = '#3a2a1e';
-                    ctx.fillRect(px + 7, py + 9, 2, 4);
-                    ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : '#ffd166';
-                    ctx.fillRect(px + 11, py + 7, 2, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Low Wide Stone Hearth Bunker
-                    ctx.fillStyle = '#1f2328';
-                    ctx.fillRect(px + 1, py + 5, 14, 9);
-                    ctx.fillStyle = v.techLevel >= 5 ? '#495057' : '#8d99ae';
-                    ctx.fillRect(px + 2, py + 6, 12, 7);
-                    // Curved stone dome roof
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px + 2, py + 4, 12, 3);
-                    ctx.fillRect(px + 4, py + 3, 8, 1);
-                    // Riveted bronze door & amber hearth glow
-                    ctx.fillStyle = '#cd7f32';
-                    ctx.fillRect(px + 6, py + 9, 4, 4);
-                    ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : '#ff9f1c';
-                    ctx.fillRect(px + 3, py + 8, 2, 2);
-                    // Iron chimney + smoke
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px + 11, py + 1, 2, 4);
-                    ctx.fillStyle = `rgba(220, 224, 230, ${(0.55 - puff * 0.05).toFixed(2)})`;
-                    ctx.fillRect(px + 11 + Math.sin(elapsedTime * 2 + b.x) * 1.5, py - Math.floor(puff), 2, 2);
-                } else if (race === RaceId.ORC) {
-                    // Spiked Hide War Tent / Teepee
-                    ctx.fillStyle = '#1b110d';
-                    ctx.fillRect(px + 2, py + 11, 12, 3);
-                    // Crossed bone poles at apex
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 6, py + 1, 1, 3);
-                    ctx.fillRect(px + 9, py + 1, 1, 3);
-                    // Triangular hide tent
-                    ctx.fillStyle = '#5c1418';
-                    ctx.fillRect(px + 2, py + 9, 12, 4);
-                    ctx.fillRect(px + 4, py + 6, 8, 3);
-                    ctx.fillRect(px + 6, py + 3, 4, 3);
-                    ctx.fillStyle = '#a4242b';
-                    ctx.fillRect(px + 3, py + 9, 10, 3);
-                    ctx.fillRect(px + 5, py + 6, 6, 3);
-                    // Dark tent flap
-                    ctx.fillStyle = '#1a0f0a';
-                    ctx.fillRect(px + 7, py + 9, 2, 4);
-                    // Small campfire ember outside
-                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946';
-                    ctx.fillRect(px + 13, py + 11, 2, 2);
-                } else {
-                    // Human Classic Timber Cottage
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 2, py + 6, 12, 8);
-                    ctx.fillStyle = v.techLevel >= 5 ? '#495057' : arch.wall;
-                    ctx.fillRect(px + 3, py + 7, 10, 6);
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 1, py + 3, 14, 5);
-                    ctx.fillStyle = v.techLevel >= 6 ? '#1f4e5f' : v.techLevel >= 5 ? '#2b2d42' : arch.roof;
-                    ctx.fillRect(px + 2, py + 4, 12, 3);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 10, py + 1, 2, 3);
-                    ctx.fillStyle = v.techLevel >= 6 ? '#72efdd' : winColor;
-                    ctx.fillRect(px + 4, py + 8, 2, 2);
-                    ctx.fillStyle = '#3a2a1e';
-                    ctx.fillRect(px + 8, py + 9, 2, 4);
-                    ctx.fillStyle = `rgba(235, 240, 245, ${(0.55 - puff * 0.05).toFixed(2)})`;
-                    ctx.fillRect(px + 10 + Math.sin(elapsedTime * 2 + b.x) * 1.5, py - Math.floor(puff), 2, 2);
-                }
-                break;
-            }
-
-            case BuildingType.FARM: {
-                if (race === RaceId.ELF) {
-                    // Lush Enchanted Herb & Blossom Garden
-                    ctx.fillStyle = '#1e4620';
-                    ctx.fillRect(px + 1, py + 2, 14, 12);
-                    ctx.fillStyle = '#38763d';
-                    ctx.fillRect(px + 2, py + 3, 12, 10);
-                    ctx.fillStyle = '#ff8fab'; // pink blossoms
-                    ctx.fillRect(px + 3, py + 4, 2, 2);
-                    ctx.fillRect(px + 10, py + 5, 2, 2);
-                    ctx.fillStyle = '#72efdd'; // glowing moon-herbs
-                    ctx.fillRect(px + 7, py + 8, 2, 2);
-                    ctx.fillRect(px + 3, py + 10, 2, 2);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 11, py + 10, 2, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Subterranean Glowing Mushroom Terrace
-                    ctx.fillStyle = '#25292e';
-                    ctx.fillRect(px + 1, py + 2, 14, 12);
-                    ctx.fillStyle = '#3b424c';
-                    ctx.fillRect(px + 2, py + 3, 12, 10);
-                    // Glowing blue, amber & violet cave mushrooms
-                    ctx.fillStyle = '#48bfe3';
-                    ctx.fillRect(px + 3, py + 5, 4, 2);
-                    ctx.fillRect(px + 4, py + 7, 2, 2);
-                    ctx.fillStyle = '#f4a261';
-                    ctx.fillRect(px + 9, py + 4, 4, 2);
-                    ctx.fillRect(px + 10, py + 6, 2, 2);
-                    ctx.fillStyle = '#c77dff';
-                    ctx.fillRect(px + 6, py + 9, 4, 2);
-                    ctx.fillRect(px + 7, py + 11, 2, 2);
-                } else if (race === RaceId.ORC) {
-                    // Boar Pen & Crimson Root Patch
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px + 1, py + 2, 14, 12);
-                    ctx.fillStyle = '#5c3a21';
-                    ctx.fillRect(px + 2, py + 3, 12, 10);
-                    // Timber corner fence posts
-                    ctx.fillStyle = '#8d5524';
-                    ctx.fillRect(px + 1, py + 1, 2, 4);
-                    ctx.fillRect(px + 13, py + 1, 2, 4);
-                    ctx.fillRect(px + 1, py + 11, 2, 4);
-                    ctx.fillRect(px + 13, py + 11, 2, 4);
-                    // Crimson root crops / mud trough
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(px + 4, py + 5, 3, 2);
-                    ctx.fillRect(px + 9, py + 9, 3, 2);
-                    ctx.fillStyle = '#6a994e';
-                    ctx.fillRect(px + 4, py + 4, 2, 1);
-                    ctx.fillRect(px + 10, py + 8, 2, 1);
-                } else {
-                    // Human Golden Wheat Rows + Tiny Fence
-                    ctx.fillStyle = '#5c3d28';
-                    ctx.fillRect(px + 1, py + 2, 14, 12);
-                    ctx.fillStyle = '#7f5539';
-                    ctx.fillRect(px + 2, py + 3, 12, 10);
-                    ctx.fillStyle = '#e9c46a';
-                    ctx.fillRect(px + 2, py + 4, 12, 2);
-                    ctx.fillRect(px + 2, py + 8, 12, 2);
-                    ctx.fillRect(px + 2, py + 11, 12, 2);
-                    ctx.fillStyle = '#d4a373';
-                    ctx.fillRect(px + 1, py + 2, 1, 12);
-                }
-                break;
-            }
-
-            case BuildingType.WATCHTOWER: {
-                if (race === RaceId.ELF) {
-                    // Slender Ivory Spire Lookout with Emerald Beacon
-                    ctx.fillStyle = '#11291e';
-                    ctx.fillRect(px + 5, py + 2, 6, 13);
-                    ctx.fillStyle = '#f4f1de';
-                    ctx.fillRect(px + 6, py + 3, 4, 11);
-                    ctx.fillStyle = '#2d9b72';
-                    ctx.fillRect(px + 4, py, 8, 4);
-                    ctx.fillRect(px + 5, py - 2, 6, 2);
-                    ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(px + 7, py - 5, 2, 3);
-                } else if (race === RaceId.DWARF) {
-                    // Squat Armored Iron Cannon Bastion
-                    ctx.fillStyle = '#1f2328';
-                    ctx.fillRect(px + 2, py + 4, 12, 11);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 3, py + 5, 10, 9);
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px + 2, py + 2, 12, 4);
-                    // Cannon barrel protruding side
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px + 11, py + 5, 5, 3);
-                    ctx.fillStyle = '#f4a261';
-                    ctx.fillRect(px + 6, py + 8, 4, 2);
-                } else if (race === RaceId.ORC) {
-                    // Jagged Timber & Bone Guard Scaffold
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px + 4, py + 5, 2, 10);
-                    ctx.fillRect(px + 10, py + 5, 2, 10);
-                    ctx.fillStyle = '#6b4226';
-                    ctx.fillRect(px + 2, py + 2, 12, 5);
-                    ctx.fillStyle = '#f8f9fa'; // bone spikes
-                    ctx.fillRect(px + 2, py, 1, 3);
-                    ctx.fillRect(px + 13, py, 1, 3);
-                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946'; // signal fire basket
-                    ctx.fillRect(px + 6, py - 1, 4, 3);
-                } else {
-                    // Human Stone Guard Tower
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 3, py + 2, 10, 13);
-                    ctx.fillStyle = v.techLevel >= 5 ? '#8d99ae' : '#adb5bd';
-                    ctx.fillRect(px + 4, py + 3, 8, 11);
-                    ctx.fillStyle = v.color;
-                    ctx.fillRect(px + 3, py, 10, 4);
-                    ctx.fillStyle = '#1b1d1f';
-                    ctx.fillRect(px + 7, py + 6, 2, 3);
-                    ctx.fillStyle = '#f4ead2';
-                    ctx.fillRect(px + 7, py - 5, 1, 5);
-                    ctx.fillStyle = v.color;
-                    ctx.fillRect(px + 8, py - 5 + wave, 4, 2);
-                }
-                if (v.techLevel >= 6) {
-                    // Futuristic Plasma Beacon Turret!
-                    ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(px + 6, py - 6, 4, 4);
-                    ctx.fillStyle = '#caf0f8';
-                    ctx.fillRect(px + 7, py - 5, 2, 2);
-                }
-                break;
-            }
-
-            case BuildingType.MINE: {
-                if (race === RaceId.ELF) {
-                    // Starlight Crystal Grotto
-                    ctx.fillStyle = '#3b4a46';
-                    ctx.fillRect(px + 2, py + 3, 12, 12);
-                    ctx.fillStyle = '#f4f1de';
-                    ctx.fillRect(px + 3, py + 4, 10, 10);
-                    ctx.fillStyle = '#132a25';
-                    ctx.fillRect(px + 5, py + 7, 6, 7);
-                    ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(px + 2, py + 9, 3, 4);
-                    ctx.fillRect(px + 11, py + 8, 3, 5);
-                    ctx.fillStyle = '#caf0f8';
-                    ctx.fillRect(px + 3, py + 9, 1, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Monumental Runic Deep-Mine Gate with Gold Ore
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px, py + 2, 16, 13);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 1, py + 3, 14, 11);
-                    ctx.fillStyle = '#f4a261'; // rune pillars
-                    ctx.fillRect(px + 3, py + 5, 2, 9);
-                    ctx.fillRect(px + 11, py + 5, 2, 9);
-                    ctx.fillStyle = '#14171a';
-                    ctx.fillRect(px + 5, py + 7, 6, 7);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 10, py + 11, 3, 2);
-                    ctx.fillRect(px + 2, py + 11, 2, 2);
-                } else if (race === RaceId.ORC) {
-                    // Crude Timber Excavation Pit
-                    ctx.fillStyle = '#2d241f';
-                    ctx.fillRect(px + 1, py + 4, 14, 11);
-                    ctx.fillStyle = '#4a4e69';
-                    ctx.fillRect(px + 3, py + 6, 10, 8);
-                    ctx.fillStyle = '#14100d';
-                    ctx.fillRect(px + 5, py + 8, 6, 6);
-                    ctx.fillStyle = '#8d5524';
-                    ctx.fillRect(px + 2, py + 2, 2, 11);
-                    ctx.fillRect(px + 2, py + 3, 10, 2);
-                } else {
-                    // Human Timber Quarry Shaft
-                    ctx.fillStyle = '#25292d';
-                    ctx.fillRect(px + 1, py + 3, 14, 12);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 2, py + 4, 12, 10);
-                    ctx.fillStyle = '#14171a';
-                    ctx.fillRect(px + 5, py + 8, 6, 6);
-                    ctx.fillStyle = '#b08968';
-                    ctx.fillRect(px + 4, py + 7, 8, 2);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 10, py + 9, 2, 2);
-                }
-                break;
-            }
-
-            case BuildingType.TEMPLE: {
-                if (race === RaceId.ELF) {
-                    // Sacred Moonwell Spirit Shrine
-                    ctx.fillStyle = '#e9ecef';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#48bfe3';
-                    ctx.fillRect(px + 4, py + 7, 8, 5);
-                    ctx.fillStyle = Math.sin(elapsedTime * 4) > 0 ? '#caf0f8' : '#72efdd';
-                    ctx.fillRect(px + 5, py + 8, 6, 3);
-                    // Pink blossom arch above
-                    ctx.fillStyle = '#ff8fab';
-                    ctx.fillRect(px + 2, py + 1, 12, 3);
-                    ctx.fillRect(px + 4, py - 1, 8, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Runic Ancestor Obelisk & Forge Altar
-                    ctx.fillStyle = '#1f2328';
-                    ctx.fillRect(px + 4, py + 1, 8, 13);
-                    ctx.fillStyle = '#495057';
-                    ctx.fillRect(px + 5, py + 2, 6, 11);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 7, py + 4, 2, 7);
-                    ctx.fillStyle = '#ff9f1c';
-                    ctx.fillRect(px + 2, py + 10, 2, 3);
-                    ctx.fillRect(px + 12, py + 10, 2, 3);
-                } else if (race === RaceId.ORC) {
-                    // Blood Totem & Skull Altar
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px + 6, py + 1, 4, 13);
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(px + 3, py + 4, 10, 3);
-                    ctx.fillStyle = '#f8f9fa'; // skull top
-                    ctx.fillRect(px + 6, py - 1, 4, 3);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 7, py, 1, 1);
-                    ctx.fillRect(px + 9, py, 1, 1);
-                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946';
-                    ctx.fillRect(px + 2, py + 11, 3, 2);
-                    ctx.fillRect(px + 11, py + 11, 3, 2);
-                } else {
-                    // Human White-Gold Cathedral Chapel
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 2, py + 4, 12, 11);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 3, py + 5, 10, 9);
-                    ctx.fillStyle = '#3a86ff'; // stained glass rose window
-                    ctx.fillRect(px + 6, py + 6, 4, 4);
-                    ctx.fillStyle = '#ffd166'; // golden bell steeple cross
-                    ctx.fillRect(px + 7, py - 3, 2, 6);
-                    ctx.fillRect(px + 5, py - 1, 6, 2);
-                }
-                break;
-            }
-
-            case BuildingType.BARRACKS: {
-                if (race === RaceId.ELF) {
-                    // Archer Canopy Pavilion with Target Post
-                    ctx.fillStyle = '#2d6a4f';
-                    ctx.fillRect(px + 1, py + 2, 14, 5);
-                    ctx.fillStyle = '#52b788';
-                    ctx.fillRect(px + 2, py + 3, 12, 3);
-                    ctx.fillStyle = '#f4f1de';
-                    ctx.fillRect(px + 3, py + 7, 2, 7);
-                    ctx.fillRect(px + 11, py + 7, 2, 7);
-                    // Bullseye target
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 6, py + 8, 4, 4);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 7, py + 9, 2, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Great Steam Forge & Armory
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px + 1, py + 4, 14, 11);
-                    ctx.fillStyle = '#495057';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    // Glowing lava furnace mouth
-                    ctx.fillStyle = flicker ? '#ffd166' : '#ff6d00';
-                    ctx.fillRect(px + 5, py + 9, 6, 4);
-                    // Twin chimneys
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px + 2, py + 1, 3, 4);
-                    ctx.fillRect(px + 11, py + 1, 3, 4);
-                    ctx.fillStyle = `rgba(220, 224, 230, ${(0.55 - puff * 0.05).toFixed(2)})`;
-                    ctx.fillRect(px + 2, py - Math.floor(puff), 2, 2);
-                } else if (race === RaceId.ORC) {
-                    // Spiked Fight Pit / War Arena
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px + 1, py + 4, 14, 10);
-                    ctx.fillStyle = '#8a5a32';
-                    ctx.fillRect(px + 2, py + 5, 12, 8);
-                    ctx.fillStyle = '#f8f9fa'; // perimeter bone spikes
-                    ctx.fillRect(px + 2, py + 2, 2, 2);
-                    ctx.fillRect(px + 7, py + 2, 2, 2);
-                    ctx.fillRect(px + 12, py + 2, 2, 2);
-                    ctx.fillStyle = '#e63946'; // blood-stained ring center
-                    ctx.fillRect(px + 5, py + 8, 6, 3);
-                } else {
-                    // Human Stone Knight Garrison
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 1, py + 4, 14, 11);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(px + 1, py + 2, 14, 3);
-                    ctx.fillStyle = '#4a3222';
-                    ctx.fillRect(px + 6, py + 9, 4, 5);
-                    ctx.fillStyle = '#ffd166'; // crossed sword emblem
-                    ctx.fillRect(px + 6, py + 6, 4, 2);
-                }
-                break;
-            }
-
-            case BuildingType.MARKET: {
-                if (race === RaceId.ELF) {
-                    // Lantern Herbal Bazaar with Turquoise Silk Canopy
-                    ctx.fillStyle = '#2ec4b6';
-                    ctx.fillRect(px + 1, py + 4, 14, 4);
-                    ctx.fillStyle = '#cbf3f0';
-                    ctx.fillRect(px + 3, py + 4, 3, 4);
-                    ctx.fillRect(px + 9, py + 4, 3, 4);
-                    ctx.fillStyle = '#7f5539';
-                    ctx.fillRect(px + 2, py + 8, 2, 6);
-                    ctx.fillRect(px + 12, py + 8, 2, 6);
-                    ctx.fillStyle = '#ffd166'; // hanging warm lantern
-                    ctx.fillRect(px + 7, py + 8, 2, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Iron-Banded Treasure Vault / Ore Exchange
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px + 2, py + 4, 12, 10);
-                    ctx.fillStyle = '#8d99ae';
-                    ctx.fillRect(px + 3, py + 5, 10, 8);
-                    ctx.fillStyle = '#ffd166'; // gold ingot stacks
-                    ctx.fillRect(px + 4, py + 10, 3, 2);
-                    ctx.fillRect(px + 9, py + 10, 3, 2);
-                    ctx.fillRect(px + 6, py + 8, 4, 2);
-                } else if (race === RaceId.ORC) {
-                    // Raider Loot Camp with Barrels & Banner
-                    ctx.fillStyle = '#5c3d28';
-                    ctx.fillRect(px + 2, py + 8, 5, 5);
-                    ctx.fillRect(px + 9, py + 9, 4, 4);
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(px + 2, py + 4, 12, 3);
-                    ctx.fillStyle = '#ffd166'; // stolen gold chest
-                    ctx.fillRect(px + 6, py + 10, 3, 3);
-                } else {
-                    // Human Red-and-Cream Striped Guild Market Stall
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 1, py + 4, 14, 4);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 3, py + 4, 2, 4);
-                    ctx.fillRect(px + 7, py + 4, 2, 4);
-                    ctx.fillRect(px + 11, py + 4, 2, 4);
-                    ctx.fillStyle = '#7f5539';
-                    ctx.fillRect(px + 2, py + 8, 12, 5);
-                    ctx.fillStyle = '#e9c46a';
-                    ctx.fillRect(px + 4, py + 9, 3, 2);
-                    ctx.fillRect(px + 9, py + 9, 3, 2);
-                }
-                break;
-            }
-
-            case BuildingType.WORKSHOP: {
-                if (race === RaceId.ELF) {
-                    // Bioluminescent Glass Conservatory / Artisan Atelier
-                    ctx.fillStyle = '#1b4332';
-                    ctx.fillRect(px + 1, py + 5, 14, 9);
-                    ctx.fillStyle = '#90e0ef';
-                    ctx.fillRect(px + 2, py + 6, 12, 7);
-                    ctx.fillStyle = '#2d6a4f';
-                    ctx.fillRect(px + 1, py + 3, 14, 3);
-                    ctx.fillRect(px + 4, py + 1, 8, 2);
-                    ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(px + 6, py + 8, 4, 3);
-                } else if (race === RaceId.DWARF) {
-                    // Heavy Copper Foundry / Exo-Forge with Steam Stacks
-                    ctx.fillStyle = '#1f2328';
-                    ctx.fillRect(px, py + 4, 16, 11);
-                    ctx.fillStyle = '#5c636a';
-                    ctx.fillRect(px + 1, py + 5, 14, 9);
-                    ctx.fillStyle = '#cd7f32'; // copper gear/trim
-                    ctx.fillRect(px + 2, py + 6, 4, 4);
-                    ctx.fillStyle = flicker ? '#ffd166' : '#ff6d00';
-                    ctx.fillRect(px + 9, py + 9, 4, 4);
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px + 1, py - 2, 3, 7);
-                    ctx.fillRect(px + 12, py - 1, 3, 6);
-                    ctx.fillStyle = `rgba(225, 232, 240, ${(0.6 - puff * 0.05).toFixed(2)})`;
-                    ctx.fillRect(px + 1, py - 4 - Math.floor(puff), 3, 2);
-                } else if (race === RaceId.ORC) {
-                    // Smokey War-Cart Foundry with Iron Anvil
-                    ctx.fillStyle = '#2d241f';
-                    ctx.fillRect(px + 1, py + 4, 14, 11);
-                    ctx.fillStyle = '#5c3a21';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px + 4, py + 9, 5, 4);
-                    ctx.fillStyle = flicker ? '#ff9f1c' : '#e63946';
-                    ctx.fillRect(px + 10, py + 9, 3, 3);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 12, py + 2, 2, 3);
-                } else {
-                    // Human Red-Brick Clockwork Workshop
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px + 1, py + 4, 14, 11);
-                    ctx.fillStyle = '#9b4f3d';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#495057';
-                    ctx.fillRect(px + 1, py + 2, 14, 3);
-                    ctx.fillStyle = '#ffd166'; // brass gear sign
-                    ctx.fillRect(px + 6, py + 6, 4, 4);
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px + 11, py - 2, 3, 6);
-                    ctx.fillStyle = `rgba(225, 232, 240, ${(0.55 - puff * 0.05).toFixed(2)})`;
-                    ctx.fillRect(px + 11, py - 4 - Math.floor(puff), 2, 2);
-                }
-                break;
-            }
-
-            case BuildingType.HARBOR: {
-                // Timber dock piers extending toward water
-                ctx.fillStyle = '#5c3d28';
-                ctx.fillRect(px + 1, py + 9, 14, 5);
-                ctx.fillStyle = '#8d5524';
-                ctx.fillRect(px + 2, py + 10, 12, 3);
-                if (race === RaceId.ELF) {
-                    ctx.fillStyle = '#f4f1de';
-                    ctx.fillRect(px + 3, py + 3, 4, 8);
-                    ctx.fillStyle = '#2ec4b6';
-                    ctx.fillRect(px + 7, py + 5, 6, 4);
-                } else if (race === RaceId.DWARF) {
-                    ctx.fillStyle = '#495057';
-                    ctx.fillRect(px + 2, py + 4, 12, 6);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 5, py + 5, 6, 3);
-                } else if (race === RaceId.ORC) {
-                    ctx.fillStyle = '#6b4226';
-                    ctx.fillRect(px + 3, py + 4, 10, 6);
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(px + 6, py + 1, 5, 4);
-                } else {
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 4, py + 2, 5, 6);
-                    ctx.fillStyle = '#3a86ff';
-                    ctx.fillRect(px + 9, py + 3, 4, 2);
-                }
-                break;
-            }
-
-            case BuildingType.WALL: {
-                if (race === RaceId.ELF) {
-                    // Living Thorned Emerald Hedge Barrier
-                    ctx.fillStyle = '#144532';
-                    ctx.fillRect(px, py + 5, 16, 9);
-                    ctx.fillStyle = '#2d9b72';
-                    ctx.fillRect(px + 1, py + 6, 14, 7);
-                    ctx.fillStyle = '#74d6a8';
-                    ctx.fillRect(px + 2, py + 5, 5, 2);
-                    ctx.fillRect(px + 9, py + 5, 5, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Interlocking Heavy Granite Wall
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px, py + 4, 16, 10);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 1, py + 5, 14, 8);
-                    ctx.fillStyle = '#cd7f32';
-                    ctx.fillRect(px + 1, py + 8, 14, 1);
-                } else if (race === RaceId.ORC) {
-                    // Jagged Crimson Palisade Spikes
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px, py + 6, 16, 8);
-                    ctx.fillStyle = '#6b4226';
-                    ctx.fillRect(px + 1, py + 4, 3, 10);
-                    ctx.fillRect(px + 6, py + 3, 4, 11);
-                    ctx.fillRect(px + 12, py + 4, 3, 10);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 2, py + 2, 1, 2);
-                    ctx.fillRect(px + 7, py + 1, 2, 2);
-                    ctx.fillRect(px + 13, py + 2, 1, 2);
-                } else {
-                    // Human Crenellated Stone Rampart
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px, py + 5, 16, 9);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px + 1, py + 6, 14, 7);
-                    ctx.fillStyle = '#dee2e6';
-                    ctx.fillRect(px + 1, py + 3, 3, 3);
-                    ctx.fillRect(px + 6, py + 3, 4, 3);
-                    ctx.fillRect(px + 12, py + 3, 3, 3);
-                }
-                break;
-            }
-
-            case BuildingType.ACADEMY: {
-                if (race === RaceId.ELF) {
-                    // White-Marble Starlight Observatory Dome
-                    ctx.fillStyle = '#144532';
-                    ctx.fillRect(px + 2, py + 4, 12, 11);
-                    ctx.fillStyle = '#f4f1de';
-                    ctx.fillRect(px + 3, py + 5, 10, 9);
-                    ctx.fillStyle = '#48bfe3';
-                    ctx.fillRect(px + 3, py + 1, 10, 5);
-                    ctx.fillRect(px + 5, py - 1, 6, 2);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 7, py - 3, 2, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Brass Gear Engineering Hall
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px + 1, py + 4, 14, 11);
-                    ctx.fillStyle = '#8d99ae';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 5, py + 2, 6, 6);
-                    ctx.fillStyle = '#cd7f32';
-                    ctx.fillRect(px + 6, py + 3, 4, 4);
-                } else if (race === RaceId.ORC) {
-                    // Shaman Bone-Lore Hut with Glowing Crystal
-                    ctx.fillStyle = '#2d241f';
-                    ctx.fillRect(px + 2, py + 5, 12, 10);
-                    ctx.fillStyle = '#7f5539';
-                    ctx.fillRect(px + 3, py + 6, 10, 8);
-                    ctx.fillStyle = '#c77dff';
-                    ctx.fillRect(px + 6, py + 1, 4, 5);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 2, py + 2, 2, 3);
-                    ctx.fillRect(px + 12, py + 2, 2, 3);
-                } else {
-                    // Human Clocktower Academy
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 3, py + 1, 10, 14);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 4, py + 2, 8, 12);
-                    ctx.fillStyle = '#3a86ff';
-                    ctx.fillRect(px + 2, py - 1, 12, 3);
-                    ctx.fillStyle = '#ffd166'; // round clock face
-                    ctx.fillRect(px + 6, py + 4, 4, 4);
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 8, py + 5, 1, 2);
-                }
-                break;
-            }
-
-            case BuildingType.WONDER: {
-                const pulseCol = Math.sin(elapsedTime * 5) > 0 ? '#caf0f8' : '#72efdd';
-                // Ambient radiant ground halo for every race's Wonder!
-                ctx.fillStyle = race === RaceId.ORC ? 'rgba(230, 57, 70, 0.24)' : 'rgba(114, 239, 221, 0.24)';
-                ctx.fillRect(px - 3, py - 2, 22, 18);
-                if (race === RaceId.ELF) {
-                    // Great Starlight World-Tree Monument
-                    ctx.fillStyle = '#5c4033';
-                    ctx.fillRect(px + 5, py + 3, 6, 12);
-                    ctx.fillStyle = '#2d9b72';
-                    ctx.fillRect(px - 2, py - 7, 20, 11);
-                    ctx.fillRect(px + 1, py - 12, 14, 6);
-                    ctx.fillStyle = pulseCol;
-                    ctx.fillRect(px + 2, py - 9, 3, 3);
-                    ctx.fillRect(px + 11, py - 8, 3, 3);
-                    ctx.fillRect(px + 6, py - 15, 4, 4);
-                } else if (race === RaceId.DWARF) {
-                    // Volcanic Plasma Reactor Bastion
-                    ctx.fillStyle = '#1f2328';
-                    ctx.fillRect(px - 1, py - 3, 18, 18);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 1, py - 1, 14, 14);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 2, py - 6, 12, 3);
-                    ctx.fillStyle = pulseCol;
-                    ctx.fillRect(px + 5, py + 2, 6, 8);
-                    ctx.fillRect(px + 6, py - 10, 4, 5);
-                } else if (race === RaceId.ORC) {
-                    // Blood-Crystal Obelisk Spire
-                    ctx.fillStyle = '#2d0608';
-                    ctx.fillRect(px + 3, py - 9, 10, 24);
-                    ctx.fillStyle = '#9b2226';
-                    ctx.fillRect(px + 5, py - 7, 6, 20);
-                    ctx.fillStyle = Math.sin(elapsedTime * 6) > 0 ? '#ff595e' : '#ffd166';
-                    ctx.fillRect(px + 6, py - 14, 4, 7);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px, py + 5, 3, 6);
-                    ctx.fillRect(px + 13, py + 5, 3, 6);
-                } else {
-                    // Human Aether Sun-Spire Citadel
-                    ctx.fillStyle = '#1b263b';
-                    ctx.fillRect(px + 2, py - 5, 12, 20);
-                    ctx.fillStyle = '#e0e1dd';
-                    ctx.fillRect(px + 3, py - 4, 10, 18);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 1, py - 6, 14, 3);
-                    ctx.fillStyle = pulseCol;
-                    ctx.fillRect(px + 6, py - 15, 4, 9);
-                    ctx.fillRect(px + 4, py - 13, 8, 3);
-                }
-                break;
-            }
-
-            case BuildingType.CAMPFIRE: {
-                if (race === RaceId.ELF) {
-                    // Whispering Mossy Stone Circle with Glowing Spirit Wisps
-                    ctx.fillStyle = '#2d6a4f';
-                    ctx.fillRect(px + 2, py + 6, 12, 7);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px + 2, py + 7, 2, 4);
-                    ctx.fillRect(px + 12, py + 7, 2, 4);
-                    ctx.fillRect(px + 6, py + 11, 4, 2);
-                    ctx.fillStyle = Math.sin(elapsedTime * 5) > 0 ? '#72efdd' : '#b7e4c7';
-                    ctx.fillRect(px + 6, py + 5, 4, 4);
-                } else if (race === RaceId.DWARF) {
-                    // Rune-Carved Cavern Brazier & Coal Bowl
-                    ctx.fillStyle = '#343a40';
-                    ctx.fillRect(px + 3, py + 8, 10, 5);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 4, py + 9, 8, 3);
-                    ctx.fillStyle = flicker ? '#ffd166' : '#ff6d00';
-                    ctx.fillRect(px + 5, py + 5, 6, 4);
-                } else if (race === RaceId.ORC) {
-                    // Primal War-Drum & Tribal Bonfire
-                    ctx.fillStyle = '#5c3d28';
-                    ctx.fillRect(px + 2, py + 9, 5, 4);
-                    ctx.fillStyle = '#e9ecef';
-                    ctx.fillRect(px + 2, py + 8, 5, 2);
-                    ctx.fillStyle = flicker ? '#ffd166' : '#e63946';
-                    ctx.fillRect(px + 8, py + 5, 5, 6);
-                } else {
-                    // Human Storytelling Campfire with Log Benches
-                    ctx.fillStyle = '#6f4e37';
-                    ctx.fillRect(px + 2, py + 10, 4, 2);
-                    ctx.fillRect(px + 10, py + 10, 4, 2);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 5, py + 6, 6, 5);
-                    ctx.fillStyle = flicker ? '#fff3b0' : '#ff9f1c';
-                    ctx.fillRect(px + 6, py + 5, 4, 4);
-                }
-                break;
-            }
-
-            case BuildingType.LIBRARY: {
-                if (race === RaceId.ELF) {
-                    // Elder-Tree Scroll Archive
-                    ctx.fillStyle = '#5c4033';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#2d9b72';
-                    ctx.fillRect(px + 1, py + 2, 14, 4);
-                    ctx.fillStyle = '#f4f1de';
-                    ctx.fillRect(px + 4, py + 7, 8, 6);
-                    ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(px + 7, py + 8, 2, 3);
-                } else if (race === RaceId.DWARF) {
-                    // Carved Stone Rune Tablet Hall
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px + 1, py + 3, 14, 12);
-                    ctx.fillStyle = '#6c757d';
-                    ctx.fillRect(px + 2, py + 4, 12, 10);
-                    ctx.fillStyle = '#48bfe3';
-                    ctx.fillRect(px + 4, py + 6, 2, 6);
-                    ctx.fillRect(px + 7, py + 6, 2, 6);
-                    ctx.fillRect(px + 10, py + 6, 2, 6);
-                } else if (race === RaceId.ORC) {
-                    // Painted Bone-Lore Cave Hut
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(px + 1, py + 5, 14, 10);
-                    ctx.fillStyle = '#7f5539';
-                    ctx.fillRect(px + 2, py + 6, 12, 8);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 5, py + 3, 6, 3);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 4, py + 8, 8, 2);
-                } else {
-                    // Human Parchment Library with Blue Roof
-                    ctx.fillStyle = '#1b1613';
-                    ctx.fillRect(px + 1, py + 4, 14, 11);
-                    ctx.fillStyle = '#e6ccb2';
-                    ctx.fillRect(px + 2, py + 5, 12, 9);
-                    ctx.fillStyle = '#3a86ff';
-                    ctx.fillRect(px + 1, py + 1, 14, 4);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 6, py + 7, 4, 4);
-                }
-                break;
-            }
-
-            case BuildingType.MONUMENT: {
-                if (race === RaceId.ELF) {
-                    // Silver Moonlit Fountain Monument
-                    ctx.fillStyle = '#e9ecef';
-                    ctx.fillRect(px + 2, py + 9, 12, 5);
-                    ctx.fillStyle = '#48bfe3';
-                    ctx.fillRect(px + 4, py + 10, 8, 3);
-                    ctx.fillStyle = '#caf0f8';
-                    ctx.fillRect(px + 7, py + 3, 2, 7);
-                    ctx.fillRect(px + 5, py + 4, 6, 2);
-                } else if (race === RaceId.DWARF) {
-                    // Giant Ancestral Iron Hammer Statue
-                    ctx.fillStyle = '#495057';
-                    ctx.fillRect(px + 3, py + 11, 10, 4);
-                    ctx.fillStyle = '#8d99ae';
-                    ctx.fillRect(px + 7, py + 3, 2, 8);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 3, py, 10, 4);
-                } else if (race === RaceId.ORC) {
-                    // Towering Victory Skull Totem
-                    ctx.fillStyle = '#5c3d28';
-                    ctx.fillRect(px + 6, py + 2, 4, 12);
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 5, py - 2, 6, 4);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 6, py - 1, 1, 1);
-                    ctx.fillRect(px + 9, py - 1, 1, 1);
-                } else {
-                    // Human Golden Knight Statue
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px + 3, py + 10, 10, 4);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 6, py + 2, 4, 8);
-                    ctx.fillRect(px + 5, py, 6, 3);
-                    ctx.fillStyle = '#e9ecef';
-                    ctx.fillRect(px + 10, py + 1, 1, 6);
-                }
-                break;
-            }
-
-            case BuildingType.PORTAL: {
-                const glow = Math.sin(elapsedTime * 6 + b.x) > 0 ? '#caf0f8' : (race === RaceId.ORC ? '#ff595e' : '#72efdd');
-                ctx.fillStyle = race === RaceId.ORC ? 'rgba(230, 57, 70, 0.25)' : 'rgba(114, 239, 221, 0.25)';
-                ctx.fillRect(px, py + 1, 16, 14);
-                ctx.fillStyle = race === RaceId.DWARF ? '#343a40' : race === RaceId.ELF ? '#e9ecef' : race === RaceId.ORC ? '#2d0608' : '#1b263b';
-                ctx.fillRect(px + 2, py + 1, 12, 13);
-                ctx.fillStyle = glow;
-                ctx.fillRect(px + 4, py + 3, 8, 9);
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(px + 6, py + 5, 4, 5);
-                break;
-            }
-
-            case BuildingType.CORRAL: {
-                // Closed 4-edge wooden livestock fence with hay trough & water bowl!
-                ctx.fillStyle = '#6c5a3b';
-                ctx.fillRect(px, py + 1, 16, 14);
-                ctx.fillStyle = '#7cb518'; // grass pasture floor
-                ctx.fillRect(px + 1, py + 2, 14, 12);
-                // Top & bottom fence rails (with small open gate on bottom)
-                ctx.fillStyle = '#3b2416';
-                ctx.fillRect(px, py, 16, 2);
-                ctx.fillRect(px, py + 13, 5, 2);
-                ctx.fillRect(px + 11, py + 13, 5, 2);
-                ctx.fillStyle = '#8d5524';
-                ctx.fillRect(px, py + 1, 16, 1);
-                ctx.fillRect(px, py + 1, 2, 13);
-                ctx.fillRect(px + 14, py + 1, 2, 13);
-                // Corner posts
-                ctx.fillStyle = '#5c3d28';
-                ctx.fillRect(px, py - 1, 2, 3);
-                ctx.fillRect(px + 14, py - 1, 2, 3);
-                ctx.fillRect(px, py + 12, 2, 3);
-                ctx.fillRect(px + 14, py + 12, 2, 3);
-                // Hay pile & water trough
-                ctx.fillStyle = '#e9c46a';
-                ctx.fillRect(px + 2, py + 3, 4, 3);
-                ctx.fillStyle = '#48bfe3';
-                ctx.fillRect(px + 10, py + 3, 3, 2);
-                break;
-            }
-
-            case BuildingType.WINDMILL: {
-                // Tall trapezoidal Windmill tower with 4 smooth rotating sail blades at 60fps!
-                ctx.fillStyle = '#2d1a10';
-                ctx.fillRect(px + 3, py - 2, 10, 17);
-                ctx.fillStyle = '#e6ccb2';
-                ctx.fillRect(px + 4, py - 1, 8, 15);
-                ctx.fillStyle = '#b5372e';
-                ctx.fillRect(px + 3, py - 5, 10, 4);
-                ctx.fillStyle = '#4a3222';
-                ctx.fillRect(px + 6, py + 9, 4, 5);
-                // Rotating wooden sails
-                ctx.save();
-                ctx.translate(px + 8, py - 1);
-                ctx.rotate(elapsedTime * 1.6 + b.x);
-                ctx.fillStyle = '#6f4e37';
-                ctx.fillRect(-10, -1, 20, 2);
-                ctx.fillRect(-1, -10, 2, 20);
-                ctx.fillStyle = '#f8f9fa';
-                ctx.fillRect(-9, 1, 6, 3);
-                ctx.fillRect(3, -4, 6, 3);
-                ctx.fillRect(1, 3, 3, 6);
-                ctx.fillRect(-4, -9, 3, 6);
-                ctx.restore();
-                break;
-            }
-
-            case BuildingType.NURSERY: {
-                // Sacred Elf Moon-Sapling Stone Planter with 3 glowing young trees
-                ctx.fillStyle = '#144532';
-                ctx.fillRect(px + 1, py + 4, 14, 11);
-                ctx.fillStyle = '#f4f1de';
-                ctx.fillRect(px + 2, py + 5, 12, 9);
-                ctx.fillStyle = '#2d6a4f';
-                ctx.fillRect(px + 3, py + 6, 10, 7);
-                // 3 glowing moonlit saplings
-                const sp = Math.sin(elapsedTime * 4 + b.x) > 0 ? '#caf0f8' : '#72efdd';
-                ctx.fillStyle = '#52b788';
-                ctx.fillRect(px + 4, py + 5, 2, 4);
-                ctx.fillRect(px + 7, py + 3, 2, 6);
-                ctx.fillRect(px + 10, py + 6, 2, 3);
-                ctx.fillStyle = sp;
-                ctx.fillRect(px + 4, py + 4, 2, 1);
-                ctx.fillRect(px + 7, py + 2, 2, 2);
-                ctx.fillRect(px + 10, py + 5, 2, 1);
-                break;
-            }
-
-            case BuildingType.TURRET: {
-                // 3-Tier Defense Turret: Catapult (T2-T3) -> Cannon (T4-T5) -> Plasma Tesla (T6)!
-                ctx.fillStyle = '#1e2430';
-                ctx.fillRect(px + 2, py + 4, 12, 11);
-                ctx.fillStyle = v.techLevel >= 5 ? '#495057' : '#6c757d';
-                ctx.fillRect(px + 3, py + 5, 10, 9);
-                if (v.techLevel >= 6) {
-                    // Plasma Tesla Coil
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 6, py - 4, 4, 9);
-                    ctx.fillStyle = Math.sin(elapsedTime * 8) > 0 ? '#ffffff' : '#72efdd';
-                    ctx.fillRect(px + 5, py - 7, 6, 4);
-                } else if (v.techLevel >= 4) {
-                    // Iron Cannon Bastion
-                    ctx.fillStyle = '#cd7f32';
-                    ctx.fillRect(px + 3, py + 3, 10, 3);
-                    ctx.fillStyle = '#212529';
-                    ctx.fillRect(px + 5, py - 1, 11, 4);
-                    ctx.fillStyle = '#ff9f1c';
-                    ctx.fillRect(px + 15, py, 2, 2);
-                } else {
-                    // Wooden Catapult
-                    ctx.fillStyle = '#6f4e37';
-                    ctx.fillRect(px + 2, py + 2, 12, 3);
-                    ctx.fillRect(px + 6, py - 2, 4, 5);
-                    ctx.fillStyle = '#ced4da';
-                    ctx.fillRect(px + 6, py - 4, 3, 3);
-                }
-                break;
-            }
-            case BuildingType.WOOD_HUT: {
-                ctx.fillStyle = '#2f1f14'; ctx.fillRect(px + 2, py + 6, 12, 9);
-                ctx.fillStyle = '#8d6e63'; ctx.fillRect(px + 3, py + 7, 10, 7);
-                ctx.fillStyle = '#5c4033'; ctx.fillRect(px + 1, py + 3, 14, 5);
-                ctx.fillStyle = '#b07d4f'; ctx.fillRect(px + 10, py + 11, 5, 3);
-                break;
-            }
-            case BuildingType.HUNTER_POST: {
-                ctx.fillStyle = '#2f1f14'; ctx.fillRect(px + 2, py + 5, 11, 10);
-                ctx.fillStyle = '#a47148'; ctx.fillRect(px + 3, py + 6, 9, 8);
-                ctx.fillStyle = '#6f4518'; ctx.fillRect(px + 1, py + 2, 13, 4);
-                ctx.fillStyle = '#e63946'; ctx.fillRect(px + 12, py + 7, 3, 5);
-                break;
-            }
-            case BuildingType.TOTEM: {
-                ctx.fillStyle = '#2d1c10'; ctx.fillRect(px + 6, py - 2, 4, 17);
-                ctx.fillStyle = '#7f4f24'; ctx.fillRect(px + 7, py - 1, 2, 15);
-                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 5, py + 1, 6, 2);
-                ctx.fillStyle = '#72efdd'; ctx.fillRect(px + 6, py + 5, 4, 2);
-                break;
-            }
-            case BuildingType.SCOUT_POST: {
-                ctx.fillStyle = '#263826'; ctx.fillRect(px + 2, py + 5, 12, 10);
-                ctx.fillStyle = '#588157'; ctx.fillRect(px + 3, py + 6, 10, 8);
-                ctx.fillStyle = '#dad7cd'; ctx.fillRect(px + 1, py + 2, 14, 4);
-                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 11, py - 4, 1, 7);
-                ctx.fillRect(px + 12, py - 4, 4, 3);
-                break;
-            }
-            case BuildingType.GRANARY: {
-                ctx.fillStyle = '#3b2416'; ctx.fillRect(px + 2, py + 3, 12, 12);
-                ctx.fillStyle = '#ddb892'; ctx.fillRect(px + 3, py + 4, 10, 10);
-                ctx.fillStyle = '#b08968'; ctx.fillRect(px + 1, py + 1, 14, 4);
-                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 5, py + 8, 6, 2);
-                break;
-            }
-            case BuildingType.QUARRY: {
-                ctx.fillStyle = '#2b3035'; ctx.fillRect(px + 1, py + 6, 14, 9);
-                ctx.fillStyle = '#6c757d'; ctx.fillRect(px + 2, py + 7, 12, 7);
-                ctx.fillStyle = '#adb5bd'; ctx.fillRect(px + 3, py + 5, 5, 4);
-                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 9, py + 9, 3, 2);
-                break;
-            }
-            case BuildingType.SMITHY: {
-                ctx.fillStyle = '#1e2226'; ctx.fillRect(px + 1, py + 5, 14, 10);
-                ctx.fillStyle = '#495057'; ctx.fillRect(px + 2, py + 6, 12, 8);
-                ctx.fillStyle = '#e85d04'; ctx.fillRect(px + 4, py + 9, 4, 4);
-                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 5, py + 10, 2, 2);
-                ctx.fillStyle = '#343a40'; ctx.fillRect(px + 10, py - 2, 3, 7);
-                break;
-            }
-            case BuildingType.GUILD_HALL: {
-                ctx.fillStyle = '#2d261a'; ctx.fillRect(px + 1, py + 3, 14, 12);
-                ctx.fillStyle = '#f4f1de'; ctx.fillRect(px + 2, py + 4, 12, 10);
-                ctx.fillStyle = '#c9a227'; ctx.fillRect(px, py + 1, 16, 4);
-                ctx.fillStyle = v.color; ctx.fillRect(px + 6, py + 8, 4, 6);
-                break;
-            }
-            case BuildingType.OBSERVATORY: {
-                ctx.fillStyle = '#1b263b'; ctx.fillRect(px + 2, py + 5, 12, 10);
-                ctx.fillStyle = '#e9ecef'; ctx.fillRect(px + 3, py + 6, 10, 8);
-                ctx.fillStyle = '#3a86ff'; ctx.fillRect(px + 3, py, 10, 6);
-                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 9, py - 3, 5, 2);
-                break;
-            }
-            case BuildingType.FOUNDRY: {
-                ctx.fillStyle = '#161a1d'; ctx.fillRect(px + 1, py + 4, 14, 11);
-                ctx.fillStyle = '#343a40'; ctx.fillRect(px + 2, py + 5, 12, 9);
-                ctx.fillStyle = '#f77f00'; ctx.fillRect(px + 4, py + 8, 5, 4);
-                ctx.fillStyle = '#495057'; ctx.fillRect(px + 10, py - 5, 3, 10);
-                ctx.fillStyle = '#ced4da'; ctx.fillRect(px + 9, py - 7, 4, 2);
-                break;
-            }
-            case BuildingType.POWER_PLANT: {
-                ctx.fillStyle = '#182428'; ctx.fillRect(px + 1, py + 4, 14, 11);
-                ctx.fillStyle = '#4a5759'; ctx.fillRect(px + 2, py + 5, 12, 9);
-                ctx.fillStyle = Math.sin(elapsedTime * 6) > 0 ? '#72efdd' : '#48bfe3';
-                ctx.fillRect(px + 4, py - 3, 3, 8);
-                ctx.fillRect(px + 9, py - 3, 3, 8);
-                break;
-            }
-            case BuildingType.HOSPITAL: {
-                ctx.fillStyle = '#2b2d42'; ctx.fillRect(px + 2, py + 4, 12, 11);
-                ctx.fillStyle = '#f8f9fa'; ctx.fillRect(px + 3, py + 5, 10, 9);
-                ctx.fillStyle = '#e63946';
-                ctx.fillRect(px + 7, py + 6, 2, 6);
-                ctx.fillRect(px + 5, py + 8, 6, 2);
-                break;
-            }
-            case BuildingType.SOLAR_SPIRE: {
-                ctx.fillStyle = '#1e2c3a'; ctx.fillRect(px + 4, py + 6, 8, 9);
-                ctx.fillStyle = '#f8f9fa'; ctx.fillRect(px + 5, py - 2, 6, 15);
-                ctx.fillStyle = '#ffd166'; ctx.fillRect(px + 6, py - 6, 4, 5);
-                ctx.fillStyle = '#fff3b0'; ctx.fillRect(px + 7, py - 8, 2, 3);
-                break;
-            }
-            case BuildingType.QUANTUM_CORE: {
-                ctx.fillStyle = '#0d1b2a'; ctx.fillRect(px + 1, py + 3, 14, 12);
-                ctx.fillStyle = '#1d3557'; ctx.fillRect(px + 2, py + 4, 12, 10);
-                ctx.fillStyle = Math.sin(elapsedTime * 7) > 0 ? '#ffffff' : '#48bfe3';
-                ctx.fillRect(px + 5, py - 2, 6, 9);
-                ctx.fillStyle = '#72efdd'; ctx.fillRect(px + 3, py + 6, 10, 2);
-                break;
-            }
-            case BuildingType.SHIELD_DOME: {
-                ctx.fillStyle = '#162c36'; ctx.fillRect(px + 2, py + 7, 12, 8);
-                ctx.fillStyle = 'rgba(114, 239, 221, 0.42)';
-                ctx.fillRect(px + 1, py + 1, 14, 11);
-                ctx.fillRect(px + 3, py - 2, 10, 4);
-                ctx.fillStyle = '#e0fbfc'; ctx.fillRect(px + 4, py, 3, 2);
-                break;
-            }
-            case BuildingType.FISHING_HUT: {
-                // Wooden pier hut extending out over water with fishing pole & bobber
-                ctx.fillStyle = '#3b2416'; ctx.fillRect(px + 2, py + 10, 2, 5); ctx.fillRect(px + 12, py + 10, 2, 5);
-                ctx.fillStyle = '#8d5524'; ctx.fillRect(px + 1, py + 9, 14, 3);
-                ctx.fillStyle = '#b07d4f'; ctx.fillRect(px + 3, py + 4, 10, 6);
-                ctx.fillStyle = '#2a6f97'; ctx.fillRect(px + 2, py + 1, 12, 4);
-                ctx.fillStyle = '#e9ecef'; ctx.fillRect(px + 12, py + 5, 4, 1);
-                ctx.fillStyle = '#ff595e'; ctx.fillRect(px + 15, py + 9, 2, 2);
-                break;
-            }
-            case BuildingType.BRIDGE: {
-                const ts = this.world.tileSize;
-                const bx = b.x;
-                const by = b.y;
-                const isBridgeAt = (tx, ty) => {
-                    const t = this.world.getTile(tx, ty);
-                    if (!t) return false;
-                    return Boolean(t.hasStilts || v.getBuildingAt?.(tx, ty)?.type === BuildingType.BRIDGE);
-                };
-                const isLandAt = (tx, ty) => Boolean(this.world.getTile(tx, ty)?.isLand());
-                const nB = isBridgeAt(bx, by - 1);
-                const sB = isBridgeAt(bx, by + 1);
-                const eB = isBridgeAt(bx + 1, by);
-                const wB = isBridgeAt(bx - 1, by);
-                const nL = isLandAt(bx, by - 1);
-                const sL = isLandAt(bx, by + 1);
-                const eL = isLandAt(bx + 1, by);
-                const wL = isLandAt(bx - 1, by);
-                const vScore = (nB ? 2 : 0) + (sB ? 2 : 0) + (nL ? 1 : 0) + (sL ? 1 : 0);
-                const hScore = (eB ? 2 : 0) + (wB ? 2 : 0) + (eL ? 1 : 0) + (wL ? 1 : 0);
-                const vertical = vScore > hScore;
-                const isStone = v.techLevel >= 3;
-
-                if (vertical) {
-                    // Vertical bridge (North-South planks & side rails)
-                    if (isStone) {
-                        ctx.fillStyle = '#495057'; ctx.fillRect(px + 3, py, 10, ts);
-                        ctx.fillStyle = '#adb5bd'; ctx.fillRect(px + 4, py, 8, ts);
-                        ctx.fillStyle = '#dee2e6'; ctx.fillRect(px + 3, py, 2, ts); ctx.fillRect(px + 11, py, 2, ts);
-                    } else {
-                        ctx.fillStyle = '#3b2416'; ctx.fillRect(px + 4, py, 8, ts);
-                        ctx.fillStyle = '#a47148'; ctx.fillRect(px + 5, py, 6, ts);
-                        ctx.fillStyle = '#6f4518';
-                        ctx.fillRect(px + 5, py + 3, 6, 1);
-                        ctx.fillRect(px + 5, py + 7, 6, 1);
-                        ctx.fillRect(px + 5, py + 11, 6, 1);
-                    }
-                } else {
-                    // Horizontal bridge (East-West planks & rails)
-                    if (isStone) {
-                        ctx.fillStyle = '#495057'; ctx.fillRect(px, py + 3, ts, 10);
-                        ctx.fillStyle = '#adb5bd'; ctx.fillRect(px, py + 4, ts, 8);
-                        ctx.fillStyle = '#dee2e6'; ctx.fillRect(px, py + 3, ts, 2); ctx.fillRect(px, py + 11, ts, 2);
-                    } else {
-                        ctx.fillStyle = '#3b2416'; ctx.fillRect(px, py + 4, ts, 8);
-                        ctx.fillStyle = '#a47148'; ctx.fillRect(px, py + 5, ts, 6);
-                        ctx.fillStyle = '#6f4518';
-                        ctx.fillRect(px + 3, py + 5, 1, 6);
-                        ctx.fillRect(px + 7, py + 5, 1, 6);
-                        ctx.fillRect(px + 11, py + 5, 1, 6);
-                    }
-                }
-                break;
-            }
-            default: {
-                // Clean Renaissance-styled architectural fallback for all 52 new v17.0 functional buildings
-                const def = BUILDING_DEFS[b.type];
-                const wall = def?.primaryColor || arch.wall || '#e6ccb2';
-                const roof = def?.roofColor || arch.roof || '#9b2226';
-                ctx.fillStyle = '#1b1d24';
-                ctx.fillRect(px + 1, py + 4, 14, 11);
-                ctx.fillStyle = wall;
-                ctx.fillRect(px + 2, py + 5, 12, 9);
-                ctx.fillStyle = 'rgba(0,0,0,0.18)';
-                ctx.fillRect(px + 9, py + 5, 5, 9); // top-left sunlit right-side shade
-                // Pitched tiled roof with trim & sunlit left slope
-                ctx.fillStyle = '#1b1d24';
-                ctx.fillRect(px, py + 1, 16, 5);
-                ctx.fillRect(px + 2, py - 1, 12, 3);
-                ctx.fillStyle = roof;
-                ctx.fillRect(px + 1, py + 2, 14, 3);
-                ctx.fillRect(px + 3, py, 10, 2);
-                ctx.fillStyle = 'rgba(255,250,225,0.22)';
-                ctx.fillRect(px + 1, py + 2, 7, 1);
-                ctx.fillStyle = '#2b201b';
-                ctx.fillRect(px + 6, py + 10, 4, 4); // arched doorway
-                ctx.fillStyle = winColor;
-                ctx.fillRect(px + 3, py + 7, 2, 2);
-                ctx.fillRect(px + 11, py + 7, 2, 2);
-                break;
-            }
-        }
-    }
-
-    _drawVessels(ctx, ai, elapsedTime = 0) {
-        if (!ai?.vessels || ai.vessels.length === 0) return;
-        const ts = this.world.tileSize;
-        for (const s of ai.vessels) {
-            const spec = VESSEL_SPECS[s.race] || VESSEL_SPECS.human;
-            const bob = Math.sin(elapsedTime * 3.8 + s.id * 1.7) * 1.0;
-            const sx = Math.round(s.x * ts);
-            const sy = Math.round(s.y * ts + bob);
-            const f = s.facing >= 0 ? 1 : -1;
-
-            if (s.isLarge) {
-                // GRAND Ocean Galleon / Explorer Ship (~46x34 px, 3 masts, 2-deck stern castle, 5 cannon ports & crew!)
-                if (s.state === 'outbound' || s.state === 'returning') {
-                    ctx.fillStyle = 'rgba(224, 247, 250, 0.52)';
-                    ctx.fillRect(sx - f * 22, sy + 5, 11, 2);
-                    ctx.fillRect(sx - f * 29, sy + 7, 7, 1);
-                    ctx.fillRect(sx - f * 25, sy + 2, 6, 1);
-                }
-                // Heavy deep-water hull shadow
-                ctx.fillStyle = 'rgba(8, 22, 42, 0.45)';
-                ctx.fillRect(sx - 20, sy + 6, 40, 5);
-                // Multi-deck armored wooden/iron hull (3 tiers)
-                ctx.fillStyle = spec.hullDark;
-                ctx.fillRect(sx - 19, sy + 1, 38, 6);
-                ctx.fillRect(sx - 22, sy - 3, 44, 5);
-                ctx.fillStyle = spec.hull;
-                ctx.fillRect(sx - 18, sy, 36, 5);
-                ctx.fillRect(sx - 21, sy - 3, 42, 3);
-                // Raised 2-story stern quarterdeck castle + ornate bowsprit figurehead
-                const sternX = f > 0 ? sx - 21 : sx + 11;
-                ctx.fillStyle = spec.hullDark;
-                ctx.fillRect(sternX, sy - 9, 10, 6);
-                ctx.fillStyle = spec.hull;
-                ctx.fillRect(sternX + 1, sy - 8, 8, 5);
-                ctx.fillStyle = '#ffe066'; // glowing stern cabin windows
-                ctx.fillRect(sternX + 2, sy - 6, 2, 2);
-                ctx.fillRect(sternX + 6, sy - 6, 2, 2);
-                // Gilded deck trim & long bowsprit spar
-                ctx.fillStyle = spec.trim;
-                ctx.fillRect(sx - 20, sy - 3, 40, 1);
-                ctx.fillRect(sx + f * 21, sy - 5, 6 * f, 2);
-                ctx.fillRect(sx + f * 25, sy - 7, 2 * f, 2);
-                // 5 cannon ports along lower gun deck
-                ctx.fillStyle = '#181a20';
-                for (let cp = -14; cp <= 14; cp += 7) {
-                    ctx.fillRect(sx + cp, sy + 2, 2, 2);
-                }
-                // 3 tall masts & billowing multi-tier Renaissance sails!
-                const masts = [
-                    { x: sx - f * 10, h: 12, w: 6 },
-                    { x: sx,          h: 16, w: 8 },
-                    { x: sx + f * 10, h: 11, w: 6 },
-                ];
-                const sailColor = s.kind === 'expedition' ? '#ffd166' : spec.sail;
-                for (let mi = 0; mi < masts.length; mi++) {
-                    const m = masts[mi];
-                    ctx.fillStyle = '#3b2416';
-                    ctx.fillRect(m.x, sy - m.h - 5, 2, m.h + 5);
-                    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-                    ctx.fillRect(m.x + (f > 0 ? 2 : -m.w - 1), sy - m.h - 3, m.w, m.h - 2);
-                    ctx.fillStyle = sailColor;
-                    ctx.fillRect(m.x + (f > 0 ? 1 : -m.w), sy - m.h - 4, m.w, m.h - 2);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(m.x + (f > 0 ? 2 : -m.w + 2), sy - m.h - 3, 2, m.h - 4);
-                    if (mi === 1) {
-                        // Faction emblem stripe on main center sail!
-                        ctx.fillStyle = spec.trim;
-                        ctx.fillRect(m.x + (f > 0 ? 3 : -m.w + 3), sy - Math.floor(m.h * 0.6) - 3, 3, 3);
-                    }
-                }
-                // Crimson pioneer pennant on main masthead
-                if (s.kind === 'expedition') {
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(sx - f * 6, sy - 22, 6, 3);
-                }
-                // Visible crew head silhouettes on deck
-                const crewDots = Math.min(8, s.passengers.length);
-                for (let ci = 0; ci < crewDots; ci++) {
-                    ctx.fillStyle = ci === 0 ? '#ffd166' : '#f4e0c8';
-                    ctx.fillRect(sx - 14 + ci * 4, sy - 5, 2, 2);
-                }
-                // Crisp boarding progress badge (e.g. 7/10) while moored awaiting full 10-crew expedition!
-                if (s.state === 'boarding') {
-                    ctx.fillStyle = 'rgba(15, 20, 28, 0.88)';
-                    ctx.fillRect(sx - 14, sy - 32, 28, 10);
-                    ctx.fillStyle = s.readyToSail() ? '#80ed99' : '#ffd166';
-                    ctx.font = 'bold 8px monospace';
-                    ctx.textAlign = 'center';
-                    ctx.fillText(`${s.passengers.length}/${s.minCrew}`, sx, sy - 24);
-                    ctx.textAlign = 'left';
-                }
-            } else {
-                // Crisp balanced Fishing / Scout Skiff (~18x13 px, curved 2-layer hull, triangular sail, oars & fish gleam)
-                if (s.state !== 'docked') {
-                    ctx.fillStyle = 'rgba(224, 247, 250, 0.5)';
-                    ctx.fillRect(sx - f * 10, sy + 2, 5, 1);
-                }
-                ctx.fillStyle = 'rgba(8, 22, 42, 0.34)';
-                ctx.fillRect(sx - 8, sy + 3, 16, 3);
-                ctx.fillStyle = spec.hullDark;
-                ctx.fillRect(sx - 8, sy, 16, 4);
-                ctx.fillRect(sx - 9, sy - 1, 18, 2);
-                ctx.fillStyle = spec.hull;
-                ctx.fillRect(sx - 7, sy, 14, 3);
-                ctx.fillStyle = spec.trim;
-                ctx.fillRect(sx + f * 7, sy - 2, 2, 2);
-                // Mast & triangular billowing sail
-                ctx.fillStyle = '#3b2416';
-                ctx.fillRect(sx, sy - 9, 1, 9);
-                ctx.fillStyle = spec.sail;
-                ctx.fillRect(sx + (f > 0 ? 1 : -5), sy - 8, 4, 6);
-                ctx.fillRect(sx + (f > 0 ? 5 : -6), sy - 5, 1, 3);
-                // Tiny fisher silhouette & silver catch gleam on return
-                ctx.fillStyle = '#f4e0c8';
-                ctx.fillRect(sx - f * 3, sy - 3, 2, 2);
-                if (s.state === 'returning') {
-                    ctx.fillStyle = '#72efdd';
-                    ctx.fillRect(sx - f * 6, sy - 1, 3, 2);
-                }
-            }
-        }
-    }
-
-    _drawEntities(ctx, ai, elapsedTime = 0, uiState = {}) {
+    _collectBuildings(pass, ai, elapsedTime, nightFactor) {
         const ts = this.world.tileSize;
         const bounds = this.camera.getVisibleBounds();
-        const visible = [];
+        const sprites = this.buildingSprites;
+        sprites.beginFrame(elapsedTime, nightFactor > 0.2, this._spriteLod());
+        const world = this.world;
+        for (let i = 0; i < ai.villages.length; i++) {
+            const v = ai.villages[i];
+            for (let j = 0; j < v.buildings.length; j++) {
+                const b = v.buildings[j];
+                const f = getFootprint(b);
+                const px = b.x * ts;
+                const py = b.y * ts;
+                // Cull on the footprint plus the tallest sprites' reach above it (towers: 3 tiles)
+                if (px + f.w * ts < bounds.left || px > bounds.right || py + f.h * ts < bounds.top || py - 3 * ts > bounds.bottom) continue;
+                const e = sprites.entry(b, v, world);
+                if (e) pass.addSprite(e, px, py, footprintSortY(b.y, ts, f.h));
+            }
+        }
+    }
 
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    /** Siege capture progress ring around a town hall being captured (above the world pass). */
+    _drawCaptureRings(ctx, ai) {
+        const ts = this.world.tileSize;
+        for (let i = 0; i < ai.villages.length; i++) {
+            const v = ai.villages[i];
+            if (!((v.captureProgress || 0) > 1)) continue;
+            const hall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
+            if (!hall) continue;
+            const f = getFootprint(hall);
+            const cx = (hall.x + f.w / 2) * ts;
+            const cy = (hall.y + f.h / 2) * ts;
+            const r = Math.max(f.w, f.h) * ts * 0.5 + 5;
+            const pct = Math.min(1, v.captureProgress / 100);
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+            ctx.strokeStyle = '#ff595e';
+            ctx.lineWidth = 2.4;
+            ctx.stroke();
+            ctx.fillStyle = 'rgba(0,0,0,0.65)';
+            ctx.fillRect(cx - 10, cy - r - 8, 20, 4);
+            ctx.fillStyle = '#ff595e';
+            ctx.fillRect(cx - 9, cy - r - 7, Math.round(18 * pct), 2);
+        }
+    }
+
+    _collectVessels(pass, ai, elapsedTime = 0) {
+        if (!ai?.vessels || ai.vessels.length === 0) return;
+        this._vesselTime = elapsedTime;
+        this._vesselAi = ai;
+        const ts = this.world.tileSize;
+        const bounds = this.camera.getVisibleBounds();
+        for (const s of ai.vessels) {
+            const vx = s.x * ts;
+            const vy = s.y * ts;
+            const half = vesselHalfLength(s) + 8;
+            if (vx + half < bounds.left || vx - half > bounds.right || vy - 8 > bounds.bottom || vy + half * 1.2 < bounds.top) continue;
+            // Sort by the waterline (hull bottom)
+            pass.add(this.KIND_VESSEL, Math.round(vy) + (s.isLarge ? 7 : 4), s);
+        }
+    }
+
+    /** Effective zoom below which 32px-art sprites switch to their half-size LOD. */
+    _spriteLod() {
+        return this.camera.zoom * (this.dpr || 1) < CREATURE_LOD_ZOOM;
+    }
+
+    /** One vessel (atlas sprite: hull class, race colours, kingdom flag, deck crew); called by the world pass. */
+    _drawVessel(ctx, s) {
+        const ts = this.world.tileSize;
+        const elapsedTime = this._vesselTime;
+        const bob = Math.sin(elapsedTime * 3.8 + s.id * 1.7) * 1.0;
+        const sx = Math.round(s.x * ts);
+        const sy = Math.round(s.y * ts + bob);
+        const f = s.facing >= 0 ? 1 : -1;
+        const half = vesselHalfLength(s);
+        // Wake foam behind the stern while under way
+        if (s.state === 'outbound' || s.state === 'returning') {
+            ctx.fillStyle = 'rgba(224, 247, 250, 0.52)';
+            ctx.fillRect(sx - f * (half + 3) - (f < 0 ? 0 : 6), sy + 1, 6, 1);
+            ctx.fillRect(sx - f * (half + 9) - (f < 0 ? 0 : 5), sy + 2, 5, 1);
+            if (s.isLarge) ctx.fillRect(sx - f * (half + 6) - (f < 0 ? 0 : 4), sy - 1, 4, 1);
+        }
+        const village = s.villageId != null ? this._vesselAi?.getVillage?.(s.villageId) : null;
+        const ent = this.creatures.vesselEntry(s, village?.color ?? null, elapsedTime, this._spriteLod());
+        if (ent) drawAtlasSprite(ctx, ent, sx, sy);
+        // Crisp boarding progress badge (e.g. 7/10) while moored awaiting the crew
+        if (s.isLarge && s.state === 'boarding') {
+            ctx.fillStyle = 'rgba(15, 20, 28, 0.88)';
+            ctx.fillRect(sx - 14, sy - 40, 28, 10);
+            ctx.fillStyle = s.readyToSail() ? '#80ed99' : '#ffd166';
+            ctx.font = 'bold 8px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${s.passengers.length}/${s.minCrew}`, sx, sy - 32);
+            ctx.textAlign = 'left';
+        }
+    }
+
+    /**
+     * Updates smooth visual positions, culls, and queues every visible entity into the world pass.
+     * Name tags, HP bars and intent icons are drawn afterwards by _drawEntityOverlays (always on top).
+     */
+    _collectEntities(pass, ai, elapsedTime = 0, uiState = {}) {
+        const ts = this.world.tileSize;
+        const bounds = this.camera.getVisibleBounds();
+        const recs = this._entRecs;
+        let n = 0;
+        this._entAi = ai;
+        this._entTime = elapsedTime;
+        this._entHovered = uiState?.hoveredEntity ?? null;
+        this._entFocused = uiState?.followTarget ? uiState?.inspectedEntity ?? null : null;
+
         const nowTs = elapsedTime;
         const frameDt = Math.min(0.05, Math.max(0.008, this._lastInterpTime !== undefined ? (nowTs - this._lastInterpTime) : 0.016));
         this._lastInterpTime = nowTs;
         const blend = 1 - Math.exp(-frameDt * 12);
+        const people = this.people;
+        people.beginFrame(this, pass, recs, this._entCount, elapsedTime);
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
             if (e.onVesselId != null) continue; // Physically aboard a ship! (handles both null & undefined safely)
@@ -2803,250 +1245,297 @@ export class Renderer {
             if (wx < bounds.left - ts || wx > bounds.right + ts || wy < bounds.top - ts || wy > bounds.bottom + ts) {
                 continue;
             }
-            visible.push(e);
-            ctx.fillRect(wx - 4, wy + 2, 8, 2);
+            const civilized = e.raceDef?.isCivilized;
+            if (civilized && !e.isAlive()) {
+                people.noteDeath(e, elapsedTime);
+                continue;
+            }
+            let rec = recs[n];
+            if (!rec) rec = recs[n] = { e: null, wx: 0, wy: 0, bob: 0, lift: 0, pentry: null };
+            rec.e = e;
+            n++;
+            if (civilized) {
+                if (people.collect(this, pass, rec, ai, elapsedTime, this._entHovered, this._entFocused)) continue;
+            } else {
+                rec.lift = 0;
+            }
+            // Depth key: the feet (ties with a prop / building on the same tile resolve in front of it)
+            pass.add(this.KIND_ENTITY, Math.round(wy), rec);
+        }
+        for (let i = n; i < this._entCount; i++) recs[i].e = null;
+        this._entCount = n;
+        people.atlas.flushUploads();
+    }
+
+    /** One entity (contact shadow, sprite and attached effects); called by the world pass in depth order. */
+    _drawEntityBody(ctx, rec) {
+        const e = rec.e;
+        if (e.raceDef?.isCivilized) {
+            this.people.drawBody(this, ctx, rec);
+            return;
+        }
+        const ai = this._entAi;
+        const elapsedTime = this._entTime;
+        const hovered = this._entHovered;
+        const focused = this._entFocused;
+        const ts = this.world.tileSize;
+        const creatureSprite = !e.raceDef?.isCivilized && CreatureSprites.has(e.race);
+        if (!creatureSprite) {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+            ctx.fillRect(e.visualX * ts - 4, e.visualY * ts + 2, 8, 2);
+        }
+        const wx = Math.round(e.visualX * ts);
+        const wy = Math.round(e.visualY * ts);
+        const isMoving = e.path && e.path.length > 0;
+        const frame8 = Math.floor(elapsedTime * (isMoving ? 14 : 4.5) + e.id) % 8;
+        const bob = isMoving
+            ? (frame8 === 1 || frame8 === 2 || frame8 === 5 || frame8 === 6 ? -1 : 0)
+            : (frame8 === 1 || frame8 === 2 ? -1 : 0);
+        const step = isMoving ? (frame8 < 4 ? (frame8 === 0 ? 2 : 1) : (frame8 === 4 ? -2 : -1)) : 0;
+        const fighting = e.state === EntityState.DEFEND;
+        const lunge = fighting && Math.sin(elapsedTime * 15 + e.id) > 0.25 ? 2 : 0;
+        const swingPhase = Math.sin(elapsedTime * 11 + e.id);
+        const swingUp = swingPhase > 0;
+        const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
+        const onBridge = Boolean(onTile && onTile.hasStilts);
+        const isSwimming = Boolean(onTile && onTile.isWater() && !onBridge && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+        const isSailing = !creatureSprite && Boolean(onTile && onTile.isWater() && !onBridge && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+        rec.wx = wx;
+        rec.wy = wy;
+        rec.bob = bob;
+
+        // Subtle footstep dust puff when briskly moving on dry land
+        if (isMoving && !isSailing && !isSwimming && frame8 === 0 && onTile && (onTile.type === TileType.SAND || onTile.type === TileType.GRASS)) {
+            ctx.fillStyle = onTile.type === TileType.SAND ? 'rgba(240, 218, 152, 0.55)' : 'rgba(220, 232, 215, 0.42)';
+            ctx.fillRect(wx - e.facing * 4, wy + 2, 2, 2);
         }
 
-        const hovered = uiState?.hoveredEntity ?? null;
-        const focused = uiState?.followTarget ? uiState?.inspectedEntity ?? null : null;
+        // Crisp combat slash arc when actively swinging weapon
+        if (fighting && swingPhase > 0.45 && !isSailing) {
+            ctx.fillStyle = e.role === 'leader' || e.getGearTier(ai) === 'gold' ? 'rgba(255, 232, 130, 0.85)' : 'rgba(240, 248, 255, 0.82)';
+            const sx = wx + e.facing * 6;
+            ctx.fillRect(sx, wy - 7 + bob, 2, 4);
+            ctx.fillRect(sx + e.facing * 1, wy - 5 + bob, 2, 4);
+        }
 
-        for (let i = 0; i < visible.length; i++) {
-            const e = visible[i];
-            const wx = Math.round(e.visualX * ts);
-            const wy = Math.round(e.visualY * ts);
-            const isMoving = e.path && e.path.length > 0;
-            const frame8 = Math.floor(elapsedTime * (isMoving ? 14 : 4.5) + e.id) % 8;
-            const bob = isMoving
-                ? (frame8 === 1 || frame8 === 2 || frame8 === 5 || frame8 === 6 ? -1 : 0)
-                : (frame8 === 1 || frame8 === 2 ? -1 : 0);
-            const step = isMoving ? (frame8 < 4 ? (frame8 === 0 ? 2 : 1) : (frame8 === 4 ? -2 : -1)) : 0;
-            const fighting = e.state === EntityState.DEFEND;
-            const lunge = fighting && Math.sin(elapsedTime * 15 + e.id) > 0.25 ? 2 : 0;
-            const swingPhase = Math.sin(elapsedTime * 11 + e.id);
-            const swingUp = swingPhase > 0;
-            const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
-            const onBridge = Boolean(onTile && onTile.hasStilts);
-            const isSwimming = Boolean(onTile && onTile.isWater() && !onBridge && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
-            const isSailing = Boolean(onTile && onTile.isWater() && !onBridge && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
-
-            // Subtle footstep dust puff when briskly moving on dry land
-            if (isMoving && !isSailing && !isSwimming && frame8 === 0 && onTile && (onTile.type === TileType.SAND || onTile.type === TileType.GRASS)) {
-                ctx.fillStyle = onTile.type === TileType.SAND ? 'rgba(240, 218, 152, 0.55)' : 'rgba(220, 232, 215, 0.42)';
-                ctx.fillRect(wx - e.facing * 4, wy + 2, 2, 2);
-            }
-
-            // Crisp combat slash arc when actively swinging weapon
-            if (fighting && swingPhase > 0.45 && !isSailing) {
-                ctx.fillStyle = e.role === 'leader' || e.getGearTier(ai) === 'gold' ? 'rgba(255, 232, 130, 0.85)' : 'rgba(240, 248, 255, 0.82)';
-                const sx = wx + e.facing * 6;
-                ctx.fillRect(sx, wy - 7 + bob, 2, 4);
-                ctx.fillRect(sx + e.facing * 1, wy - 5 + bob, 2, 4);
-            }
-
-            // Scout explorer visual kit: leather backpack + floating spyglass / glowing report scroll!
-            if (e.role === 'scout' && !isSailing) {
-                ctx.fillStyle = '#6f4e37';
-                ctx.fillRect(wx - e.facing * 4, wy - 5 + bob, 2, 4);
-                ctx.fillStyle = '#d4a373';
-                ctx.fillRect(wx - e.facing * 4, wy - 4 + bob, 1, 2);
-                if (this.camera.zoom >= 1.2) {
-                    if (e.scoutPhase === 'return' || e.memory?.intent === 'report') {
-                        // Glowing report scroll carried back to the King
-                        ctx.fillStyle = '#fff3b0';
-                        ctx.fillRect(wx - 2, wy - 14 + bob, 5, 4);
-                        ctx.fillStyle = '#c9a227';
-                        ctx.fillRect(wx - 2, wy - 14 + bob, 5, 1);
-                        ctx.fillRect(wx - 1, wy - 12 + bob, 3, 1);
-                    } else if (e.scoutPhase === 'explore') {
-                        // Golden spyglass icon
-                        ctx.fillStyle = '#f0c96c';
-                        ctx.fillRect(wx - 2, wy - 13 + bob, 5, 2);
-                        ctx.fillStyle = '#72efdd';
-                        ctx.fillRect(wx + 2, wy - 13 + bob, 1, 2);
-                    }
+        // Scout explorer visual kit: leather backpack + floating spyglass / glowing report scroll!
+        if (e.role === 'scout' && !isSailing) {
+            ctx.fillStyle = '#6f4e37';
+            ctx.fillRect(wx - e.facing * 4, wy - 5 + bob, 2, 4);
+            ctx.fillStyle = '#d4a373';
+            ctx.fillRect(wx - e.facing * 4, wy - 4 + bob, 1, 2);
+            if (this.camera.zoom >= 1.2) {
+                if (e.scoutPhase === 'return' || e.memory?.intent === 'report') {
+                    // Glowing report scroll carried back to the King
+                    ctx.fillStyle = '#fff3b0';
+                    ctx.fillRect(wx - 2, wy - 14 + bob, 5, 4);
+                    ctx.fillStyle = '#c9a227';
+                    ctx.fillRect(wx - 2, wy - 14 + bob, 5, 1);
+                    ctx.fillRect(wx - 1, wy - 12 + bob, 3, 1);
+                } else if (e.scoutPhase === 'explore') {
+                    // Golden spyglass icon
+                    ctx.fillStyle = '#f0c96c';
+                    ctx.fillRect(wx - 2, wy - 13 + bob, 5, 2);
+                    ctx.fillStyle = '#72efdd';
+                    ctx.fillRect(wx + 2, wy - 13 + bob, 1, 2);
                 }
             }
+        }
 
-            // Hover / Locked Focus highlight box behind sprite
+        // Hover / Locked Focus highlight box behind sprite
+        const isHovered = hovered && e.id === hovered.id;
+        const isFocused = focused && e.id === focused.id;
+        if (isHovered || isFocused) {
+            const cbox = creatureSprite ? this.creatures.box(e.race) : null;
+            const pad = cbox ? cbox.pad : e.race === RaceId.CRABZILLA ? 42 : e.race === RaceId.KRAKEN ? 34 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 26 : e.race === RaceId.GOLEM ? 16 : 7;
+            const top = cbox ? cbox.top : e.race === RaceId.CRABZILLA ? 34 : e.race === RaceId.KRAKEN ? 28 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 24 : 11;
+            const pulse = Math.sin(elapsedTime * 7) > 0;
+            ctx.fillStyle = isFocused ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.16)';
+            ctx.fillRect(wx - pad, wy - top, pad * 2, top + 6);
+            // Crisp pixel corner brackets
+            ctx.fillStyle = isFocused ? (pulse ? '#72efdd' : '#ffd166') : (pulse ? '#ffffff' : '#ffd166');
+            // Top-left
+            ctx.fillRect(wx - pad, wy - top, 4, 1);
+            ctx.fillRect(wx - pad, wy - top, 1, 4);
+            // Top-right
+            ctx.fillRect(wx + pad - 4, wy - top, 4, 1);
+            ctx.fillRect(wx + pad - 1, wy - top, 1, 4);
+            // Bottom-left
+            ctx.fillRect(wx - pad, wy + 5, 4, 1);
+            ctx.fillRect(wx - pad, wy + 2, 1, 4);
+            // Bottom-right
+            ctx.fillRect(wx + pad - 4, wy + 5, 4, 1);
+            ctx.fillRect(wx + pad - 1, wy + 2, 1, 4);
+        }
+
+        // Visual water traversal: upgraded wooden sailing boat + wake foam OR swimming ripples
+        if (isSailing) {
+            const village = e.villageId !== null ? ai.getVillage(e.villageId) : null;
+            const flagColor = village?.color ?? '#ffd166';
+            const sailSwell = Math.sin(elapsedTime * 4 + e.id) > 0 ? 1 : 0;
+            // Trailing white V-shaped wake foam behind boat
+            ctx.fillStyle = 'rgba(232, 249, 255, 0.55)';
+            ctx.fillRect(wx - 9 - sailSwell, wy + 3 + bob, 3, 1);
+            ctx.fillRect(wx + 6 + sailSwell, wy + 3 + bob, 3, 1);
+            ctx.fillRect(wx - 7, wy + 5 + bob, 14, 1);
+            // Boat hull
+            ctx.fillStyle = '#3b2416';
+            ctx.fillRect(wx - 7, wy + bob, 14, 5);
+            ctx.fillStyle = '#8d5524';
+            ctx.fillRect(wx - 6, wy + 1 + bob, 12, 3);
+            ctx.fillStyle = '#b07d4f';
+            ctx.fillRect(wx - 5, wy + 1 + bob, 10, 1);
+            // Mast + billowing sail + kingdom pennant
+            ctx.fillStyle = '#4a3222';
+            ctx.fillRect(wx - 1, wy - 10 + bob, 1, 11);
+            ctx.fillStyle = '#f8f9fa';
+            ctx.fillRect(wx, wy - 9 + bob, 4 + sailSwell, 6);
+            ctx.fillStyle = '#dee2e6';
+            ctx.fillRect(wx + 3 + sailSwell, wy - 8 + bob, 1, 4);
+            ctx.fillStyle = flagColor;
+            ctx.fillRect(wx - 4, wy - 10 + bob, 3, 2);
+        } else if (isSwimming) {
+            const rip = Math.sin(elapsedTime * 6 + e.id) > 0 ? 1 : 0;
+            ctx.fillStyle = 'rgba(220, 248, 255, 0.85)';
+            ctx.fillRect(wx - 6 - rip, wy + 1, 12 + rip * 2, 1);
+            ctx.fillStyle = 'rgba(148, 220, 245, 0.6)';
+            ctx.fillRect(wx - 4, wy + 3, 8, 1);
+            if (rip) {
+                ctx.fillStyle = '#e8f9ff';
+                ctx.fillRect(wx - 7, wy - 1, 1, 1);
+                ctx.fillRect(wx + 6, wy - 1, 1, 1);
+            }
+        }
+
+        if (e.isFavorite) {
+            ctx.fillStyle = '#ffd166';
+            ctx.fillRect(wx - 1, wy - 13, 3, 3);
+            ctx.fillStyle = '#fff8dc';
+            ctx.fillRect(wx, wy - 12, 1, 1);
+        }
+        // Mythic bosses are sculpted natively at high pixel density (crisp edges, zero blurry box scaling!)
+        const mythicScale =
+            e.race === RaceId.CRABZILLA ? 1.65 :
+            e.race === RaceId.KRAKEN ? 1.65 :
+            (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 1.48 :
+            (e.race === RaceId.PHOENIX || e.race === RaceId.TURTLE) ? 1.32 :
+            (e.race === RaceId.GOLEM || e.race === RaceId.GRIFFIN || e.race === RaceId.ENT || e.race === RaceId.YETI) ? 1.25 :
+            e.isChild?.() ? 0.72 : 1.0;
+
+        if (creatureSprite && this.creatures.draw(ctx, e, wx, wy, elapsedTime, this._spriteLod(), fighting)) {
+            // Creature atlas sprite (js/art/sprites/creatures.js): facing, gait, attack, hit flash
+        } else if (mythicScale !== 1.0) {
+            ctx.save();
+            ctx.translate(wx, wy);
+            ctx.scale(mythicScale, mythicScale);
+            this._drawSingleEntitySprite(ctx, e, 0, 0, bob, step, fighting, ai, lunge, elapsedTime);
+            ctx.restore();
+        } else {
+            this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge, elapsedTime);
+        }
+
+        // Dynamic NPC activity animations (chopping trees, mining, harvesting, building, fighting, sleeping!)
+        if (e.state === EntityState.GATHER && !isSailing) {
+            if (onTile?.type === TileType.FOREST) {
+                // Lumberjack axe chop + flying wood chips
+                ctx.fillStyle = '#8d5524';
+                ctx.fillRect(wx + 3, wy - (swingUp ? 7 : 3) + bob, 1, 4);
+                ctx.fillStyle = '#dee2e6';
+                ctx.fillRect(wx + 4, wy - (swingUp ? 7 : 2) + bob, 2, 2);
+                if (!swingUp) {
+                    ctx.fillStyle = '#b07d4f';
+                    ctx.fillRect(wx + 6, wy - 4 + bob, 1, 1);
+                    ctx.fillStyle = '#52b788';
+                    ctx.fillRect(wx + 7, wy - 2 + bob, 1, 1);
+                }
+            } else if (onTile?.type === TileType.MOUNTAIN || onTile?.resource === 'iron' || onTile?.resource === 'gold' || onTile?.resource === 'crystal') {
+                // Miner pickaxe swing + bright stone/ore sparks
+                ctx.fillStyle = '#7f5539';
+                ctx.fillRect(wx + 3, wy - (swingUp ? 8 : 3) + bob, 1, 5);
+                ctx.fillStyle = '#adb5bd';
+                ctx.fillRect(wx + 2, wy - (swingUp ? 8 : 2) + bob, 4, 1);
+                if (!swingUp) {
+                    ctx.fillStyle = '#ffe066';
+                    ctx.fillRect(wx + 6, wy - 3 + bob, 2, 1);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(wx + 7, wy - 5 + bob, 1, 1);
+                }
+            } else {
+                // Farm / herb harvesting sickle + golden wheat flecks
+                ctx.fillStyle = '#dee2e6';
+                ctx.fillRect(wx + 3, wy - (swingUp ? 4 : 1) + bob, 2, 2);
+                if (!swingUp) {
+                    ctx.fillStyle = '#e9c46a';
+                    ctx.fillRect(wx + 5, wy - 2 + bob, 2, 1);
+                }
+            }
+        } else if (e.state === EntityState.BUILD && !isSailing) {
+            // Carpenter hammer pounding + construction dust puffs
+            ctx.fillStyle = '#7f5539';
+            ctx.fillRect(wx + 3, wy - (swingUp ? 7 : 3) + bob, 1, 4);
+            ctx.fillStyle = '#ced4da';
+            ctx.fillRect(wx + 3, wy - (swingUp ? 8 : 2) + bob, 3, 2);
+            if (!swingUp) {
+                ctx.fillStyle = 'rgba(255, 243, 176, 0.9)';
+                ctx.fillRect(wx + 5, wy - 1 + bob, 2, 2);
+                ctx.fillStyle = 'rgba(235, 235, 235, 0.7)';
+                ctx.fillRect(wx + 7, wy - 3 + bob, 1, 1);
+            }
+        } else if (fighting && !isSailing) {
+            // Combat slash flash & red tension marker above fighters
+            if (lunge > 0) {
+                ctx.fillStyle = 'rgba(255, 248, 210, 0.92)';
+                ctx.fillRect(wx + 4, wy - 7 + bob, 3, 2);
+                ctx.fillRect(wx + 5, wy - 5 + bob, 2, 2);
+            }
+            ctx.fillStyle = '#e63946';
+            ctx.fillRect(wx - 1, wy - 12 + bob, 1, 3);
+            ctx.fillRect(wx + 1, wy - 12 + bob, 1, 3);
+        } else if (e.state === EntityState.REST) {
+            // Gentle floating pixel 'z' sleep bubble
+            const zOff = Math.floor((elapsedTime * 5 + e.id) % 6);
+            ctx.fillStyle = 'rgba(220, 240, 255, 0.85)';
+            ctx.fillRect(wx + 3, wy - 9 - zOff, 2, 1);
+            ctx.fillRect(wx + 4, wy - 8 - zOff, 1, 1);
+            ctx.fillRect(wx + 3, wy - 7 - zOff, 2, 1);
+        }
+
+        if (e.infected) {
+            ctx.fillStyle = '#9b5de5';
+            ctx.fillRect(wx - 1, wy - 13 + bob, 3, 2);
+        }
+        if ((e.poisonTimer ?? 0) > 0) {
+            ctx.fillStyle = '#80ed99';
+            ctx.fillRect(wx - 3, wy - 10 + bob, 2, 2);
+        }
+        if ((e.frozenTimer ?? 0) > 0) {
+            ctx.fillStyle = 'rgba(144, 224, 239, 0.55)';
+            ctx.fillRect(wx - 4, wy - 9 + bob, 8, 11);
+        }
+        if (e.traits && e.traits.includes('blessed')) {
+            ctx.fillStyle = 'rgba(255, 224, 102, 0.4)';
+            ctx.fillRect(wx - 3, wy - 12 + bob, 6, 1);
+        }
+        if (e.isBannerBearer && e.villageId !== null) {
+            const bv = ai.getVillage(e.villageId);
+            const bw = Math.sin(elapsedTime * 7 + e.id) > 0 ? 1 : 0;
+            ctx.fillStyle = '#e9ecef';
+            ctx.fillRect(wx + 4, wy - 15 + bob, 1, 14);
+            ctx.fillStyle = bv?.color ?? '#ffd166';
+            ctx.fillRect(wx + 5, wy - 15 + bob + bw, 5, 3);
+        }
+    }
+
+    /** Intent icons, name tags and HP bars for the entities drawn this frame (above the world pass). */
+    _drawEntityOverlays(ctx) {
+        const hovered = this._entHovered;
+        const focused = this._entFocused;
+        const recs = this._entRecs;
+        for (let i = 0; i < this._entCount; i++) {
+            const { e, wx, wy: footY, bob } = recs[i];
+            const wy = footY - (recs[i].lift || 0); // people sprites are taller than the legacy 16px ones
             const isHovered = hovered && e.id === hovered.id;
             const isFocused = focused && e.id === focused.id;
-            if (isHovered || isFocused) {
-                const pad = e.race === RaceId.CRABZILLA ? 42 : e.race === RaceId.KRAKEN ? 34 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 26 : e.race === RaceId.GOLEM ? 16 : 7;
-                const top = e.race === RaceId.CRABZILLA ? 34 : e.race === RaceId.KRAKEN ? 28 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 24 : 11;
-                const pulse = Math.sin(elapsedTime * 7) > 0;
-                ctx.fillStyle = isFocused ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.16)';
-                ctx.fillRect(wx - pad, wy - top, pad * 2, top + 6);
-                // Crisp pixel corner brackets
-                ctx.fillStyle = isFocused ? (pulse ? '#72efdd' : '#ffd166') : (pulse ? '#ffffff' : '#ffd166');
-                // Top-left
-                ctx.fillRect(wx - pad, wy - top, 4, 1);
-                ctx.fillRect(wx - pad, wy - top, 1, 4);
-                // Top-right
-                ctx.fillRect(wx + pad - 4, wy - top, 4, 1);
-                ctx.fillRect(wx + pad - 1, wy - top, 1, 4);
-                // Bottom-left
-                ctx.fillRect(wx - pad, wy + 5, 4, 1);
-                ctx.fillRect(wx - pad, wy + 2, 1, 4);
-                // Bottom-right
-                ctx.fillRect(wx + pad - 4, wy + 5, 4, 1);
-                ctx.fillRect(wx + pad - 1, wy + 2, 1, 4);
-            }
-
-            // Visual water traversal: upgraded wooden sailing boat + wake foam OR swimming ripples
-            if (isSailing) {
-                const village = e.villageId !== null ? ai.getVillage(e.villageId) : null;
-                const flagColor = village?.color ?? '#ffd166';
-                const sailSwell = Math.sin(elapsedTime * 4 + e.id) > 0 ? 1 : 0;
-                // Trailing white V-shaped wake foam behind boat
-                ctx.fillStyle = 'rgba(232, 249, 255, 0.55)';
-                ctx.fillRect(wx - 9 - sailSwell, wy + 3 + bob, 3, 1);
-                ctx.fillRect(wx + 6 + sailSwell, wy + 3 + bob, 3, 1);
-                ctx.fillRect(wx - 7, wy + 5 + bob, 14, 1);
-                // Boat hull
-                ctx.fillStyle = '#3b2416';
-                ctx.fillRect(wx - 7, wy + bob, 14, 5);
-                ctx.fillStyle = '#8d5524';
-                ctx.fillRect(wx - 6, wy + 1 + bob, 12, 3);
-                ctx.fillStyle = '#b07d4f';
-                ctx.fillRect(wx - 5, wy + 1 + bob, 10, 1);
-                // Mast + billowing sail + kingdom pennant
-                ctx.fillStyle = '#4a3222';
-                ctx.fillRect(wx - 1, wy - 10 + bob, 1, 11);
-                ctx.fillStyle = '#f8f9fa';
-                ctx.fillRect(wx, wy - 9 + bob, 4 + sailSwell, 6);
-                ctx.fillStyle = '#dee2e6';
-                ctx.fillRect(wx + 3 + sailSwell, wy - 8 + bob, 1, 4);
-                ctx.fillStyle = flagColor;
-                ctx.fillRect(wx - 4, wy - 10 + bob, 3, 2);
-            } else if (isSwimming) {
-                const rip = Math.sin(elapsedTime * 6 + e.id) > 0 ? 1 : 0;
-                ctx.fillStyle = 'rgba(220, 248, 255, 0.85)';
-                ctx.fillRect(wx - 6 - rip, wy + 1, 12 + rip * 2, 1);
-                ctx.fillStyle = 'rgba(148, 220, 245, 0.6)';
-                ctx.fillRect(wx - 4, wy + 3, 8, 1);
-                if (rip) {
-                    ctx.fillStyle = '#e8f9ff';
-                    ctx.fillRect(wx - 7, wy - 1, 1, 1);
-                    ctx.fillRect(wx + 6, wy - 1, 1, 1);
-                }
-            }
-
-            if (e.isFavorite) {
-                ctx.fillStyle = '#ffd166';
-                ctx.fillRect(wx - 1, wy - 13, 3, 3);
-                ctx.fillStyle = '#fff8dc';
-                ctx.fillRect(wx, wy - 12, 1, 1);
-            }
-            // Mythic bosses are sculpted natively at high pixel density (crisp edges, zero blurry box scaling!)
-            const mythicScale =
-                e.race === RaceId.CRABZILLA ? 1.65 :
-                e.race === RaceId.KRAKEN ? 1.65 :
-                (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 1.48 :
-                (e.race === RaceId.PHOENIX || e.race === RaceId.TURTLE) ? 1.32 :
-                (e.race === RaceId.GOLEM || e.race === RaceId.GRIFFIN || e.race === RaceId.ENT || e.race === RaceId.YETI) ? 1.25 :
-                e.isChild?.() ? 0.72 : 1.0;
-
-            if (mythicScale !== 1.0) {
-                ctx.save();
-                ctx.translate(wx, wy);
-                ctx.scale(mythicScale, mythicScale);
-                this._drawSingleEntitySprite(ctx, e, 0, 0, bob, step, fighting, ai, lunge, elapsedTime);
-                ctx.restore();
-            } else {
-                this._drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge, elapsedTime);
-            }
-
-            // Dynamic NPC activity animations (chopping trees, mining, harvesting, building, fighting, sleeping!)
-            if (e.state === EntityState.GATHER && !isSailing) {
-                if (onTile?.type === TileType.FOREST) {
-                    // Lumberjack axe chop + flying wood chips
-                    ctx.fillStyle = '#8d5524';
-                    ctx.fillRect(wx + 3, wy - (swingUp ? 7 : 3) + bob, 1, 4);
-                    ctx.fillStyle = '#dee2e6';
-                    ctx.fillRect(wx + 4, wy - (swingUp ? 7 : 2) + bob, 2, 2);
-                    if (!swingUp) {
-                        ctx.fillStyle = '#b07d4f';
-                        ctx.fillRect(wx + 6, wy - 4 + bob, 1, 1);
-                        ctx.fillStyle = '#52b788';
-                        ctx.fillRect(wx + 7, wy - 2 + bob, 1, 1);
-                    }
-                } else if (onTile?.type === TileType.MOUNTAIN || onTile?.resource === 'iron' || onTile?.resource === 'gold' || onTile?.resource === 'crystal') {
-                    // Miner pickaxe swing + bright stone/ore sparks
-                    ctx.fillStyle = '#7f5539';
-                    ctx.fillRect(wx + 3, wy - (swingUp ? 8 : 3) + bob, 1, 5);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(wx + 2, wy - (swingUp ? 8 : 2) + bob, 4, 1);
-                    if (!swingUp) {
-                        ctx.fillStyle = '#ffe066';
-                        ctx.fillRect(wx + 6, wy - 3 + bob, 2, 1);
-                        ctx.fillStyle = '#ffffff';
-                        ctx.fillRect(wx + 7, wy - 5 + bob, 1, 1);
-                    }
-                } else {
-                    // Farm / herb harvesting sickle + golden wheat flecks
-                    ctx.fillStyle = '#dee2e6';
-                    ctx.fillRect(wx + 3, wy - (swingUp ? 4 : 1) + bob, 2, 2);
-                    if (!swingUp) {
-                        ctx.fillStyle = '#e9c46a';
-                        ctx.fillRect(wx + 5, wy - 2 + bob, 2, 1);
-                    }
-                }
-            } else if (e.state === EntityState.BUILD && !isSailing) {
-                // Carpenter hammer pounding + construction dust puffs
-                ctx.fillStyle = '#7f5539';
-                ctx.fillRect(wx + 3, wy - (swingUp ? 7 : 3) + bob, 1, 4);
-                ctx.fillStyle = '#ced4da';
-                ctx.fillRect(wx + 3, wy - (swingUp ? 8 : 2) + bob, 3, 2);
-                if (!swingUp) {
-                    ctx.fillStyle = 'rgba(255, 243, 176, 0.9)';
-                    ctx.fillRect(wx + 5, wy - 1 + bob, 2, 2);
-                    ctx.fillStyle = 'rgba(235, 235, 235, 0.7)';
-                    ctx.fillRect(wx + 7, wy - 3 + bob, 1, 1);
-                }
-            } else if (fighting && !isSailing) {
-                // Combat slash flash & red tension marker above fighters
-                if (lunge > 0) {
-                    ctx.fillStyle = 'rgba(255, 248, 210, 0.92)';
-                    ctx.fillRect(wx + 4, wy - 7 + bob, 3, 2);
-                    ctx.fillRect(wx + 5, wy - 5 + bob, 2, 2);
-                }
-                ctx.fillStyle = '#e63946';
-                ctx.fillRect(wx - 1, wy - 12 + bob, 1, 3);
-                ctx.fillRect(wx + 1, wy - 12 + bob, 1, 3);
-            } else if (e.state === EntityState.REST) {
-                // Gentle floating pixel 'z' sleep bubble
-                const zOff = Math.floor((elapsedTime * 5 + e.id) % 6);
-                ctx.fillStyle = 'rgba(220, 240, 255, 0.85)';
-                ctx.fillRect(wx + 3, wy - 9 - zOff, 2, 1);
-                ctx.fillRect(wx + 4, wy - 8 - zOff, 1, 1);
-                ctx.fillRect(wx + 3, wy - 7 - zOff, 2, 1);
-            }
-
-            if (e.infected) {
-                ctx.fillStyle = '#9b5de5';
-                ctx.fillRect(wx - 1, wy - 13 + bob, 3, 2);
-            }
-            if ((e.poisonTimer ?? 0) > 0) {
-                ctx.fillStyle = '#80ed99';
-                ctx.fillRect(wx - 3, wy - 10 + bob, 2, 2);
-            }
-            if ((e.frozenTimer ?? 0) > 0) {
-                ctx.fillStyle = 'rgba(144, 224, 239, 0.55)';
-                ctx.fillRect(wx - 4, wy - 9 + bob, 8, 11);
-            }
-            if (e.traits && e.traits.includes('blessed')) {
-                ctx.fillStyle = 'rgba(255, 224, 102, 0.4)';
-                ctx.fillRect(wx - 3, wy - 12 + bob, 6, 1);
-            }
-            if (e.isBannerBearer && e.villageId !== null) {
-                const bv = ai.getVillage(e.villageId);
-                const bw = Math.sin(elapsedTime * 7 + e.id) > 0 ? 1 : 0;
-                ctx.fillStyle = '#e9ecef';
-                ctx.fillRect(wx + 4, wy - 15 + bob, 1, 14);
-                ctx.fillStyle = bv?.color ?? '#ffd166';
-                ctx.fillRect(wx + 5, wy - 15 + bob + bw, 5, 3);
-            }
-
             // Crisp readable Micro-Intent Icons when zoomed close (>= 1.3x)
             if (this.camera.zoom >= 1.3 && e.raceDef?.isCivilized && e.memory?.intent && !isHovered && !isFocused) {
                 const it = e.memory.intent;
@@ -3117,33 +1606,28 @@ export class Renderer {
         actx.fillStyle = e.role === 'leader' ? 'rgba(255, 209, 102, 0.16)' : 'rgba(255, 255, 255, 0.06)';
         actx.fillRect(6, 6, w - 12, h - 12);
 
+        if (!e.raceDef?.isCivilized && this.creatures.drawAvatar(actx, e, w, h)) return;
+
         // Pixelated scale factor (smaller bosses zoomed slightly out so they fit cleanly)
         const scale = e.race === RaceId.CRABZILLA ? 1.15 : e.race === RaceId.DRAGON ? 1.85 : e.race === RaceId.GOLEM ? 2.3 : 3.2;
         actx.save();
         actx.translate(Math.round(w / 2), Math.round(h / 2 + (e.race === RaceId.CRABZILLA ? 6 : e.race === RaceId.CRAB ? 4 : 9)));
         actx.scale(scale, scale);
+        if (e.raceDef?.isCivilized) {
+            actx.restore();
+            this.people.drawAvatar(actx, e, ai, w, h);
+            return;
+        }
         this._drawSingleEntitySprite(actx, e, 0, 0, 0, 0, e.state === EntityState.DEFEND, ai, 0, performance.now() / 1000, true);
         actx.restore();
     }
 
     /**
-     * Draws a single entity pixel sprite with:
-     * - 6–8 frame smooth gait, cape wave & hit-flash
-     * - Facing flip (left/right)
-     * - Aging silver hair for elders (>75% maxAge)
-     * - Crisp NPC faces & live expressions (blink, rest, angry combat, hurt)
-     * - 4 visual variants per civilized race & royal Leader regalia
+     * Legacy fillRect sprite for creatures without an atlas recipe (fallback of the creature sprites
+     * and avatars). Civilised people are drawn by js/render/characterSprites.js.
      */
     _drawSingleEntitySprite(ctx, e, wx, wy, bob, step, fighting, ai, lunge, elapsedTime = 0, forceRight = false) {
-        const isSoldier = e.role === 'soldier' || e.role === 'leader';
-        const isLeader = e.role === 'leader';
-        const isElder = typeof e.isElder === 'function' ? e.isElder() : false;
-        const v = (e.variant ?? 0) % 4;
-        const vTier = e.villageId !== null ? (ai?.getVillage?.(e.villageId)?.techLevel ?? 1) : 1;
-        const bladeColor = vTier >= 6 ? '#72efdd' : vTier >= 4 ? '#ffd166' : '#e9ecef';
         const facing = forceRight ? 1 : (e.facing ?? 1);
-        const blink = !fighting && e.state !== EntityState.REST && Math.sin(elapsedTime * 1.9 + e.id * 3.1) > 0.96;
-        const isHurt = (e.hitFlashTimer ?? 0) > 0;
 
         ctx.save();
         ctx.translate(wx, wy);
@@ -3151,200 +1635,7 @@ export class Renderer {
         wx = 0;
         wy = 0;
 
-        // Flowing 6-frame royal crimson-gold cape drawn behind Leaders of all civilized races
-        if (isLeader) {
-            const capeSway = Math.round(Math.sin(elapsedTime * 7 + e.id) * 1.4);
-            ctx.fillStyle = '#3b080e';
-            ctx.fillRect(wx - 5 - (capeSway > 0 ? 1 : 0), wy - 4 + bob, 10 + Math.abs(capeSway), 7 + Math.max(0, capeSway));
-            ctx.fillStyle = '#b5172e';
-            ctx.fillRect(wx - 4 - (capeSway > 0 ? 1 : 0), wy - 3 + bob, 8 + Math.abs(capeSway), 5 + Math.max(0, capeSway));
-            ctx.fillStyle = '#ffd166'; // golden trim hem
-            ctx.fillRect(wx - 4, wy + 1 + bob + Math.max(0, capeSway), 8, 1);
-        }
-
-        // Dynamic pixel face & expressions helper
-        const drawFace = (headY, eyeColor, isElf = false, isOrc = false) => {
-            if (isElf) {
-                ctx.fillStyle = '#f7e1c4';
-                ctx.fillRect(wx - 3, headY + 1, 1, 2); // pointed ear
-            }
-            if (isHurt || e.state === EntityState.REST || blink) {
-                ctx.fillStyle = '#2b1d12';
-                ctx.fillRect(wx - 1, headY + 2, 1, 1);
-                ctx.fillRect(wx + 1, headY + 2, 1, 1);
-                return;
-            }
-            ctx.fillStyle = eyeColor;
-            ctx.fillRect(wx, headY + 1, 1, 1);
-            ctx.fillRect(wx + 2, headY + 1, 1, 1);
-            if (fighting) {
-                ctx.fillStyle = '#1b1613';
-                ctx.fillRect(wx, headY, 1, 1);
-                ctx.fillRect(wx + 2, headY, 1, 1);
-                if (isOrc) {
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(wx, headY + 3, 1, 1);
-                    ctx.fillRect(wx + 2, headY + 3, 1, 1);
-                }
-            }
-        };
-
         switch (e.race) {
-            case RaceId.HUMAN: {
-                const tunics = ['#3a86ff', '#4f772d', '#8c2d4b', '#a96b3f'];
-                const hairs = isElder ? ['#d8dee4', '#cfd6dc', '#e5e9f0', '#b8c0c8'] : ['#5c3d28', '#e9c46a', '#adb5bd', '#2d241f'];
-                ctx.fillStyle = '#14100d';
-                ctx.fillRect(wx - 3, wy - 7 + bob, 6, 9);
-                ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
-                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                ctx.fillStyle = isHurt ? '#ffffff' : (isLeader ? '#9b2226' : tunics[v]);
-                ctx.fillRect(wx - 2, wy - 2 + bob, 4, 4);
-                if (isLeader) {
-                    ctx.fillStyle = '#ffd166'; // golden sash
-                    ctx.fillRect(wx - 1, wy - 2 + bob, 2, 3);
-                } else if (v === 3) {
-                    ctx.fillStyle = '#5c3d28'; // leather smith apron
-                    ctx.fillRect(wx - 2, wy + bob, 4, 2);
-                }
-                ctx.fillStyle = isHurt ? '#ffccd5' : '#f2cc8f';
-                ctx.fillRect(wx - 2, wy - 6 + bob, 4, 4);
-                drawFace(wy - 6 + bob, '#2b1d12', false, false);
-                ctx.fillStyle = isSoldier && !isLeader ? '#ced4da' : hairs[v];
-                ctx.fillRect(wx - 2, wy - 7 + bob, 4, 2);
-                // Variant 1 worker wears a charming wide straw sun hat
-                if (!isSoldier && v === 1) {
-                    ctx.fillStyle = '#e9c46a';
-                    ctx.fillRect(wx - 4, wy - 7 + bob, 8, 2);
-                    ctx.fillStyle = '#f4d35e';
-                    ctx.fillRect(wx - 2, wy - 8 + bob, 4, 1);
-                }
-                // Soldier red knight crest plume
-                if (isSoldier && !isLeader) {
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(wx - 1, wy - 9 + bob, 2, 2);
-                }
-                if (isSoldier || fighting) {
-                    ctx.fillStyle = isLeader ? '#ffd166' : bladeColor;
-                    ctx.fillRect(wx + 3 + lunge, wy - 6 + bob, 1, 5);
-                    if (isLeader) {
-                        ctx.fillStyle = '#e63946'; // ruby scepter gem
-                        ctx.fillRect(wx + 3 + lunge, wy - 7 + bob, 1, 1);
-                    }
-                    if (fighting && lunge > 0) {
-                        ctx.fillStyle = 'rgba(255, 248, 210, 0.85)';
-                        ctx.fillRect(wx + 4, wy - 7 + bob, 3, 2);
-                        ctx.fillRect(wx + 5, wy - 5 + bob, 2, 2);
-                    }
-                    ctx.fillStyle = isLeader ? '#ffd166' : '#8d5524';
-                    ctx.fillRect(wx - 4, wy - 2 + bob, 2, 4);
-                }
-                break;
-            }
-
-            case RaceId.ELF: {
-                const cloaks = ['#2ec4b6', '#386641', '#7b2cbf', '#6a994e'];
-                const hairs = isElder ? ['#e9ecef', '#dee2e6', '#f8f9fa', '#ced4da'] : ['#ffd166', '#8d5524', '#e9ecef', '#bc6c25'];
-                ctx.fillStyle = '#11291e';
-                ctx.fillRect(wx - 3, wy - 8 + bob, 6, 10);
-                ctx.fillRect(wx - 2, wy + 1 + step, 2, 2);
-                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                ctx.fillStyle = isHurt ? '#ffffff' : (isLeader ? '#0f766e' : cloaks[v]);
-                ctx.fillRect(wx - 2, wy - 3 + bob, 4, 5);
-                if (isLeader) {
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(wx - 2, wy - 3 + bob, 4, 1);
-                }
-                ctx.fillStyle = isHurt ? '#ffccd5' : '#f7e1c4';
-                ctx.fillRect(wx - 2, wy - 7 + bob, 4, 4);
-                drawFace(wy - 7 + bob, '#0f766e', true, false);
-                ctx.fillStyle = hairs[v];
-                ctx.fillRect(wx - 2, wy - 8 + bob, 4, 2);
-                // Druid hood for variant 1
-                if (!isLeader && v === 1) {
-                    ctx.fillStyle = '#2d6a4f';
-                    ctx.fillRect(wx - 3, wy - 8 + bob, 6, 2);
-                }
-                // Quiver on back for variant 3 ranger
-                if (v === 3) {
-                    ctx.fillStyle = '#7f5539';
-                    ctx.fillRect(wx - 4, wy - 4 + bob, 1, 4);
-                }
-                if (isSoldier || fighting) {
-                    ctx.fillStyle = isLeader ? '#72efdd' : '#b08968';
-                    ctx.fillRect(wx + 3 + lunge, wy - 6 + bob, 1, 5);
-                }
-                break;
-            }
-
-            case RaceId.DWARF: {
-                const tunics = ['#c86d51', '#495057', '#9b2226', '#2b4c7e'];
-                const beards = isElder ? ['#e9ecef', '#dee2e6', '#ced4da', '#f1f3f5'] : ['#8d5524', '#ced4da', '#d95d39', '#2b2d42'];
-                ctx.fillStyle = '#14100d';
-                ctx.fillRect(wx - 4, wy - 6 + bob, 8, 8);
-                ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
-                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                ctx.fillStyle = isLeader ? '#b5172e' : tunics[v];
-                ctx.fillRect(wx - 3, wy - 2 + bob, 6, 4);
-                ctx.fillStyle = v === 3 ? '#ffd166' : '#adb5bd';
-                ctx.fillRect(wx - 3, wy - 5 + bob, 6, 2);
-                // Gold horns for variants 0, 3 or leader
-                if (v === 0 || v === 3 || isLeader) {
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(wx - 4, wy - 6 + bob, 1, 2);
-                    ctx.fillRect(wx + 3, wy - 6 + bob, 1, 2);
-                }
-                // Glowing miner headlamp for variant 1
-                if (v === 1 && !isLeader) {
-                    ctx.fillStyle = '#ffe066';
-                    ctx.fillRect(wx - 1, wy - 5 + bob, 2, 1);
-                }
-                ctx.fillStyle = beards[v];
-                ctx.fillRect(wx - 3, wy - 3 + bob, 6, 3);
-                // Dwarf piercing eyes peeking above thick beard
-                ctx.fillStyle = '#14100d';
-                ctx.fillRect(wx - 1, wy - 4 + bob, 1, 1);
-                ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
-                if (isSoldier || fighting) {
-                    ctx.fillStyle = isLeader ? '#ffd166' : '#dee2e6';
-                    ctx.fillRect(wx + 4 + lunge, wy - 5 + bob, 2, 2);
-                    ctx.fillRect(wx + 4 + lunge, wy - 3 + bob, 1, 4);
-                }
-                break;
-            }
-
-            case RaceId.ORC: {
-                const warpaint = ['#d62828', '#b08968', '#343a40', '#ca6702'];
-                const skins = ['#7cb518', '#5c8a14', '#94d23c', '#52b788'];
-                ctx.fillStyle = '#14100d';
-                ctx.fillRect(wx - 4, wy - 8 + bob, 8, 10);
-                ctx.fillRect(wx - 3, wy + 1 + step, 2, 2);
-                ctx.fillRect(wx + 1, wy + 2 - step, 2, 2);
-                ctx.fillStyle = isLeader ? '#6a040f' : warpaint[v];
-                ctx.fillRect(wx - 3, wy - 3 + bob, 6, 5);
-                ctx.fillStyle = isHurt ? '#ffccd5' : skins[v];
-                ctx.fillRect(wx - 3, wy - 7 + bob, 6, 4);
-                drawFace(wy - 7 + bob, '#ffd166', false, true);
-                // Tusks
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(wx - 2, wy - 4 + bob, 1, 1);
-                ctx.fillRect(wx + 1, wy - 4 + bob, 1, 1);
-                // Mohawk crest for variant 2 berserker
-                if (v === 2 && !isLeader) {
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(wx - 1, wy - 9 + bob, 2, 2);
-                }
-                // Skull pauldron for variant 1
-                if (v === 1) {
-                    ctx.fillStyle = '#e9ecef';
-                    ctx.fillRect(wx - 4, wy - 3 + bob, 2, 2);
-                }
-                if (isSoldier || fighting) {
-                    ctx.fillStyle = v === 3 ? '#72efdd' : '#adb5bd';
-                    ctx.fillRect(wx + 4 + lunge, wy - 6 + bob, 2, 4);
-                }
-                break;
-            }
-
             case RaceId.SHEEP:
                 ctx.fillStyle = '#222222';
                 ctx.fillRect(wx - 4, wy - 3 + bob, 8, 6);
@@ -4048,28 +2339,6 @@ export class Renderer {
                 ctx.fillRect(wx + 1, wy - 10 + bob, 1, 1);
                 break;
             }
-        }
-
-        // Routed white surrender/retreat pennant when soldier's morale breaks!
-        if (e.routedTimer > 0) {
-            ctx.fillStyle = '#495057';
-            ctx.fillRect(wx + 3, wy - 13 + bob, 1, 7);
-            ctx.fillStyle = '#f8f9fa';
-            ctx.fillRect(wx + 4, wy - 13 + bob, 4, 3);
-        }
-
-        // Tall jeweled royal crown on top of Leaders
-        if (isLeader) {
-            ctx.fillStyle = '#78500a';
-            ctx.fillRect(wx - 3, wy - 10 + bob, 6, 3);
-            ctx.fillStyle = '#ffd166';
-            ctx.fillRect(wx - 3, wy - 10 + bob, 6, 2);
-            ctx.fillRect(wx - 3, wy - 12 + bob, 1, 2);
-            ctx.fillRect(wx, wy - 13 + bob, 1, 3);
-            ctx.fillRect(wx + 2, wy - 12 + bob, 1, 2);
-            // Center ruby gem
-            ctx.fillStyle = '#e63946';
-            ctx.fillRect(wx, wy - 10 + bob, 1, 1);
         }
 
         ctx.restore();

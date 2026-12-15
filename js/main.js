@@ -6,9 +6,9 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=26.0';
+import { Engine } from './engine.js?v=30.0';
 import { SaveManager } from './saveManager.js?v=26.0';
-import { I18n } from './i18n.js?v=26.0';
+import { I18n } from './i18n.js?v=28.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { mountTitleScreen } from './title/titleScreen.js?v=27.0';
@@ -27,6 +27,43 @@ function toolBelongsToTab(tool, tabId) {
     return TAB_CATEGORIES[tabId]?.includes(tool.category) ?? false;
 }
 
+/**
+ * Visual groups inside each dock tab (separators are drawn between groups).
+ * Tools keep their config order inside a group; unlisted tools fall into the last group.
+ */
+const TOOL_GROUPS = Object.freeze({
+    genesis: [['raise', 'lower'], ['deep_water', 'shallow_water', 'sand', 'grass', 'forest', 'mountain', 'snow'], ['lava', 'ash']],
+    flora: [['res:gold', 'res:iron', 'res:crystal'], ['res:berry', 'res:herb', 'res:wheat'], ['rain', 'heal']],
+    realms: [['inspect'], ['peace', 'war', 'inspire', 'crown'], ['eraser']],
+    fauna: [
+        ['spawn:human', 'spawn:elf', 'spawn:dwarf', 'spawn:orc'],
+        ['spawn:sheep', 'spawn:chicken', 'spawn:deer', 'spawn:rabbit', 'spawn:turtle', 'spawn:penguin'],
+        ['spawn:crab', 'spawn:bear', 'spawn:wolf', 'spawn:boar', 'spawn:fox', 'spawn:scorpion', 'spawn:slime'],
+    ],
+    myths: [
+        ['spawn:skeleton', 'spawn:zombie', 'spawn:demon'],
+        ['spawn:golem', 'spawn:unicorn', 'spawn:ent', 'spawn:griffin', 'spawn:wisp', 'spawn:phoenix'],
+        ['spawn:dragon', 'spawn:yeti', 'spawn:direwolf', 'spawn:kraken', 'spawn:hydra', 'spawn:frostwyrm', 'crabzilla', 'ufo'],
+    ],
+    cataclysm: [['fire', 'lightning', 'meteor', 'earthquake', 'tnt'], ['acid', 'plague'], ['nuke']],
+});
+
+/** Tools of a tab as ordered groups: [[tool, ...], ...]. */
+function groupedToolsForTab(tabId) {
+    const tools = TOOLS.filter((tool) => toolBelongsToTab(tool, tabId));
+    const groups = TOOL_GROUPS[tabId] ?? [];
+    const groupOf = (id) => {
+        const i = groups.findIndex((g) => g.includes(id));
+        return i === -1 ? groups.length : i;
+    };
+    const buckets = [];
+    tools.forEach((tool) => {
+        const g = groupOf(tool.id);
+        (buckets[g] ??= []).push(tool);
+    });
+    return buckets.filter((b) => b && b.length);
+}
+
 const LAW_KEYS = ['diplomacy', 'hunger', 'aging', 'fireSpread', 'expansion', 'plagueSpread', 'bloodEffects', 'fastEvolution'];
 
 function init() {
@@ -43,6 +80,7 @@ function init() {
     const elPop = document.getElementById('statPop');
     const elVillages = document.getElementById('statVillages');
     const elFires = document.getElementById('statFires');
+    const elFiresWrap = document.getElementById('statFiresWrap');
     const elAgeIcon = document.getElementById('statAgeIcon');
     const elAgeName = document.getElementById('statAgeName');
     const elAgeBadge = document.getElementById('statAgeBadge');
@@ -128,7 +166,6 @@ function init() {
     const lblLawsTitle = document.getElementById('lblLawsTitle');
     const lblHistoryTitle = document.getElementById('lblHistoryTitle');
     const lblRankingTitle = document.getElementById('lblRankingTitle');
-    const hudHint = document.getElementById('hudHint');
 
     const speedButtons = document.querySelectorAll('[data-speed]');
     const tabButtons = document.querySelectorAll('.dock-tab');
@@ -164,6 +201,57 @@ function init() {
     const fileImport = document.getElementById('fileImport');
     const presetSelect = document.getElementById('presetSelect');
     const toolDock = document.getElementById('toolDock');
+    const toolScroll = document.getElementById('toolScroll');
+    const brushRow = document.getElementById('brushRow');
+    const dockModes = document.getElementById('dockModes');
+    const lblMenu = document.getElementById('lblMenu');
+    const lblMenuSave = document.getElementById('lblMenuSave');
+    const lblMenuLoad = document.getElementById('lblMenuLoad');
+    const lblMenuExport = document.getElementById('lblMenuExport');
+    const lblMenuImport = document.getElementById('lblMenuImport');
+    const lblMenuLaws = document.getElementById('lblMenuLaws');
+    const lblMenuCodex = document.getElementById('lblMenuCodex');
+    const lblMenuSfx = document.getElementById('lblMenuSfx');
+    const lblMenuBgm = document.getElementById('lblMenuBgm');
+    const lblMenuLang = document.getElementById('lblMenuLang');
+    const lblHelpTitle = document.getElementById('lblHelpTitle');
+    const btnCloseHelp = document.getElementById('btnCloseHelp');
+    const helpBody = document.getElementById('helpBody');
+    /** Every hotkey wired in js/input.js and below, grouped for the ? sheet. */
+    const HOTKEY_SHEET = [
+        ['hud.help.groupWorld', [
+            [['hud.mouse.lmb'], 'hud.key.useTool'],
+            [['hud.mouse.rmb'], 'hud.key.pan'],
+            [['hud.mouse.wheel'], 'hud.key.zoom'],
+            [['W A S D', '← ↑ ↓ →'], 'hud.key.move'],
+            [['R'], 'hud.key.reset'],
+            [['G'], 'hud.key.grid'],
+            [['P'], 'hud.key.pause'],
+            [['1', '2', '3'], 'hud.key.speed'],
+        ]],
+        ['hud.help.groupTools', [
+            [['H'], 'hud.key.panMode'],
+            [['I'], 'hud.key.inspect'],
+            [['[', ']'], 'hud.key.brush'],
+        ]],
+        ['hud.help.groupApp', [
+            [['M'], 'hud.key.sfx'],
+            [['B'], 'hud.key.bgm'],
+            [['F'], 'hud.key.photo'],
+            [['?'], 'hud.key.help'],
+            [['Esc'], 'hud.key.esc'],
+        ]],
+    ];
+    const escHtml = (str) => String(str).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const renderHelpSheet = () => {
+        helpBody.innerHTML = HOTKEY_SHEET.map(([groupKey, rows]) => `
+            <section class="help-group">
+                <h3 class="help-group-title">${escHtml(t(groupKey))}</h3>
+                <dl class="help-list">${rows.map(([keys, descKey]) => `
+                    <div class="help-row"><dt>${keys.map((k) => `<kbd>${escHtml(k.startsWith('hud.') ? t(k) : k)}</kbd>`).join('')}</dt><dd>${escHtml(t(descKey))}</dd></div>`).join('')}
+                </dl>
+            </section>`).join('');
+    };
     const brushGroup = document.getElementById('brushGroup');
     const inspectorCard = document.getElementById('inspectorCard');
     const inspectorBody = document.getElementById('inspectorBody');
@@ -625,6 +713,7 @@ function init() {
             elPop.textContent = stats.entities ?? 0;
             elVillages.textContent = stats.villages ?? 0;
             elFires.textContent = stats.fires ?? 0;
+            elFiresWrap.classList.toggle('is-quiet', !stats.fires);
 
             if (stats.age) {
                 elAgeIcon.textContent = stats.age.icon;
@@ -692,32 +781,48 @@ function init() {
 
     // Categorized toolbar builder
     let activeTab = 'genesis';
+    const markActiveTool = (toolId) => {
+        toolDock.querySelectorAll('.tool-btn').forEach((b) => {
+            const on = b.dataset.tool === toolId;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+    };
     const renderToolDock = (tabId) => {
         activeTab = tabId;
         toolDock.innerHTML = '';
-        TOOLS.filter((tool) => toolBelongsToTab(tool, tabId)).forEach((tool) => {
-            const label = t(`tool.${tool.id}`);
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'tool-btn';
-            btn.dataset.tool = tool.id;
-            btn.title = label + (tool.hotkey ? ` (${tool.hotkey})` : '');
-            btn.innerHTML = `
-                <span class="tool-icon">${getIcon(tool.id)}</span>
-                <span class="tool-label">${label}</span>
-            `;
-            btn.addEventListener('click', () => {
-                engine.audio.playClick();
-                engine.setTool(tool.id);
-                toolDock.querySelectorAll('.tool-btn').forEach((b) => {
-                    b.classList.toggle('is-active', b.dataset.tool === tool.id);
-                });
-            });
-            if (tool.id === engine.activeTool) {
-                btn.classList.add('is-active');
+        groupedToolsForTab(tabId).forEach((group, gi) => {
+            if (gi > 0) {
+                const sep = document.createElement('span');
+                sep.className = 'tool-group-sep';
+                sep.setAttribute('aria-hidden', 'true');
+                toolDock.appendChild(sep);
             }
-            toolDock.appendChild(btn);
+            group.forEach((tool) => {
+                const label = t(`tool.${tool.id}`);
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'tool-btn';
+                btn.dataset.tool = tool.id;
+                btn.dataset.tipName = label;
+                btn.dataset.tipDesc = t(`tdesc.${tool.id}`);
+                if (tool.hotkey) btn.dataset.tipKey = tool.hotkey;
+                btn.setAttribute('aria-label', label + (tool.hotkey ? ` (${tool.hotkey})` : ''));
+                btn.setAttribute('aria-pressed', tool.id === engine.activeTool ? 'true' : 'false');
+                btn.innerHTML = `<span class="tool-icon">${getIcon(tool.id)}</span>`;
+                btn.addEventListener('click', () => {
+                    engine.audio.playClick();
+                    engine.setTool(tool.id);
+                    markActiveTool(tool.id);
+                });
+                if (tool.id === engine.activeTool) {
+                    btn.classList.add('is-active');
+                }
+                toolDock.appendChild(btn);
+            });
         });
+        toolScroll.scrollLeft = 0;
+        updateScrollFades();
     };
 
     const populatePresets = () => {
@@ -734,14 +839,18 @@ function init() {
 
     const updateSoundBtn = () => {
         const muted = engine.audio.muted;
-        btnSound.innerHTML = getIcon(muted ? 'sfx_off' : 'sfx_on');
+        btnSound.querySelector('.hm-ico').innerHTML = getIcon(muted ? 'sfx_off' : 'sfx_on');
         btnSound.classList.toggle('is-active', !muted);
+        btnSound.setAttribute('aria-checked', muted ? 'false' : 'true');
+        btnSound.dataset.state = muted ? t('hud.off') : t('hud.on');
         btnSound.title = muted ? t('tip.sfxOff') : t('tip.sfxOn');
     };
     const updateMusicBtn = () => {
         const muted = engine.audio.bgmMuted;
-        btnMusic.innerHTML = getIcon(muted ? 'bgm_off' : 'bgm_on');
+        btnMusic.querySelector('.hm-ico').innerHTML = getIcon(muted ? 'bgm_off' : 'bgm_on');
         btnMusic.classList.toggle('is-active', !muted);
+        btnMusic.setAttribute('aria-checked', muted ? 'false' : 'true');
+        btnMusic.dataset.state = muted ? t('hud.off') : t('hud.on');
         btnMusic.title = muted ? t('tip.bgmOff') : t('tip.bgmOn');
     };
 
@@ -780,7 +889,6 @@ function init() {
         lblLawsTitle.textContent = t('laws.title');
         lblHistoryTitle.textContent = t('history.title');
         lblRankingTitle.textContent = t('ranking.title');
-        hudHint.textContent = t('hud.hint');
 
         btnSave.title = t('tip.save');
         btnLoad.title = t('tip.load');
@@ -788,9 +896,36 @@ function init() {
         btnImport.title = t('tip.import');
         btnLaws.title = t('tip.laws');
         btnHistory.title = t('tip.history');
+        btnHistory.setAttribute('aria-label', t('tip.history'));
         btnRanking.title = t('tip.ranking');
-        btnPan.title = t('tip.pan');
-        btnTarget.title = t('tip.target');
+        btnRanking.setAttribute('aria-label', t('tip.ranking'));
+        btnHelp.title = t('hud.help');
+        btnHelp.setAttribute('aria-label', t('hud.help'));
+        lblMenu.textContent = t('hud.menu');
+        lblMenuSave.textContent = t('hud.menu.save');
+        lblMenuLoad.textContent = t('hud.menu.load');
+        lblMenuExport.textContent = t('hud.menu.export');
+        lblMenuImport.textContent = t('hud.menu.import');
+        lblMenuLaws.textContent = t('hud.menu.laws');
+        lblMenuCodex.textContent = t('hud.menu.codex');
+        lblMenuSfx.textContent = t('hud.menu.sfx');
+        lblMenuBgm.textContent = t('hud.menu.bgm');
+        lblMenuLang.textContent = t('hud.menu.lang');
+        lblHelpTitle.textContent = t('hud.help.title');
+        btnCloseHelp.setAttribute('aria-label', t('hud.help.close'));
+        renderHelpSheet();
+        btnPan.dataset.tipName = t('tip.pan').replace(/\s*\([^)]*\)\s*$/, '');
+        btnPan.dataset.tipDesc = t('hud.tdesc.pan');
+        btnPan.setAttribute('aria-label', t('tip.pan'));
+        btnTarget.dataset.tipName = t('tip.target').replace(/\s*\([^)]*\)\s*$/, '');
+        btnTarget.dataset.tipDesc = t('hud.tdesc.target');
+        btnTarget.setAttribute('aria-label', t('tip.target'));
+        dockModes.setAttribute('aria-label', t('hud.modes'));
+        brushRow.querySelectorAll('.brush-btn').forEach((b) => {
+            b.dataset.tipName = `${t('hud.brushTip')} ${b.dataset.size}×${b.dataset.size}`;
+            b.dataset.tipDesc = t('hud.brushDesc');
+            b.setAttribute('aria-label', `${t('hud.brushTip')} ${b.dataset.size}`);
+        });
         btnFollow.textContent = engine.followTarget ? t('btn.following') : t('btn.follow');
 
         btnGrid.textContent = t('btn.grid');
@@ -815,7 +950,10 @@ function init() {
         };
         tabButtons.forEach((btn) => {
             const id = btn.dataset.tab;
-            btn.innerHTML = `${getIcon(tabIconMap[id])} ${t(`tab.${id}`)}`;
+            const label = t(`tab.${id}`);
+            btn.innerHTML = `${getIcon(tabIconMap[id])}<span class="tab-lbl">${label}</span>`;
+            btn.setAttribute('aria-label', label);
+            btn.title = label;
         });
 
         populatePresets();
@@ -846,32 +984,214 @@ function init() {
     tabButtons.forEach((btn) => {
         btn.addEventListener('click', () => {
             engine.audio.playClick();
-            tabButtons.forEach((b) => b.classList.toggle('is-active', b === btn));
+            tabButtons.forEach((b) => {
+                b.classList.toggle('is-active', b === btn);
+                b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+            });
             renderToolDock(btn.dataset.tab);
         });
     });
 
-    // Visual circular dot brush size selector (1, 3, 5, 7)
-    const dotSizes = { 1: 5, 3: 9, 5: 13, 7: 17 };
+    // Brush size selector: labelled buttons for CONFIG.BRUSH_SIZES, `[` / `]` step through them
+    const setBrush = (size, { click = true } = {}) => {
+        if (click) engine.audio.playClick();
+        engine.setBrushSize(size);
+        brushRow.querySelectorAll('.brush-btn').forEach((b) => {
+            const on = Number(b.dataset.size) === size;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+    };
+    const stepBrush = (dir) => {
+        const sizes = CONFIG.BRUSH_SIZES;
+        let i = sizes.indexOf(engine.brushSize);
+        if (i === -1) i = 0;
+        const next = sizes[Math.max(0, Math.min(sizes.length - 1, i + dir))];
+        if (next !== engine.brushSize) setBrush(next);
+    };
     CONFIG.BRUSH_SIZES.forEach((size) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'brush-btn';
         btn.dataset.size = String(size);
-        btn.title = `${size}×${size}`;
-        const d = dotSizes[size] ?? 10;
-        btn.innerHTML = `<span class="brush-dot" style="width:${d}px;height:${d}px"></span>`;
-        btn.addEventListener('click', () => {
-            engine.audio.playClick();
-            engine.setBrushSize(size);
-            brushGroup.querySelectorAll('.brush-btn').forEach((b) => {
-                b.classList.toggle('is-active', Number(b.dataset.size) === size);
-            });
-        });
-        if (size === engine.brushSize) {
-            btn.classList.add('is-active');
+        btn.dataset.tipKey = '[ ]';
+        btn.textContent = String(size);
+        btn.setAttribute('aria-pressed', size === engine.brushSize ? 'true' : 'false');
+        btn.addEventListener('click', () => setBrush(size));
+        if (size === engine.brushSize) btn.classList.add('is-active');
+        brushRow.appendChild(btn);
+    });
+
+    // ---------------------------------------------------------------- HUD chrome
+    // Tool tray: wheel scrolls horizontally, edge fades show there is more to see
+    function updateScrollFades() {
+        const max = toolScroll.scrollWidth - toolScroll.clientWidth;
+        toolScroll.classList.toggle('can-left', toolScroll.scrollLeft > 2);
+        toolScroll.classList.toggle('can-right', max - toolScroll.scrollLeft > 2);
+    }
+    toolScroll.addEventListener('scroll', () => {
+        updateScrollFades();
+        hideTip();
+    }, { passive: true });
+    toolScroll.addEventListener('wheel', (e) => {
+        if (toolScroll.scrollWidth <= toolScroll.clientWidth) return;
+        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+        e.preventDefault();
+        toolScroll.scrollBy({ left: e.deltaY, behavior: 'auto' });
+    }, { passive: false });
+    window.addEventListener('resize', updateScrollFades);
+
+    // Shared dock tooltip (name · description · hotkey)
+    const hudTip = document.getElementById('hudTip');
+    const hudTipName = document.getElementById('hudTipName');
+    const hudTipKey = document.getElementById('hudTipKey');
+    const hudTipDesc = document.getElementById('hudTipDesc');
+    const dockEl = document.querySelector('.bottom-dock');
+    let tipTarget = null;
+    function hideTip() {
+        tipTarget = null;
+        hudTip.classList.remove('is-on');
+        hudTip.setAttribute('aria-hidden', 'true');
+    }
+    const showTip = (el) => {
+        if (!el?.dataset.tipName) return;
+        tipTarget = el;
+        hudTipName.textContent = el.dataset.tipName;
+        hudTipDesc.textContent = el.dataset.tipDesc || '';
+        hudTipKey.textContent = el.dataset.tipKey || '';
+        hudTipKey.hidden = !el.dataset.tipKey;
+        hudTip.classList.add('is-on');
+        hudTip.setAttribute('aria-hidden', 'false');
+        const r = el.getBoundingClientRect();
+        const tw = hudTip.offsetWidth;
+        const th = hudTip.offsetHeight;
+        const left = Math.max(8, Math.min(innerWidth - tw - 8, r.left + r.width / 2 - tw / 2));
+        const top = Math.max(8, r.top - th - 10);
+        hudTip.style.left = `${Math.round(left)}px`;
+        hudTip.style.top = `${Math.round(top)}px`;
+        hudTip.style.setProperty('--arrow-x', `${Math.round(r.left + r.width / 2 - left)}px`);
+    };
+    dockEl.addEventListener('mouseover', (e) => {
+        const el = e.target.closest('[data-tip-name]');
+        if (el && el !== tipTarget) showTip(el);
+    });
+    dockEl.addEventListener('mouseleave', hideTip);
+    dockEl.addEventListener('mouseout', (e) => {
+        const el = e.target.closest('[data-tip-name]');
+        if (el && !el.contains(e.relatedTarget)) hideTip();
+    });
+    dockEl.addEventListener('focusin', (e) => {
+        const el = e.target.closest('[data-tip-name]');
+        if (el && el.matches(':focus-visible')) showTip(el);
+    });
+    dockEl.addEventListener('focusout', hideTip);
+
+    // Menu dropdown (save / load / export / import / laws / codex / sound / language)
+    const btnMenu = document.getElementById('btnMenu');
+    const hudMenu = document.getElementById('hudMenu');
+    const menuItems = () => [...hudMenu.querySelectorAll('[role^="menuitem"]')];
+    const isMenuOpen = () => !hudMenu.classList.contains('is-hidden');
+    const openMenu = (focusFirst = false) => {
+        hudMenu.classList.remove('is-hidden');
+        btnMenu.setAttribute('aria-expanded', 'true');
+        btnMenu.classList.add('is-active');
+        if (focusFirst) menuItems()[0]?.focus();
+    };
+    const closeMenu = (restoreFocus = false) => {
+        if (!isMenuOpen()) return;
+        hudMenu.classList.add('is-hidden');
+        btnMenu.setAttribute('aria-expanded', 'false');
+        btnMenu.classList.remove('is-active');
+        if (restoreFocus) btnMenu.focus();
+    };
+    btnMenu.addEventListener('click', (e) => {
+        engine.audio.playClick();
+        if (isMenuOpen()) closeMenu();
+        else openMenu(e.detail === 0); // keyboard activation → focus first item
+    });
+    btnMenu.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            openMenu(false);
+            const items = menuItems();
+            (e.key === 'ArrowDown' ? items[0] : items[items.length - 1])?.focus();
         }
-        brushGroup.appendChild(btn);
+    });
+    hudMenu.addEventListener('keydown', (e) => {
+        const items = menuItems();
+        const i = items.indexOf(document.activeElement);
+        let next = null;
+        if (e.key === 'ArrowDown') next = items[(i + 1) % items.length];
+        else if (e.key === 'ArrowUp') next = items[(i - 1 + items.length) % items.length];
+        else if (e.key === 'ArrowRight' && document.activeElement?.classList.contains('lang-btn')) next = items[(i + 1) % items.length];
+        else if (e.key === 'ArrowLeft' && document.activeElement?.classList.contains('lang-btn')) next = items[(i - 1 + items.length) % items.length];
+        else if (e.key === 'Home') next = items[0];
+        else if (e.key === 'End') next = items[items.length - 1];
+        else if (e.key === 'Tab') closeMenu();
+        if (next) {
+            e.preventDefault();
+            next.focus();
+        }
+    });
+    hudMenu.addEventListener('click', (e) => {
+        const item = e.target.closest('[role^="menuitem"]');
+        if (item && !item.hasAttribute('data-keep-open')) closeMenu();
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (isMenuOpen() && !e.target.closest('.hud-menu-wrap')) closeMenu();
+    });
+
+    // Hotkey cheat-sheet
+    const btnHelp = document.getElementById('btnHelp');
+    const helpSheet = document.getElementById('helpSheet');
+    const helpCard = document.getElementById('helpCard');
+    let helpReturnFocus = null;
+    const isHelpOpen = () => !helpSheet.classList.contains('is-hidden');
+    const openHelp = () => {
+        closeMenu();
+        hideTip();
+        helpReturnFocus = document.activeElement;
+        helpSheet.classList.remove('is-hidden');
+        btnHelp.classList.add('is-active');
+        helpCard.focus();
+    };
+    const closeHelp = () => {
+        if (!isHelpOpen()) return;
+        helpSheet.classList.add('is-hidden');
+        btnHelp.classList.remove('is-active');
+        if (helpReturnFocus?.focus) helpReturnFocus.focus();
+        helpReturnFocus = null;
+    };
+    btnHelp.addEventListener('click', () => {
+        engine.audio.playClick();
+        if (isHelpOpen()) closeHelp();
+        else openHelp();
+    });
+    btnCloseHelp.addEventListener('click', closeHelp);
+    helpSheet.addEventListener('pointerdown', (e) => {
+        if (e.target === helpSheet) closeHelp();
+    });
+
+    // HUD hotkeys: ? (sheet), [ ] (brush), Esc (close menu / sheet)
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            if (isHelpOpen()) { e.preventDefault(); closeHelp(); return; }
+            if (isMenuOpen()) { e.preventDefault(); closeMenu(true); return; }
+            hideTip();
+            return;
+        }
+        const tag = e.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (titleScreen?.isActive()) return;
+        if (e.key === '?') {
+            e.preventDefault();
+            if (isHelpOpen()) closeHelp();
+            else openHelp();
+        } else if ((e.key === '[' || e.key === ']') && !e.repeat) {
+            e.preventDefault();
+            stepBrush(e.key === '[' ? -1 : 1);
+        }
     });
 
     // Modal toggles
@@ -1068,18 +1388,21 @@ function init() {
     const updateModeButtons = (toolId) => {
         btnPan.classList.toggle('is-active', toolId === 'pan');
         btnTarget.classList.toggle('is-active', toolId === 'inspect');
+        btnPan.setAttribute('aria-pressed', toolId === 'pan' ? 'true' : 'false');
+        btnTarget.setAttribute('aria-pressed', toolId === 'inspect' ? 'true' : 'false');
+        markActiveTool(toolId);
     };
     engine.onToolChange = updateModeButtons;
 
     btnPan.addEventListener('click', () => {
         engine.audio.playClick();
         engine.setTool('pan');
-        toolDock.querySelectorAll('.tool-btn').forEach((b) => b.classList.remove('is-active'));
+        markActiveTool('pan');
     });
     btnTarget.addEventListener('click', () => {
         engine.audio.playClick();
         engine.setTool('inspect');
-        toolDock.querySelectorAll('.tool-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.tool === 'inspect'));
+        markActiveTool('inspect');
     });
     btnFollow.addEventListener('click', () => {
         engine.audio.playClick();

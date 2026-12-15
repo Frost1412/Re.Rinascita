@@ -20,10 +20,18 @@ import { GodPowers } from '../js/godPowers.js';
 import { SaveManager, SAVE_VERSION } from '../js/saveManager.js';
 import { Entity, EntityState } from '../js/entity.js';
 import { Village } from '../js/village.js';
-import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier } from '../js/building.js';
+import { Building, BuildingType, BUILDING_DEFS, BUILDING_ERA_RULES, isBuildingAllowedInTier, occupyFootprint, getFootprint, buildingDoorTile, buildingDoorPoint, footprintOfType, BUILDING_FOOTPRINT_CLASS, restoreLegacyFootprint, distToBuilding } from '../js/building.js';
 import { ArmyGroup, OFFENSIVE_TACTICS, RACE_TACTIC_IDS, DEFENSIVE_DOCTRINES, CombatClass } from '../js/warfare.js';
 import { Vessel, VESSEL_SPECS } from '../js/vessel.js';
 import { setSimRandomOverride } from '../js/simContext.js';
+import { compileSprite, flipPixels, downsamplePixels, parseColor, stackSprites, pickDirection } from '../js/art/spriteCompiler.js';
+import { SpriteAtlas, spriteKey } from '../js/art/spriteAtlas.js';
+import { resolvePalette, kingdomRamp, eraBand, KINGDOM_CHARS, RACE_PALETTES } from '../js/art/palettes.js';
+import { NATURE_SPRITES, NATURE_VARIANTS, compileNature } from '../js/art/sprites/nature.js';
+import { compileSkiff } from '../js/art/sprites/vessels.js';
+import { WorldPass, footprintSortY } from '../js/render/worldPass.js';
+import { composePerson, compilePerson, compileStatusIcon, figureHeight, posePlan, personPalette, rotatePart, TOOLS as PERSON_TOOLS, ANIM_FRAMES, WORK_KINDS, CARRY_ITEMS, STATUS_ICONS, PERSON_RACES, AGES, FEET_Y } from '../js/art/sprites/people.js';
+import { facingFromVector, selectPose, workKindFor, carryFor, weaponFor, statusFor, poseCode, lookKey, lookForEntity } from '../js/render/characterSprites.js';
 
 let passed = 0;
 let failed = 0;
@@ -193,7 +201,7 @@ test('SaveManager v3 round-trip preserves resources, tech, traits, personality, 
 
     const fakeEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const snap = SaveManager.serialize(fakeEngine);
-    assert.equal(snap.version, 5);
+    assert.equal(snap.version, SAVE_VERSION);
 
     // Mutate and restore
     w.ageIndex = 0;
@@ -407,13 +415,14 @@ test('v9.5 Paved roads, automatic shallow-water bridges & marine resources (fish
     assert.ok(marineCount > 0, 'Archipelago world must spawn fish/pearl/kelp marine resources');
 
     const v = new Village('human', 20, 20, w);
-    const bridgeTile = w.getTile(21, 20);
+    // (the 3x3 Town Hall covers x 19..21, y 18..20 with its door on (20,20): put the strait south of it)
+    const bridgeTile = w.getTile(20, 21);
     bridgeTile.type = TileType.SHALLOW_WATER;
     bridgeTile.paved = 0;
     bridgeTile.hasStilts = false;
-    w.getTile(22, 20).type = TileType.GRASS;
+    w.getTile(20, 22).type = TileType.GRASS;
     w.getTile(20, 20).type = TileType.GRASS;
-    v.pavePathToTownHall(22, 20, w, 2);
+    v.pavePathToTownHall(20, 22, w, 2);
     assert.strictEqual(bridgeTile.hasStilts, false, 'Roads must stop at water instead of spamming bridges');
     assert.strictEqual(bridgeTile.paved, 0);
     v.resources.wood = 40;
@@ -520,6 +529,8 @@ test('v11.1 Bridge anti-spam & live fishing/explorer Vessel fleet', () => {
     const v = new Village('human', 8, 15, w);
     v.population = 10;
     v.resources.wood = 40;
+    // Bridge sources limited to the shore column (the starter claim is now radius 5, wider than the 6-tile anti-spam window)
+    v.tiles = new Set();
     for (let y = 12; y <= 18; y++) v.tiles.add(`9,${y}`);
     ai.villages.push(v);
     ai.villageMap.set(v.id, v);
@@ -625,7 +636,7 @@ test('v12.0 Full System Parity: SaveManager v4 (family/trust/decree/vessels), ch
     // SaveManager v4 round-trip preserves decree, trust, profession, skillLevel, spouse, parents & vessels
     const mockEngine = { world: w, ai, camera: { fitToWorld() {} } };
     const saved = JSON.parse(JSON.stringify(SaveManager.serialize(mockEngine)));
-    assert.strictEqual(saved.version, 5);
+    assert.strictEqual(saved.version, SAVE_VERSION);
 
     const w2 = new World(32, 32, 16);
     const ai2 = new AISystem(w2, new AudioEngine());
@@ -753,7 +764,8 @@ test('v19.0 Urban Planning (districts/rows/boulevard) & Deep Citizen AI (home/wo
     assert.strictEqual(v._getBuildingDistrict(BuildingType.CATHEDRAL), 'civic');
 
     // Road-First City Block: parcel off planned lane (dx=2, dy=2) scores significantly higher than planned street lane (dx=3, dy=3)
-    const blockScore = v._scoreUrbanTile(w, 22, 22, BuildingType.HOUSE, 'residential');
+    // (anchors are footprint top-left tiles: the 2x2 house at (21,21) covers dx/dy 1..2, inside the block)
+    const blockScore = v._scoreUrbanTile(w, 21, 21, BuildingType.HOUSE, 'residential');
     const laneScore = v._scoreUrbanTile(w, 23, 23, BuildingType.HOUSE, 'residential');
     assert.ok(blockScore > laneScore + 5, 'City-block parcel must beat planned street lane');
 
@@ -1653,7 +1665,8 @@ test('M3 Every era has a buildable food producer; tier-6 Nursery/Greenhouse feed
         adult(ai, 'human', 20.5, 20.5, v.id).hunger = 0;
         if (type) v.buildings.push(new Building(type, 24, 20, v.id, true));
         v.resources.food = 50;
-        for (let k = 0; k < 40; k++) ai.step(0.1);
+        // 12 s window: long enough that the fixed 4-value RNG cycle's phase does not decide the outcome
+        for (let k = 0; k < 120; k++) ai.step(0.1);
         return v.resources.food - 50;
     });
     const baseline = measure(null);
@@ -1674,7 +1687,9 @@ test('M3 Every era has a buildable food producer; tier-6 Nursery/Greenhouse feed
     v.buildings.push(new Building(BuildingType.GREENHOUSE, 16, 20, v.id, true));
     v.refreshTaskBoard(w);
     const farmJobs = v.taskBoard.filter((j) => j.kind === 'farm');
-    assert.ok(farmJobs.some((j) => j.x === 24.5) && farmJobs.some((j) => j.x === 16.5), 'Task board sends farmers to Nursery & Greenhouse');
+    // Farm jobs point at each building's door (x + door.dx + 0.5)
+    const doorX = (type, ax) => ax + BUILDING_DEFS[type].door.dx + 0.5;
+    assert.ok(farmJobs.some((j) => j.x === doorX(BuildingType.NURSERY, 24)) && farmJobs.some((j) => j.x === doorX(BuildingType.GREENHOUSE, 16)), 'Task board sends farmers to Nursery & Greenhouse');
 });
 
 /** Village with everything needed to pass the tier 1 -> 2 gate. */
@@ -1851,6 +1866,23 @@ test('M13 Overland convoy only pays supplies when a colony is actually founded',
 const fakeEngine = (w, ai) => ({ world: w, ai, camera: { fitToWorld() {} } });
 
 /** Builds a lived-in world: villages, buildings, homes/jobs, a war, a crewed warship and paved/stilted/cleared tiles. */
+/** Adds a constructed building of `type` to village `v` on the nearest anchor where its footprint fits. */
+function placeOnFreeFootprint(w, v, type) {
+    for (let r = 2; r < 30; r++) {
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+            const x = v.centerX + dx;
+            const y = v.centerY + dy;
+            if (!v.canPlaceFootprint(w, type, x, y, { requireZone: false, boulevards: false })) continue;
+            const b = new Building(type, x, y, v.id, true);
+            v.buildings.push(b);
+            occupyFootprint(w, b);
+            return b;
+        }
+    }
+    throw new Error(`no room for ${type}`);
+}
+
 function buildLivedInWorld() {
     const w = new World(60, 60, 16);
     w.generate('continents', 4242);
@@ -1888,9 +1920,8 @@ function buildLivedInWorld() {
     a.adjustTrust(b.kingdomId, -30);
 
     // Citizens with homes & jobs, a resting sleeper with herbs, an archer militia
-    const house = new Building(BuildingType.HOUSE, a.centerX + 1, a.centerY, a.id, true);
-    const farm = new Building(BuildingType.FARM, a.centerX - 1, a.centerY, a.id, true);
-    a.buildings.push(house, farm);
+    const house = placeOnFreeFootprint(w, a, BuildingType.HOUSE);
+    const farm = placeOnFreeFootprint(w, a, BuildingType.FARM);
     const citizens = [0, 1, 2, 3].map((i) => {
         const e = new Entity(a.race, a.centerX + 0.5 + i * 0.2, a.centerY + 0.5, a.id);
         e.age = e.maxAge * 0.3;
@@ -2367,6 +2398,594 @@ test('Id counters are per world: reset on a new world, advanced past loaded ids,
     const e = run.ai.spawnEntity('sheep', run.ai.entities[0].x, run.ai.entities[0].y);
     if (e) assert.ok(e.id > maxE && run.ai.entityMap.get(e.id) === e);
 });
+
+// ===================== Visual overhaul phase 5: multi-tile building footprints =====================
+console.log('\n=== MULTI-TILE FOOTPRINTS ===');
+
+/** All footprint tiles of b as "x,y" keys. */
+function footprintKeys(b) {
+    const f = getFootprint(b);
+    const out = [];
+    for (let dy = 0; dy < f.h; dy++) for (let dx = 0; dx < f.w; dx++) out.push(`${b.x + dx},${b.y + dy}`);
+    return out;
+}
+
+test('Footprints: every building type has a size class, a footprint and a bottom-edge door', () => {
+    for (const type of Object.values(BuildingType)) {
+        const def = BUILDING_DEFS[type];
+        assert.ok(BUILDING_FOOTPRINT_CLASS[type], `${type} has a footprint class`);
+        assert.ok(def.footprint.w >= 1 && def.footprint.w <= 5 && def.footprint.h >= 1 && def.footprint.h <= 5, `${type} footprint in 1..5`);
+        assert.strictEqual(def.door.dy, def.footprint.h - 1, `${type} door on the bottom row`);
+        assert.ok(def.door.dx >= 0 && def.door.dx < def.footprint.w, `${type} door inside the footprint`);
+    }
+    const size = (t) => `${footprintOfType(t).w}x${footprintOfType(t).h}`;
+    assert.strictEqual(size(BuildingType.WATCHTOWER), '1x1');
+    assert.strictEqual(size(BuildingType.WALL), '1x1');
+    assert.strictEqual(size(BuildingType.BRIDGE), '1x1');
+    assert.strictEqual(size(BuildingType.HOUSE), '2x2');
+    assert.strictEqual(size(BuildingType.SMITHY), '3x2');
+    assert.strictEqual(size(BuildingType.WINDMILL), '2x3');
+    assert.strictEqual(size(BuildingType.FARM), '3x3');
+    assert.strictEqual(size(BuildingType.TOWN_HALL), '3x3');
+    assert.strictEqual(size(BuildingType.CATHEDRAL), '4x4');
+    assert.strictEqual(size(BuildingType.WONDER), '5x5');
+    assert.strictEqual(size(BuildingType.AQUEDUCT), '3x1');
+    // Legacy buildings shrink to a 1x1 that is its own door
+    assert.deepStrictEqual({ ...getFootprint({ type: BuildingType.FARM, legacy1x1: true }) }, { w: 1, h: 1 });
+});
+
+test('Footprints: Town Hall is a 3x3 whose door is the village centre, every tile carries its id', () => {
+    const { w } = makeFlatWorld(40);
+    const v = new Village('human', 20, 20, w);
+    const hall = v.getTownHall();
+    assert.strictEqual(hall.legacy1x1, false);
+    assert.deepStrictEqual(buildingDoorTile(hall), { x: 20, y: 20 }, 'hall door on the centre tile');
+    for (const k of footprintKeys(hall)) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, hall.id, `tile ${k} carries the hall id`);
+        assert.strictEqual(w.getTile(x, y).blocked, !(x === 20 && y === 20), `only the door of ${k} is walkable`);
+        assert.strictEqual(v.getBuildingAt(x, y), hall, `getBuildingAt(${k}) finds the hall`);
+    }
+    assert.ok(isTileWalkable(w, 20, 20), 'door walkable');
+    assert.ok(!isTileWalkable(w, 20, 19), 'hall interior blocked');
+});
+
+test('Footprints: placement rejects overlap, water, foreign/unclaimed land and lane violations', () => {
+    const { w } = makeFlatWorld(60);
+    const v = new Village('human', 20, 20, w);
+    for (let y = 8; y <= 32; y++) for (let x = 8; x <= 32; x++) v.claimTile(w, x, y);
+    const H = BuildingType.HOUSE;
+    assert.ok(v.canPlaceFootprint(w, H, 24, 23), 'free claimed block accepts a house');
+    assert.ok(!v.canPlaceFootprint(w, H, 20, 19), 'overlapping the Town Hall is rejected');
+    assert.ok(!v.canPlaceFootprint(w, H, 22, 21), 'touching the Town Hall (no lane) is rejected');
+    assert.ok(!v.canPlaceFootprint(w, H, 32, 24), 'footprint sticking out of the village is rejected');
+    w.getTile(40, 40).zoneOwner = null;
+    assert.ok(!v.canPlaceFootprint(w, H, 40, 40), 'unclaimed land is rejected');
+    w.getTile(25, 27).type = TileType.SHALLOW_WATER;
+    assert.ok(!v.canPlaceFootprint(w, H, 24, 26), 'a footprint tile on water is rejected');
+    w.getTile(25, 27).type = TileType.GRASS;
+    const other = new Village('orc', 45, 45, w);
+    w.getTile(26, 12).zoneOwner = other.id;
+    assert.ok(!v.canPlaceFootprint(w, H, 25, 11), 'another kingdom\'s tile is rejected');
+    // Place one, then the same spot and a lane-touching spot fail; one lane over succeeds
+    const h1 = new Building(H, 24, 23, v.id, true);
+    v.buildings.push(h1);
+    occupyFootprint(w, h1);
+    assert.ok(!v.canPlaceFootprint(w, H, 25, 23), 'overlap with a placed house is rejected');
+    assert.ok(!v.canPlaceFootprint(w, H, 26, 23), 'house wall-to-wall with a house is rejected (1-tile lane)');
+    assert.ok(v.canPlaceFootprint(w, H, 27, 23), 'house one lane over is accepted');
+    // 1x1 props are walkable doors: allowed in lanes, never on another footprint
+    assert.ok(v.canPlaceFootprint(w, BuildingType.WELL, 26, 23), 'well may stand in the lane');
+    assert.ok(!v.canPlaceFootprint(w, BuildingType.WELL, 24, 23), 'well may not stand on the house');
+});
+
+test('Footprints: planned villages never overlap, stay inside their land and tag every footprint tile', () => {
+    const { w, ai } = makeFlatWorld(80);
+    const v = new Village('human', 40, 40, w);
+    addVillages(ai, v);
+    for (let y = 22; y <= 58; y++) for (let x = 22; x <= 58; x++) v.claimTile(w, x, y);
+    v.population = 20;
+    v.techLevel = 3;
+    withRandom([0.13, 0.71, 0.42, 0.97, 0.05, 0.58, 0.33, 0.86], () => {
+        for (let i = 0; i < 60; i++) {
+            v.resources.wood = 400;
+            v.resources.stone = 400;
+            for (const b of v.buildings) if (!b.constructed) { b.constructed = true; b.progress = b.buildWork; }
+            v.tryPlanBuilding(w);
+        }
+    });
+    const multi = v.buildings.filter((b) => getFootprint(b).w * getFootprint(b).h > 1);
+    assert.ok(v.buildings.length >= 15 && multi.length >= 8, `village grew (${v.buildings.length} buildings, ${multi.length} multi-tile)`);
+    const seen = new Map();
+    for (const b of v.buildings) {
+        for (const k of footprintKeys(b)) {
+            assert.ok(!seen.has(k), `tile ${k} shared by ${seen.get(k)?.type} and ${b.type}`);
+            seen.set(k, b);
+            const [x, y] = k.split(',').map(Number);
+            const t = w.getTile(x, y);
+            assert.strictEqual(t.zoneOwner, v.id, `${b.type} tile ${k} belongs to the village`);
+            assert.strictEqual(t.buildingId, b.id, `${b.type} tile ${k} carries its building id`);
+            assert.ok(t.isLand(), `${b.type} tile ${k} is land`);
+        }
+    }
+    ai.step(0.05); // the per-tick resync must agree with incremental registration
+    for (const [k, b] of seen) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, b.id);
+    }
+});
+
+test('Footprints: paths reach the door and never cross a non-door footprint tile', () => {
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 10, 10, w);
+    addVillages(ai, v);
+    for (let y = 4; y <= 36; y++) for (let x = 4; x <= 36; x++) v.claimTile(w, x, y);
+    const temple = new Building(BuildingType.TEMPLE, 20, 20, v.id, true); // 3x3: x 20..22, y 20..22, door (21,22)
+    v.buildings.push(temple);
+    occupyFootprint(w, temple);
+    const blockedKeys = new Set(footprintKeys(temple).filter((k) => k !== '21,22'));
+    const door = buildingDoorTile(temple);
+    assert.deepStrictEqual(door, { x: 21, y: 22 });
+    // From behind (north) the route must walk around the building to the front door
+    for (const [sx, sy] of [[21.5, 17.5], [17.5, 21.5], [25.5, 19.5], [21.5, 26.5]]) {
+        const path = findPath(w, sx, sy, door.x + 0.5, door.y + 0.5, false, 400);
+        assert.ok(path.length > 0, `path from (${sx},${sy})`);
+        const last = path[path.length - 1];
+        assert.deepStrictEqual([Math.floor(last.x), Math.floor(last.y)], [21, 22], 'path ends on the door');
+        for (const p of path) assert.ok(!blockedKeys.has(`${Math.floor(p.x)},${Math.floor(p.y)}`), `waypoint ${p.x},${p.y} inside the temple`);
+    }
+    // Straight through the middle is impossible; the detour goes around
+    const through = findPath(w, 21.5, 18.5, 21.5, 24.5, false, 400);
+    assert.ok(through.length > 0);
+    for (const p of through) assert.ok(!blockedKeys.has(`${Math.floor(p.x)},${Math.floor(p.y)}`), 'detour avoids the footprint');
+    // A citizen told to go "to the building centre" walks to its edge/door and never enters
+    const e = adult(ai, 'human', 21.5, 17.5, v.id);
+    let entered = false;
+    for (let i = 0; i < 400; i++) {
+        e._moveToward(0.05, ai, 21.5, 21.5);
+        if (blockedKeys.has(`${Math.floor(e.x)},${Math.floor(e.y)}`)) entered = true;
+        e.pathCooldown = Math.max(0, e.pathCooldown - 0.05);
+    }
+    assert.ok(!entered, 'never steps onto a blocked footprint tile');
+    assert.ok(distToBuilding(e.x, e.y, temple) <= 1.35, `arrives next to the temple (d=${distToBuilding(e.x, e.y, temple).toFixed(2)})`);
+    // A unit caught inside a footprint walks out
+    const trapped = adult(ai, 'human', 20.5, 20.5, v.id);
+    const out = findPath(w, trapped.x, trapped.y, 30.5, 30.5, false, 400);
+    assert.ok(out.length > 0, 'a unit inside a footprint can path out');
+});
+
+test('Footprints: ruin/destroy/god power clear every footprint tile', () => {
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 10, 10, w);
+    addVillages(ai, v);
+    const farm = new Building(BuildingType.FARM, 20, 20, v.id, true);
+    v.buildings.push(farm);
+    occupyFootprint(w, farm);
+    const keys = footprintKeys(farm);
+    ai.damageBuildingsInRadius(21.5, 21.5, 1, 9999);
+    assert.ok(farm.ruined, 'first blast ruins the farm');
+    for (const k of keys) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, farm.id, 'ruins keep their lot');
+    }
+    ai.damageBuildingsInRadius(23.2, 23.2, 1.2, 9999); // reaches only the corner tile (22,22) of the footprint
+    assert.ok(!v.buildings.includes(farm), 'second blast clears the ruin');
+    for (const k of keys) {
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w.getTile(x, y).buildingId, null, `tile ${k} freed`);
+        assert.strictEqual(w.getTile(x, y).blocked, false);
+    }
+    // Buildings dropped from a list by any other path are cleared by the per-tick resync
+    const house = new Building(BuildingType.HOUSE, 26, 20, v.id, true);
+    v.buildings.push(house);
+    ai.step(0.05);
+    assert.strictEqual(w.getTile(27, 21).buildingId, house.id);
+    v.buildings.splice(v.buildings.indexOf(house), 1);
+    ai.step(0.05);
+    assert.strictEqual(w.getTile(27, 21).buildingId, null, 'removed house frees its tiles on the next tick');
+    assert.strictEqual(w.getTile(26, 20).blocked, false);
+});
+
+test('Footprints: v5 save with packed 1-tile buildings loads, misfits become legacy1x1, v6 keeps the flag', () => {
+    const { w, ai } = makeFlatWorld(40);
+    const v = new Village('human', 10, 10, w);
+    addVillages(ai, v);
+    const save = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(w, ai))));
+    assert.strictEqual(save.version, SAVE_VERSION);
+    assert.ok(SAVE_VERSION >= 6);
+    // An old (v5) layout: 1-tile buildings side by side next to a 1-tile hall at the centre
+    const sv = save.villages[0];
+    sv.buildings = [
+        { id: 'h', type: 'town_hall', x: 10, y: 10, hp: 320, progress: 40, constructed: true, ruined: false },
+        { id: 'a', type: 'house', x: 11, y: 10, hp: 120, progress: 28, constructed: true, ruined: false },
+        { id: 'b', type: 'house', x: 12, y: 10, hp: 120, progress: 28, constructed: true, ruined: false },
+        { id: 'f', type: 'farm', x: 20, y: 20, hp: 80, progress: 24, constructed: true, ruined: false },
+        { id: 't', type: 'watchtower', x: 21, y: 21, hp: 180, progress: 38, constructed: true, ruined: false },
+    ].map((b, i) => ({ ...b, id: 9000 + i }));
+    save.version = 5;
+    for (const e of save.entities) { e.homeBuildingId = null; e.workBuildingId = null; }
+    const w2 = new World(40, 40, 16);
+    const ai2 = new AISystem(w2, null);
+    SaveManager.deserialize(fakeEngine(w2, ai2), save);
+    const bs = ai2.villages[0].buildings;
+    const byType = (t, i = 0) => bs.filter((b) => b.type === t)[i];
+    assert.strictEqual(byType('town_hall').legacy1x1, true, 'hall overlapping the house anchors stays 1x1');
+    assert.strictEqual(byType('house', 0).legacy1x1, true, 'house whose 2x2 covers its neighbour stays 1x1');
+    assert.strictEqual(byType('house', 1).legacy1x1, false, 'last house of the row has room for its 2x2');
+    assert.strictEqual(byType('farm').legacy1x1, true, 'farm overlapping the tower anchor stays 1x1');
+    assert.strictEqual(byType('watchtower').legacy1x1, false);
+    const seen = new Set();
+    for (const b of bs) for (const k of footprintKeys(b)) {
+        assert.ok(!seen.has(k), `no overlap after load (${k})`);
+        seen.add(k);
+        const [x, y] = k.split(',').map(Number);
+        assert.strictEqual(w2.getTile(x, y).buildingId, b.id, `tile ${k} indexed after load`);
+    }
+    // v6 round trip keeps legacy flags; rebuilding a legacy ruin restores its footprint once there is room
+    const resaved = JSON.parse(JSON.stringify(SaveManager.serialize(fakeEngine(w2, ai2))));
+    assert.strictEqual(resaved.version, SAVE_VERSION);
+    const flags = resaved.villages[0].buildings.map((b) => Boolean(b.legacy1x1));
+    assert.deepStrictEqual(flags, [true, true, false, true, false]);
+    const w3 = new World(40, 40, 16);
+    const ai3 = new AISystem(w3, null);
+    SaveManager.deserialize(fakeEngine(w3, ai3), resaved);
+    assert.deepStrictEqual(ai3.villages[0].buildings.map((b) => b.legacy1x1), flags);
+    const v3 = ai3.villages[0];
+    const farm3 = v3.buildings.find((b) => b.type === 'farm');
+    const tower3 = v3.buildings.find((b) => b.type === 'watchtower');
+    v3.buildings.splice(v3.buildings.indexOf(tower3), 1);
+    ai3.step(0.05);
+    farm3.takeDamage(1e6);
+    farm3.resetForRebuild();
+    assert.ok(restoreLegacyFootprint(w3, farm3), 'rebuilt farm takes its full 3x3');
+    assert.strictEqual(farm3.legacy1x1, false);
+    assert.strictEqual(w3.getTile(22, 22).buildingId, farm3.id);
+});
+
+console.log('\n=== SPRITE PIPELINE ===');
+
+const px = (p, x, y) => Array.from(p.data.slice((y * p.w + x) * 4, (y * p.w + x) * 4 + 4));
+
+test('Sprite compiler maps palette strings to RGBA pixels with the right anchor', () => {
+    const def = { palette: { a: '#ff0000', b: 'rgba(0,0,255,0.5)' }, layers: [{ ox: -1, oy: -2, rows: ['a.', 'ob'] }] };
+    const p = compileSprite(def, { base: resolvePalette('human') });
+    assert.equal(p.w, 2); assert.equal(p.h, 2);
+    assert.equal(p.ax, 1); assert.equal(p.ay, 2);
+    assert.deepEqual(px(p, 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(p, 1, 0), [0, 0, 0, 0], "'.' is transparent");
+    assert.deepEqual(px(p, 0, 1), [...parseColor(resolvePalette('human').o)], "'o' is the shared ink outline");
+    assert.deepEqual(px(p, 1, 1), [0, 0, 255, 128]);
+    assert.throws(() => compileSprite({ layers: [{ ox: 0, oy: 0, rows: ['?'] }] }), /no colour/);
+});
+
+test('Sprite compiler: layers composite in order, optional layers & named offsets', () => {
+    const def = { palette: { a: '#111111', b: '#222222' }, layers: [
+        { ox: 0, oy: 0, rows: ['aa'] },
+        { name: 'sway', ox: 0, oy: 0, rows: ['b'] },
+        { when: 'extra', ox: 0, oy: 1, rows: ['b'] },
+    ] };
+    const base = compileSprite(def);
+    assert.equal(base.h, 1, 'optional layer off by default');
+    assert.deepEqual(px(base, 0, 0), [0x22, 0x22, 0x22, 255], 'later layer on top');
+    const shifted = compileSprite(def, { offsets: { sway: [-1, 0] }, flags: { extra: true } });
+    assert.equal(shifted.w, 3); assert.equal(shifted.h, 2);
+    assert.equal(shifted.ax, 1, 'bbox grows left, anchor follows');
+    assert.deepEqual(px(shifted, 0, 0), [0x22, 0x22, 0x22, 255]);
+    assert.deepEqual(px(shifted, 1, 0), [0x11, 0x11, 0x11, 255]);
+    // semi-transparent over opaque blends (source-over)
+    const blend = compileSprite({ palette: { a: '#000000', b: 'rgba(255,255,255,0.5)' }, layers: [{ ox: 0, oy: 0, rows: ['a'] }, { ox: 0, oy: 0, rows: ['b'] }] });
+    assert.deepEqual(px(blend, 0, 0), [128, 128, 128, 255]);
+});
+
+test('Sprite compiler: palette swap (kingdom colour, variants) & horizontal flip', () => {
+    const def = { layers: [{ ox: -1, oy: -1, rows: ['KkQ'] }] };
+    const red = compileSprite(def, { base: resolvePalette('orc', 'tribal', '#ff0000') });
+    const blue = compileSprite(def, { base: resolvePalette('orc', 'tribal', '#0000ff') });
+    assert.deepEqual(px(red, 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(blue, 0, 0), [0, 0, 255, 255]);
+    assert.ok(px(red, 1, 0)[0] < 255 && px(red, 2, 0)[1] > 0, 'dark/light kingdom ramp derived');
+    assert.deepEqual(Object.keys(kingdomRamp('#123456')).sort(), Object.values(KINGDOM_CHARS).sort());
+    const over = compileSprite(def, { base: resolvePalette('orc', 'tribal', '#ff0000'), palette: { K: '#00ff00' } });
+    assert.deepEqual(px(over, 0, 0), [0, 255, 0, 255], 'per-call override wins');
+    // flip mirrors pixels around the anchor
+    const asym = compileSprite({ palette: { a: '#ff0000', b: '#00ff00' }, layers: [{ ox: -1, oy: 0, rows: ['ab.'] }] });
+    const f = compileSprite({ palette: { a: '#ff0000', b: '#00ff00' }, layers: [{ ox: -1, oy: 0, rows: ['ab.'] }] }, { flip: true });
+    assert.equal(f.w, 3); assert.equal(asym.ax, 1); assert.equal(f.ax, 2);
+    assert.deepEqual(px(f, 2, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(f, 1, 0), [0, 255, 0, 255]);
+    assert.deepEqual(px(f, 0, 0), [0, 0, 0, 0]);
+    assert.deepEqual(flipPixels(f).data, asym.data, 'double flip is identity');
+    // skiff: facing left is the mirror of facing right
+    const r = compileSkiff('elf', 1), l = compileSkiff('elf', -1);
+    assert.equal(l.ax, r.w - r.ax);
+    assert.deepEqual(px(l, l.w - 1 - 3, 2), px(r, 3, 2));
+});
+
+test('Sprite compiler: half-scale LOD dimensions, anchor, scale & box filter', () => {
+    const p = compileSprite({ palette: { a: '#ff0000', b: '#0000ff' }, layers: [{ ox: -2, oy: -3, rows: ['aabb.', 'aabb.', 'a....'] }] });
+    const lod = downsamplePixels(p);
+    assert.equal(lod.w, 3); assert.equal(lod.h, 2);
+    assert.equal(lod.ax, 1); assert.equal(lod.ay, 1.5);
+    assert.equal(lod.scale, 2);
+    assert.deepEqual(px(lod, 0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(px(lod, 1, 0), [0, 0, 255, 255]);
+    assert.deepEqual(px(lod, 2, 0), [0, 0, 0, 0]);
+    assert.deepEqual(px(lod, 0, 1), [255, 0, 0, 64], 'partial coverage keeps colour, alpha = coverage');
+    const half = compileSprite({ scale: 0.5, palette: { a: '#fff' }, layers: [{ ox: 0, oy: 0, rows: ['aaaa', 'aaaa'] }] });
+    const hl = downsamplePixels(half);
+    assert.equal(hl.scale, 1, '32px art (scale 0.5) LOD is 16px (scale 1)');
+    assert.equal(hl.w * hl.scale, half.w * half.scale, 'same world width');
+});
+
+test('Sprite helpers: stacking layers, direction fallback, palettes & era bands', () => {
+    const body = { palette: { a: '#010101' }, layers: [{ ox: 0, oy: 0, rows: ['a'] }] };
+    const hat = { palette: { b: '#020202' }, layers: [{ ox: 0, oy: -1, rows: ['b'] }] };
+    const st = compileSprite(stackSprites(body, hat));
+    assert.equal(st.h, 2); assert.deepEqual(px(st, 0, 0), [2, 2, 2, 255]);
+    const set = { s: body, e: hat };
+    assert.deepEqual(pickDirection(set, 'w'), { def: hat, flip: true });
+    assert.deepEqual(pickDirection(set, 'n'), { def: body, flip: false });
+    for (const race of ['human', 'elf', 'dwarf', 'orc']) {
+        const pal = resolvePalette(race, 'classical', '#abcdef');
+        for (const ch of ['o', 'W', 'w', 'x', 'R', 'K', 'k', 'Q', 'G', 'g', 'N']) assert.ok(pal[ch], `${race} palette has ${ch}`);
+        for (const ramp of Object.values(RACE_PALETTES[race])) assert.equal(ramp.length, 3);
+    }
+    assert.equal(eraBand(1), 'tribal'); assert.equal(eraBand(4), 'classical'); assert.equal(eraBand(6), 'modern');
+    assert.notEqual(resolvePalette('human', 'modern').G, resolvePalette('human', 'tribal').G);
+});
+
+test('Ported sprites compile for every variant & sway frame and match the legacy recipes', () => {
+    for (const name of Object.keys(NATURE_SPRITES)) {
+        const nv = (NATURE_VARIANTS[name] || [{}]).length;
+        for (let v = 0; v < nv; v++) for (const sw of [-1, 0, 1]) {
+            const p = compileNature(name, v, sw);
+            assert.ok(p.w > 0 && p.h > 0 && p.data.length === p.w * p.h * 4, `${name}/${v}/${sw}`);
+        }
+    }
+    // Pine: legacy fillRect('#7de0a8', cx - 1, cy - 14, 2, 2) and trunk '#5c3d28' at (cx - 2, cy + 1) (rows above it are covered by foliage)
+    const pine = compileNature('pine');
+    assert.deepEqual(px(pine, pine.ax - 1, pine.ay - 14), [0x7d, 0xe0, 0xa8, 255]);
+    assert.deepEqual(px(pine, pine.ax - 2, pine.ay + 1), [0x5c, 0x3d, 0x28, 255]);
+    // Cherry canopy sways, trunk does not
+    const c0 = compileNature('cherry', 0, 0), c1 = compileNature('cherry', 0, 1);
+    assert.deepEqual(px(c1, c1.ax - 1, c1.ay), px(c0, c0.ax - 1, c0.ay), 'trunk anchored');
+    assert.deepEqual(px(c1, c1.ax + 1 - 5, c1.ay - 11), [0xff, 0xf0, 0xf5, 255], 'canopy highlight shifted by +1');
+    // Season swap on the bush; berries only outside winter
+    const summer = compileNature('bush', 1), winter = compileNature('bush', 3);
+    assert.notDeepEqual(px(summer, summer.ax, summer.ay), px(winter, winter.ax, winter.ay));
+    assert.deepEqual(px(summer, summer.ax - 2, summer.ay - 1), [0xe6, 0x39, 0x46, 255]);
+    assert.notDeepEqual(px(winter, winter.ax - 2, winter.ay - 1), [0xe6, 0x39, 0x46, 255]);
+    const dw = compileSkiff('dwarf', 1);
+    assert.deepEqual(px(dw, dw.ax + 1, dw.ay - 8), [...parseColor(VESSEL_SPECS.dwarf.sail)], 'race sail swap');
+});
+
+test('Sprite atlas packs lazily, caches by key, evicts within limits (Node, fake canvas)', () => {
+    let canvases = 0;
+    const fakeCanvas = (w, h) => { canvases++; return { width: w, height: h, getContext: () => ({ putPixels() {} }) }; };
+    const atlas = new SpriteAtlas({ pageSize: 64, maxPages: 2, createCanvas: fakeCanvas });
+    let builds = 0;
+    const sprite = (w, h) => () => { builds++; return { w, h, ax: 0, ay: 0, scale: 1, data: new Uint8ClampedArray(w * h * 4) }; };
+    const k = spriteKey('tree', 'human', 'tribal', '#fff', 0);
+    const a = atlas.get(k, sprite(30, 30));
+    const b = atlas.get(k, sprite(30, 30));
+    assert.equal(a, b); assert.equal(builds, 1, 'built once');
+    assert.equal(canvases, 0 + 1, 'first page created lazily');
+    const c = atlas.get('other', sprite(30, 30));
+    assert.equal(c.canvas, a.canvas); assert.ok(c.sx >= a.sx + a.w, 'packed beside, with gutter');
+    for (let i = 0; i < 12; i++) atlas.get('fill' + i, sprite(30, 30));
+    assert.ok(atlas.pages.length <= 2, 'page limit respected');
+    assert.ok(atlas.generation >= 1, 'eviction reset happened');
+    assert.equal(atlas.get('empty', () => null), null, 'empty builds cached as null');
+    const big = atlas.get('big', sprite(100, 10));
+    assert.equal(big.sx, 0, 'oversized sprite gets its own canvas');
+    const lod = atlas.getLod('lod', sprite(8, 6));
+    assert.equal(lod.w, 4); assert.equal(lod.scale, 2);
+});
+
+test('World pass draws in bottom-edge order with stable ties', () => {
+    const pass = new WorldPass();
+    const log = [];
+    const kind = pass.register('t', (ctx, ref) => log.push(ref));
+    const ctx = { drawImage: (c, sx) => log.push('sprite' + sx), globalAlpha: 1 };
+    pass.begin();
+    pass.add(kind, 30, 'c');
+    pass.add(kind, 10, 'a1');
+    pass.addSprite({ canvas: null, sx: 7, sy: 0, w: 1, h: 1, ax: 0, ay: 0, scale: 1 }, 0, 0, 20);
+    pass.add(kind, 10, 'a2');
+    pass.flush(ctx);
+    assert.deepEqual(log, ['a1', 'a2', 'sprite7', 'c']);
+    assert.equal(pass.size, 0);
+    assert.equal(footprintSortY(3, 16, 1), 56);
+    assert.equal(footprintSortY(3, 16, 2), 72);
+});
+
+console.log('\n=== CHARACTER SPRITES ===');
+
+const pLook = (race, role = 'worker', outfit = 'laborer', age = 'adult', o = {}) => ({
+    race, era: o.era || 'classical', role, outfit, age, variant: o.variant ?? 0, gender: o.gender || 'm',
+    weapon: o.weapon ?? (role === 'soldier' ? 'sword' : role === 'leader' ? 'scepter' : null), color: o.color || '#3a86ff',
+});
+const solidRows = (def) => {
+    const L = def.layers[0];
+    let top = Infinity, bottom = -Infinity;
+    L.rows.forEach((row, j) => { if (/[^.a]/.test(row.replace(/[pL]/g, '.'))) { top = Math.min(top, L.oy + j); bottom = Math.max(bottom, L.oy + j); } });
+    return { top, bottom, h: bottom - top + 1 };
+};
+
+test('Person heights follow the scale guide (adult 0.9 tile, child 0.6, dwarf 0.7, elf 1.0, orc 1.05)', () => {
+    assert.equal(figureHeight('human'), 28);
+    assert.equal(figureHeight('elf'), 32);
+    assert.equal(figureHeight('dwarf'), 22);
+    assert.equal(figureHeight('orc'), 34);
+    assert.equal(figureHeight('human', 'child'), 19);
+    assert.ok(figureHeight('human', 'elder') < 28);
+    // the painted, outlined standing figure (no headgear) matches the metric, feet on FEET_Y
+    for (const race of PERSON_RACES) {
+        const r = solidRows(composePerson(pLook(race), { anim: 'idle', frame: 0, dir: 's' }));
+        assert.equal(r.h, figureHeight(race), race);
+        assert.equal(r.bottom, FEET_Y + 1, `${race} feet outline on the ground line`);
+    }
+});
+
+test('Layer stacking: one trimmed layer, scale 0.5, frame fits 16x32-class bounds, outline is brown ink', () => {
+    for (const race of PERSON_RACES) for (const age of AGES) for (const dir of ['s', 'n', 'e']) {
+        const def = composePerson(pLook(race, 'worker', 'laborer', age), { anim: 'walk', frame: 1, dir });
+        assert.equal(def.scale, 0.5);
+        assert.equal(def.layers.length, 1);
+        const L = def.layers[0];
+        assert.ok(L.rows.every((r) => r.length === L.rows[0].length), 'rectangular rows');
+        assert.ok(L.rows[0].length <= 20 && L.rows.length <= 40, `${race}/${age}/${dir} ${L.rows[0].length}x${L.rows.length}`);
+        assert.ok(L.rows.join('').includes('o'), 'has outline');
+    }
+    const px = compilePerson(pLook('human'), { anim: 'idle', frame: 0, dir: 's' }, resolvePalette('human', 'classical', '#3a86ff'));
+    let ink = 0, black = 0;
+    for (let i = 0; i < px.data.length; i += 4) {
+        if (px.data[i + 3] !== 255) continue;
+        if (px.data[i] === 0x2b && px.data[i + 1] === 0x1d && px.data[i + 2] === 0x14) ink++;
+        if (px.data[i] === 0 && px.data[i + 1] === 0 && px.data[i + 2] === 0) black++;
+    }
+    assert.ok(ink > 40);
+    assert.equal(black, 0);
+});
+
+test('Every race x role x age x direction x animation frame composes and compiles', () => {
+    const roles = [['worker', 'farmer', null], ['soldier', 'vanguard', 'sword'], ['soldier', 'archer', 'bow'], ['soldier', 'cavalry', 'spear'], ['scout', 'scout', null], ['leader', 'leader', 'scepter']];
+    let n = 0;
+    for (const race of [...PERSON_RACES, 'goblin']) for (const [role, outfit, weapon] of roles) for (const age of AGES) for (const dir of ['s', 'n', 'e', 'w']) {
+        for (const [anim, count] of Object.entries(ANIM_FRAMES)) {
+            for (let f = 0; f < count; f++) {
+                const pose = { anim, frame: f, dir, kind: anim === 'work' ? WORK_KINDS[f % 5] : null, weapon: anim === 'attack' ? (weapon || 'club') : undefined, carry: anim === 'walk' ? CARRY_ITEMS[f] : null };
+                const look = pLook(race, role, outfit, age, { weapon });
+                const px = compilePerson(look, pose, resolvePalette(race in RACE_PALETTES ? race : 'human', 'classical', '#e63946'));
+                assert.ok(px.w > 0 && px.h > 0 && px.data.length === px.w * px.h * 4);
+                n++;
+            }
+        }
+    }
+    assert.ok(n > 2000);
+});
+
+test('Kingdom colour reaches the sprite through the palette swap (K band)', () => {
+    const look = pLook('human', 'soldier', 'vanguard');
+    const def = composePerson(look, { anim: 'idle', frame: 0, dir: 's' });
+    assert.ok(def.layers[0].rows.join('').includes(KINGDOM_CHARS.mid));
+    const count = (color) => {
+        const px = compilePerson(look, { anim: 'idle', frame: 0, dir: 's' }, resolvePalette('human', 'classical', color));
+        const [r, g, b] = parseColor(color);
+        let k = 0;
+        for (let i = 0; i < px.data.length; i += 4) if (px.data[i] === r && px.data[i + 1] === g && px.data[i + 2] === b) k++;
+        return k;
+    };
+    assert.ok(count('#e63946') > 5);
+    assert.equal(count('#e63946'), count('#2ec4b6'));
+});
+
+test('Palette keys: per-look overrides are cached, stable and vary by variant / age / era', () => {
+    const a = personPalette(pLook('human'));
+    assert.equal(a, personPalette(pLook('human')));
+    assert.notEqual(personPalette(pLook('human', 'worker', 'laborer', 'adult', { variant: 1 })).h, a.h);
+    assert.notEqual(personPalette(pLook('human', 'worker', 'laborer', 'elder')).h, a.h);
+    assert.notEqual(personPalette(pLook('human', 'worker', 'laborer', 'adult', { era: 'modern' }))['5'], a['5']);
+    const k1 = lookKey({ ...pLook('orc'), color: '#e63946' });
+    assert.equal(k1, lookKey({ ...pLook('orc'), color: '#e63946' }));
+    assert.notEqual(k1, lookKey({ ...pLook('orc'), color: '#3a86ff' }));
+    assert.notEqual(k1, lookKey({ ...pLook('orc', 'worker', 'laborer', 'child') , color: '#e63946' }));
+    // pose codes are unique across the pose space
+    const seen = new Set();
+    for (let a2 = 0; a2 < 7; a2++) for (let f = 0; f < 4; f++) for (const d of ['s', 'e', 'n', 'w']) for (const k of [null, ...WORK_KINDS]) for (const c of [null, ...CARRY_ITEMS]) for (const at of [false, true]) {
+        seen.add(poseCode(['idle', 'walk', 'work', 'attack', 'hurt', 'death', 'sleep'][a2], f, d, k, c, at));
+    }
+    assert.equal(seen.size, 7 * 4 * 4 * 6 * 7 * 2);
+});
+
+test('Facing from the movement vector: 4 directions, hysteresis on diagonals, kept when idle', () => {
+    assert.equal(facingFromVector(1, 0, 's'), 'e');
+    assert.equal(facingFromVector(-1, 0.1, 's'), 'w');
+    assert.equal(facingFromVector(0.1, 1, 'e'), 's');
+    assert.equal(facingFromVector(0, -1, 'e'), 'n');
+    assert.equal(facingFromVector(1, 1, 's'), 's');
+    assert.equal(facingFromVector(1, 1, 'e'), 'e');
+    assert.equal(facingFromVector(1, 1, 'n'), 'e');
+    assert.equal(facingFromVector(0, 0, 'w'), 'w');
+});
+
+test('Frame selection by state: walk 4, idle 2 (blink), work 4, attack 3, hurt, sleep, death 3', () => {
+    const base = { state: EntityState.IDLE, moving: false, t: 0, id: 0 };
+    const frames = (s, n = 400) => { const set = new Set(); for (let i = 0; i < n; i++) { const p = selectPose({ ...s, t: i / 60 }); set.add(p.anim + p.frame); } return set; };
+    assert.deepEqual([...frames({ ...base, moving: true })].sort(), ['walk0', 'walk1', 'walk2', 'walk3']);
+    assert.deepEqual([...frames(base)].sort(), ['idle0', 'idle1']);
+    assert.deepEqual([...frames({ ...base, state: EntityState.GATHER, atWork: true })].sort(), ['work0', 'work1', 'work2', 'work3']);
+    assert.deepEqual([...frames({ ...base, state: EntityState.GATHER, atWork: false })].sort(), ['idle0', 'idle1']);
+    assert.deepEqual([...frames({ ...base, state: EntityState.DEFEND })].sort(), ['attack0', 'attack1', 'attack2']);
+    assert.deepEqual(selectPose({ ...base, hurt: true, state: EntityState.DEFEND }), { anim: 'hurt', frame: 0 });
+    assert.deepEqual(selectPose({ ...base, state: EntityState.REST, restReason: 'sleep' }), { anim: 'sleep', frame: 0 });
+    assert.equal(selectPose({ ...base, state: EntityState.REST, restReason: 'sleep', moving: true }).anim, 'walk');
+    assert.deepEqual([0, 0.2, 1].map((d) => selectPose({ dead: true, deathT: d }).frame), [0, 1, 2]);
+    // LOD halves the walk / work cycles and freezes idle
+    assert.deepEqual([...frames({ ...base, moving: true, lod: true })].sort(), ['walk0', 'walk2']);
+    assert.deepEqual([...frames({ ...base, lod: true })], ['idle0']);
+});
+
+test('Held tool / carried item / weapon / status icon mapping', () => {
+    const tile = (type, extra = {}) => ({ type, isWater: () => type === TileType.SHALLOW_WATER || type === TileType.WATER, ...extra });
+    assert.equal(workKindFor(EntityState.BUILD, null, null), 'build');
+    assert.equal(workKindFor(EntityState.GATHER, 'wood', tile(TileType.FOREST)), 'chop');
+    assert.equal(workKindFor(EntityState.GATHER, 'iron', tile(TileType.MOUNTAIN)), 'dig');
+    assert.equal(workKindFor(EntityState.GATHER, 'food', tile(TileType.SHALLOW_WATER, { resource: 'fish' })), 'fish');
+    assert.equal(workKindFor(EntityState.GATHER, 'food', tile(TileType.GRASS)), 'harvest');
+    assert.equal(posePlan({ anim: 'work', frame: 0, dir: 'e', kind: 'chop' }).tool, 'axe');
+    assert.equal(posePlan({ anim: 'work', frame: 0, dir: 'e', kind: 'fish' }).tool, 'rod');
+    assert.equal(carryFor({ wood: 0, stone: 0, food: 0, herb: 0 }), null);
+    assert.equal(carryFor({ wood: 4, stone: 1, food: 0 }), 'wood');
+    assert.equal(carryFor({ food: 3 }, 'fisher'), 'fish');
+    assert.equal(carryFor({ food: 3 }, 'farmer'), 'grain');
+    assert.equal(carryFor({ iron: 2, gold: 2, stone: 3 }), 'ore');
+    assert.equal(weaponFor('soldier', 'archer', 'classical'), 'bow');
+    assert.equal(weaponFor('soldier', 'vanguard', 'tribal'), 'club');
+    assert.equal(weaponFor('soldier', 'vanguard', 'modern'), 'sword');
+    assert.equal(weaponFor('worker', 'miner', 'classical'), null);
+    assert.equal(weaponFor('worker', 'miner', 'classical', true), 'pick');
+    assert.equal(weaponFor('leader', 'leader', 'classical', true), 'sword');
+    const e = { state: EntityState.REST, memory: { restReason: 'sleep' }, hp: 10, maxHp: 100, hunger: 90, routedTimer: 0 };
+    assert.equal(statusFor(e), 'sleep');
+    assert.equal(statusFor({ ...e, memory: { restReason: 'flee' } }), 'flee');
+    assert.equal(statusFor({ ...e, state: EntityState.IDLE }), 'hurt');
+    assert.equal(statusFor({ ...e, state: EntityState.IDLE, hp: 100 }), 'hungry');
+    assert.equal(statusFor({ ...e, state: EntityState.IDLE, hp: 100, hunger: 0 }), null);
+    for (const id of STATUS_ICONS) assert.ok(compileStatusIcon(id).w > 0);
+    // tools rotate about their grip: the grip pixel stays at the origin
+    for (const [id, t] of Object.entries(PERSON_TOOLS)) {
+        for (const deg of [0, 45, 90, 135]) {
+            const cells = rotatePart(t, deg);
+            assert.ok(cells.some((c) => c.x === 0 && c.y === 0), `${id}@${deg}`);
+        }
+    }
+});
+
+test('Entity look: role / age / era / kingdom colour from the live entity', () => {
+    const w = new World(30, 30, 16);
+    w.generate('continents', 7);
+    const v = new Village('orc', 10, 10, w);
+    v.techLevel = 6;
+    const fakeAi = { getVillage: (id) => (id === v.id ? v : null) };
+    const e = new Entity(RaceId.ORC, 10, 10, v.id);
+    e.role = 'soldier';
+    e.unitClass = 'archer';
+    e.age = e.maxAge * 0.5;
+    const look = lookForEntity(e, fakeAi);
+    assert.equal(look.era, 'modern');
+    assert.equal(look.color, v.color);
+    assert.equal(look.weapon, 'bow');
+    assert.equal(look.age, 'adult');
+    assert.equal(look, lookForEntity(e, fakeAi), 'interned');
+    e.age = 0;
+    const child = lookForEntity(e, fakeAi);
+    assert.equal(child.age, 'child');
+    assert.equal(child.role, 'worker');
+    assert.equal(child.weapon, null);
+});
+(await import('./p4Sprites.mjs')).default(test);
+(await import('./p6Buildings.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

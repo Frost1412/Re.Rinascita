@@ -43,6 +43,8 @@ export class Tile {
         this.paved = props.paved ?? 0; // [0..3] 0=natural, 1=dirt/gravel, 2=race brick, 3=marble/energy road
         this.hasStilts = Boolean(props.hasStilts); // Coastal wooden/stone water pilings allowing building/walking on shallow water
         this.zoneOwner = props.zoneOwner ?? null; // Village ID or null
+        this.buildingId = null; // Id of the building whose footprint covers this tile (derived, not saved)
+        this.blocked = false; // Footprint tile other than the door: impassable (derived, not saved)
     }
 
     /** Returns true if this tile can be ignited by fire. */
