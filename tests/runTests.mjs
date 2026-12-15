@@ -2721,6 +2721,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
     assert.equal(child.role, 'worker');
     assert.equal(child.weapon, null);
 });
+(await import('./p4Sprites.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

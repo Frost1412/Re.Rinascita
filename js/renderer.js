@@ -10,13 +10,15 @@ import { SeededRandom } from './noise.js';
 import { BUILDING_DEFS, BuildingType } from './building.js';
 import { RaceId, RACES } from './race.js';
 import { EntityState } from './entity.js';
-import { VESSEL_SPECS } from './vessel.js';
 import { worldAtlas, spriteKey, drawAtlasSprite } from './art/spriteAtlas.js';
 import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
 import { compileBuilding } from './art/sprites/buildings.js';
-import { compileSkiff } from './art/sprites/vessels.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
 import { PeopleRenderer } from './render/characterSprites.js';
+import { CreatureSprites, vesselHalfLength } from './render/creatureSprites.js';
+
+/** Below this effective zoom, creature / vessel sprites (32px art at 0.5) use the half-size LOD. */
+const CREATURE_LOD_ZOOM = 1;
 
 const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ff99ac', '#a8dadc', '#f4a261'];
 
@@ -80,6 +82,7 @@ export class Renderer {
         this.KIND_BUILDING = this.pass.register('building', (ctx, b, px, py, v) => this._drawBuilding(ctx, b, v, px, py));
         this.KIND_VESSEL = this.pass.register('vessel', (ctx, s) => this._drawVessel(ctx, s));
         this.KIND_ENTITY = this.pass.register('entity', (ctx, rec) => this._drawEntityBody(ctx, rec));
+        this.creatures = new CreatureSprites(this.atlas);
     }
 
     getNightFactor(elapsedTime) {
@@ -696,6 +699,7 @@ export class Renderer {
             this._collectBuildings(pass, ai, elapsedTime, nightFactor);
             this._collectVessels(pass, ai, elapsedTime);
             this._collectEntities(pass, ai, elapsedTime, uiState);
+            this.creatures.collectCorpses(pass, elapsedTime, ts, this._spriteLod(), cam.getVisibleBounds());
         } else {
             this._entCount = 0;
         }
@@ -2555,121 +2559,52 @@ export class Renderer {
     _collectVessels(pass, ai, elapsedTime = 0) {
         if (!ai?.vessels || ai.vessels.length === 0) return;
         this._vesselTime = elapsedTime;
+        this._vesselAi = ai;
         const ts = this.world.tileSize;
         const bounds = this.camera.getVisibleBounds();
         for (const s of ai.vessels) {
             const vx = s.x * ts;
             const vy = s.y * ts;
-            if (vx + 48 < bounds.left || vx - 48 > bounds.right || vy + 16 < bounds.top || vy - 40 > bounds.bottom) continue;
+            const half = vesselHalfLength(s) + 8;
+            if (vx + half < bounds.left || vx - half > bounds.right || vy - 8 > bounds.bottom || vy + half * 1.2 < bounds.top) continue;
             // Sort by the waterline (hull bottom)
             pass.add(this.KIND_VESSEL, Math.round(vy) + (s.isLarge ? 7 : 4), s);
         }
     }
 
-    /** One vessel; called by the world pass in depth order. Large ships are still legacy fillRect. */
+    /** Effective zoom below which 32px-art sprites switch to their half-size LOD. */
+    _spriteLod() {
+        return this.camera.zoom * (this.dpr || 1) < CREATURE_LOD_ZOOM;
+    }
+
+    /** One vessel (atlas sprite: hull class, race colours, kingdom flag, deck crew); called by the world pass. */
     _drawVessel(ctx, s) {
         const ts = this.world.tileSize;
         const elapsedTime = this._vesselTime;
-        const spec = VESSEL_SPECS[s.race] || VESSEL_SPECS.human;
         const bob = Math.sin(elapsedTime * 3.8 + s.id * 1.7) * 1.0;
         const sx = Math.round(s.x * ts);
         const sy = Math.round(s.y * ts + bob);
         const f = s.facing >= 0 ? 1 : -1;
-
-        if (s.isLarge) {
-            // GRAND Ocean Galleon / Explorer Ship (~46x34 px, 3 masts, 2-deck stern castle, 5 cannon ports & crew!)
-            if (s.state === 'outbound' || s.state === 'returning') {
-                ctx.fillStyle = 'rgba(224, 247, 250, 0.52)';
-                ctx.fillRect(sx - f * 22, sy + 5, 11, 2);
-                ctx.fillRect(sx - f * 29, sy + 7, 7, 1);
-                ctx.fillRect(sx - f * 25, sy + 2, 6, 1);
-            }
-            // Heavy deep-water hull shadow
-            ctx.fillStyle = 'rgba(8, 22, 42, 0.45)';
-            ctx.fillRect(sx - 20, sy + 6, 40, 5);
-            // Multi-deck armored wooden/iron hull (3 tiers)
-            ctx.fillStyle = spec.hullDark;
-            ctx.fillRect(sx - 19, sy + 1, 38, 6);
-            ctx.fillRect(sx - 22, sy - 3, 44, 5);
-            ctx.fillStyle = spec.hull;
-            ctx.fillRect(sx - 18, sy, 36, 5);
-            ctx.fillRect(sx - 21, sy - 3, 42, 3);
-            // Raised 2-story stern quarterdeck castle + ornate bowsprit figurehead
-            const sternX = f > 0 ? sx - 21 : sx + 11;
-            ctx.fillStyle = spec.hullDark;
-            ctx.fillRect(sternX, sy - 9, 10, 6);
-            ctx.fillStyle = spec.hull;
-            ctx.fillRect(sternX + 1, sy - 8, 8, 5);
-            ctx.fillStyle = '#ffe066'; // glowing stern cabin windows
-            ctx.fillRect(sternX + 2, sy - 6, 2, 2);
-            ctx.fillRect(sternX + 6, sy - 6, 2, 2);
-            // Gilded deck trim & long bowsprit spar
-            ctx.fillStyle = spec.trim;
-            ctx.fillRect(sx - 20, sy - 3, 40, 1);
-            ctx.fillRect(sx + f * 21, sy - 5, 6 * f, 2);
-            ctx.fillRect(sx + f * 25, sy - 7, 2 * f, 2);
-            // 5 cannon ports along lower gun deck
-            ctx.fillStyle = '#181a20';
-            for (let cp = -14; cp <= 14; cp += 7) {
-                ctx.fillRect(sx + cp, sy + 2, 2, 2);
-            }
-            // 3 tall masts & billowing multi-tier Renaissance sails!
-            const masts = [
-                { x: sx - f * 10, h: 12, w: 6 },
-                { x: sx,          h: 16, w: 8 },
-                { x: sx + f * 10, h: 11, w: 6 },
-            ];
-            const sailColor = s.kind === 'expedition' ? '#ffd166' : spec.sail;
-            for (let mi = 0; mi < masts.length; mi++) {
-                const m = masts[mi];
-                ctx.fillStyle = '#3b2416';
-                ctx.fillRect(m.x, sy - m.h - 5, 2, m.h + 5);
-                ctx.fillStyle = 'rgba(0,0,0,0.22)';
-                ctx.fillRect(m.x + (f > 0 ? 2 : -m.w - 1), sy - m.h - 3, m.w, m.h - 2);
-                ctx.fillStyle = sailColor;
-                ctx.fillRect(m.x + (f > 0 ? 1 : -m.w), sy - m.h - 4, m.w, m.h - 2);
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(m.x + (f > 0 ? 2 : -m.w + 2), sy - m.h - 3, 2, m.h - 4);
-                if (mi === 1) {
-                    // Faction emblem stripe on main center sail!
-                    ctx.fillStyle = spec.trim;
-                    ctx.fillRect(m.x + (f > 0 ? 3 : -m.w + 3), sy - Math.floor(m.h * 0.6) - 3, 3, 3);
-                }
-            }
-            // Crimson pioneer pennant on main masthead
-            if (s.kind === 'expedition') {
-                ctx.fillStyle = '#e63946';
-                ctx.fillRect(sx - f * 6, sy - 22, 6, 3);
-            }
-            // Visible crew head silhouettes on deck
-            const crewDots = Math.min(8, s.passengers.length);
-            for (let ci = 0; ci < crewDots; ci++) {
-                ctx.fillStyle = ci === 0 ? '#ffd166' : '#f4e0c8';
-                ctx.fillRect(sx - 14 + ci * 4, sy - 5, 2, 2);
-            }
-            // Crisp boarding progress badge (e.g. 7/10) while moored awaiting full 10-crew expedition!
-            if (s.state === 'boarding') {
-                ctx.fillStyle = 'rgba(15, 20, 28, 0.88)';
-                ctx.fillRect(sx - 14, sy - 32, 28, 10);
-                ctx.fillStyle = s.readyToSail() ? '#80ed99' : '#ffd166';
-                ctx.font = 'bold 8px monospace';
-                ctx.textAlign = 'center';
-                ctx.fillText(`${s.passengers.length}/${s.minCrew}`, sx, sy - 24);
-                ctx.textAlign = 'left';
-            }
-        } else {
-            // Crisp balanced Fishing / Scout Skiff (~18x13 px, curved 2-layer hull, triangular sail, oars & fish gleam)
-            if (s.state !== 'docked') {
-                ctx.fillStyle = 'rgba(224, 247, 250, 0.5)';
-                ctx.fillRect(sx - f * 10, sy + 2, 5, 1);
-            }
-            // Hull, mast, sail, fisher & catch gleam: atlas sprite (race palette swap + flip)
-            const withCatch = s.state === 'returning';
-            const key = spriteKey('skiff', s.race, '', '', 0, f > 0 ? (withCatch ? 'rc' : 'r') : (withCatch ? 'lc' : 'l'));
-            const skiff = this.camera.zoom < 0.5
-                ? this.atlas.getLod(key, () => compileSkiff(s.race, f, withCatch))
-                : this.atlas.get(key, () => compileSkiff(s.race, f, withCatch));
-            if (skiff) drawAtlasSprite(ctx, skiff, sx, sy);
+        const half = vesselHalfLength(s);
+        // Wake foam behind the stern while under way
+        if (s.state === 'outbound' || s.state === 'returning') {
+            ctx.fillStyle = 'rgba(224, 247, 250, 0.52)';
+            ctx.fillRect(sx - f * (half + 3) - (f < 0 ? 0 : 6), sy + 1, 6, 1);
+            ctx.fillRect(sx - f * (half + 9) - (f < 0 ? 0 : 5), sy + 2, 5, 1);
+            if (s.isLarge) ctx.fillRect(sx - f * (half + 6) - (f < 0 ? 0 : 4), sy - 1, 4, 1);
+        }
+        const village = s.villageId != null ? this._vesselAi?.getVillage?.(s.villageId) : null;
+        const ent = this.creatures.vesselEntry(s, village?.color ?? null, elapsedTime, this._spriteLod());
+        if (ent) drawAtlasSprite(ctx, ent, sx, sy);
+        // Crisp boarding progress badge (e.g. 7/10) while moored awaiting the crew
+        if (s.isLarge && s.state === 'boarding') {
+            ctx.fillStyle = 'rgba(15, 20, 28, 0.88)';
+            ctx.fillRect(sx - 14, sy - 40, 28, 10);
+            ctx.fillStyle = s.readyToSail() ? '#80ed99' : '#ffd166';
+            ctx.font = 'bold 8px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${s.passengers.length}/${s.minCrew}`, sx, sy - 32);
+            ctx.textAlign = 'left';
         }
     }
 
@@ -2745,8 +2680,11 @@ export class Renderer {
         const hovered = this._entHovered;
         const focused = this._entFocused;
         const ts = this.world.tileSize;
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-        ctx.fillRect(e.visualX * ts - 4, e.visualY * ts + 2, 8, 2);
+        const creatureSprite = !e.raceDef?.isCivilized && CreatureSprites.has(e.race);
+        if (!creatureSprite) {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+            ctx.fillRect(e.visualX * ts - 4, e.visualY * ts + 2, 8, 2);
+        }
         const wx = Math.round(e.visualX * ts);
         const wy = Math.round(e.visualY * ts);
         const isMoving = e.path && e.path.length > 0;
@@ -2762,7 +2700,7 @@ export class Renderer {
         const onTile = this.world.getTile(Math.floor(e.x), Math.floor(e.y));
         const onBridge = Boolean(onTile && onTile.hasStilts);
         const isSwimming = Boolean(onTile && onTile.isWater() && !onBridge && !e.canSail(ai) && e.race !== RaceId.CRAB && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
-        const isSailing = Boolean(onTile && onTile.isWater() && !onBridge && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
+        const isSailing = !creatureSprite && Boolean(onTile && onTile.isWater() && !onBridge && e.canSail(ai) && e.race !== RaceId.DRAGON && e.race !== RaceId.CRABZILLA);
         rec.wx = wx;
         rec.wy = wy;
         rec.bob = bob;
@@ -2809,8 +2747,9 @@ export class Renderer {
         const isHovered = hovered && e.id === hovered.id;
         const isFocused = focused && e.id === focused.id;
         if (isHovered || isFocused) {
-            const pad = e.race === RaceId.CRABZILLA ? 42 : e.race === RaceId.KRAKEN ? 34 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 26 : e.race === RaceId.GOLEM ? 16 : 7;
-            const top = e.race === RaceId.CRABZILLA ? 34 : e.race === RaceId.KRAKEN ? 28 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 24 : 11;
+            const cbox = creatureSprite ? this.creatures.box(e.race) : null;
+            const pad = cbox ? cbox.pad : e.race === RaceId.CRABZILLA ? 42 : e.race === RaceId.KRAKEN ? 34 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 26 : e.race === RaceId.GOLEM ? 16 : 7;
+            const top = cbox ? cbox.top : e.race === RaceId.CRABZILLA ? 34 : e.race === RaceId.KRAKEN ? 28 : (e.race === RaceId.DRAGON || e.race === RaceId.HYDRA || e.race === RaceId.FROSTWYRM) ? 24 : 11;
             const pulse = Math.sin(elapsedTime * 7) > 0;
             ctx.fillStyle = isFocused ? 'rgba(114, 239, 221, 0.16)' : 'rgba(255, 209, 102, 0.16)';
             ctx.fillRect(wx - pad, wy - top, pad * 2, top + 6);
@@ -2884,7 +2823,9 @@ export class Renderer {
             (e.race === RaceId.GOLEM || e.race === RaceId.GRIFFIN || e.race === RaceId.ENT || e.race === RaceId.YETI) ? 1.25 :
             e.isChild?.() ? 0.72 : 1.0;
 
-        if (mythicScale !== 1.0) {
+        if (creatureSprite && this.creatures.draw(ctx, e, wx, wy, elapsedTime, this._spriteLod(), fighting)) {
+            // Creature atlas sprite (js/art/sprites/creatures.js): facing, gait, attack, hit flash
+        } else if (mythicScale !== 1.0) {
             ctx.save();
             ctx.translate(wx, wy);
             ctx.scale(mythicScale, mythicScale);
@@ -3065,6 +3006,8 @@ export class Renderer {
         // Soft radial highlight behind the portrait
         actx.fillStyle = e.role === 'leader' ? 'rgba(255, 209, 102, 0.16)' : 'rgba(255, 255, 255, 0.06)';
         actx.fillRect(6, 6, w - 12, h - 12);
+
+        if (!e.raceDef?.isCivilized && this.creatures.drawAvatar(actx, e, w, h)) return;
 
         // Pixelated scale factor (smaller bosses zoomed slightly out so they fit cleanly)
         const scale = e.race === RaceId.CRABZILLA ? 1.15 : e.race === RaceId.DRAGON ? 1.85 : e.race === RaceId.GOLEM ? 2.3 : 3.2;
