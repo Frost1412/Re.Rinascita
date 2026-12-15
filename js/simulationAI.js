@@ -20,6 +20,10 @@ import {
 } from './warfare.js';
 import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simContext.js';
 
+/** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
+const ADULT_AGE_MIN = 0.15;
+const ADULT_AGE_SPAN = 0.15;
+
 export class AISystem {
     /**
      * @param {import('./world.js').World} world
@@ -478,7 +482,11 @@ export class AISystem {
             return null;
         }
 
-        return this._registerEntity(new Entity(raceId, gx, gy, villageId));
+        const e = new Entity(raceId, gx, gy, villageId);
+        // Spawned (not born) people — founders, replenishment, god spawns — arrive as young adults.
+        // Births construct their Entity directly and keep age 0.
+        if (def.isCivilized) e.age = e.maxAge * (ADULT_AGE_MIN + simRandom() * ADULT_AGE_SPAN);
+        return this._registerEntity(e);
     }
 
     getEntity(id) {
@@ -673,6 +681,8 @@ export class AISystem {
                     if (e.isAlive()) membersByVillage.get(v.id).push(e);
                 } else {
                     e.villageId = null;
+                    e.homeBuildingId = null;
+                    e.workBuildingId = null;
                 }
             }
         }
@@ -730,6 +740,16 @@ export class AISystem {
 
             // Assign roles & run Royal Succession / Stability / Assassination / Rebellion
             const members = membersByVillage.get(v.id) || [];
+            // Children never hold adult roles (e.g. from an older save): send them back to play.
+            for (const m of members) {
+                if (m.isChild() && (m.role === 'soldier' || m.role === 'scout' || m.role === 'leader')) {
+                    if (m.role === 'leader' && v.leaderId === m.id) v.leaderId = null;
+                    m.role = 'worker';
+                    m.caste = 'worker';
+                    m.isBannerBearer = false;
+                    m.unitClass = null;
+                }
+            }
             const curLeader = members.find((m) => m.role === 'leader') || null;
             if (!curLeader && members.length > 0) {
                 v.electNewLeader(members, this.world, v.leaderName !== '');
@@ -768,8 +788,8 @@ export class AISystem {
             let scoutCount = 0;
             for (const m of members) if (m.role === 'scout') scoutCount++;
             if (scoutCount < scoutCap && members.length >= 4) {
-                const candidate = members.find((m) => m.role === 'worker' && (m.personality === 'explorer' || m.personality === 'brave'))
-                    || members.find((m) => m.role === 'worker');
+                const candidate = members.find((m) => m.role === 'worker' && !m.isChild() && (m.personality === 'explorer' || m.personality === 'brave'))
+                    || members.find((m) => m.role === 'worker' && !m.isChild());
                 if (candidate) {
                     candidate.role = 'scout';
                     candidate.scoutPhase = 'depart';
@@ -791,7 +811,7 @@ export class AISystem {
                 const hasAmbitious = members.some((m) => m.id !== curLeader?.id && m.personality === 'ambitious');
                 const coupChance = (v.race === RaceId.ORC ? 0.18 : 0.08) * (hasAmbitious ? 2.0 : 1.0);
                 if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
-                    const challengers = members.filter((m) => m.id !== curLeader.id);
+                    const challengers = members.filter((m) => m.id !== curLeader.id && !m.isChild());
                     challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
                     const usurper = challengers[0];
                     if (usurper) {
@@ -851,7 +871,7 @@ export class AISystem {
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
                 if (soldierCount >= targetSoldiers) break;
-                if (m.role === 'worker') {
+                if (m.role === 'worker' && !m.isChild()) {
                     m.role = 'soldier';
                     if (m.caste !== 'noble') m.caste = 'soldier';
                     soldierCount++;
@@ -881,6 +901,10 @@ export class AISystem {
             v._assignTimer = (v._assignTimer ?? 1) + dt;
             const runAssignment = v._assignTimer >= 1.0;
             if (runAssignment) v._assignTimer = 0;
+            if (houses.length === 0 && runAssignment) {
+                // No house and no hall: nothing to live in, so drop stale (foreign / demolished) homes.
+                for (const m of members) if (m.homeBuildingId !== null) m.homeBuildingId = null;
+            }
             if (houses.length > 0 && runAssignment) {
                 const occupancy = new Map();
                 for (const m of members) {
@@ -898,9 +922,10 @@ export class AISystem {
                     if (invalidHome || stuckInHall) {
                         const spouse = m.spouseId !== null ? this.entityMap.get(m.spouseId) : null;
                         const parent = (m.parentIds?.length > 0) ? this.entityMap.get(m.parentIds[0]) : null;
-                        if (spouse && spouse.villageId === v.id && spouse.homeBuildingId !== null && (!realHouses.length || spouse.homeBuildingId !== townHall?.id)) {
+                        // A spouse's / parent's home is only shared when it is one of this village's homes.
+                        if (spouse && spouse.villageId === v.id && houseIds.has(spouse.homeBuildingId) && (!realHouses.length || spouse.homeBuildingId !== townHall?.id)) {
                             m.homeBuildingId = spouse.homeBuildingId;
-                        } else if (parent && parent.villageId === v.id && parent.homeBuildingId !== null && (!realHouses.length || parent.homeBuildingId !== townHall?.id)) {
+                        } else if (parent && parent.villageId === v.id && houseIds.has(parent.homeBuildingId) && (!realHouses.length || parent.homeBuildingId !== townHall?.id)) {
                             m.homeBuildingId = parent.homeBuildingId;
                         } else {
                             // Pick the least-occupied House (spreads population evenly across all neighborhoods!)
@@ -1802,6 +1827,8 @@ export class AISystem {
             for (const v of this.villages) {
                 if (v.race === e.race && dist(e.x, e.y, v.centerX, v.centerY) < 12) {
                     e.villageId = v.id;
+                    e.homeBuildingId = null;
+                    e.workBuildingId = null;
                     break;
                 }
             }
@@ -1829,6 +1856,8 @@ export class AISystem {
                 this.villageMap.set(village.id, village);
                 for (const member of group) {
                     member.villageId = village.id;
+                    member.homeBuildingId = null;
+                    member.workBuildingId = null;
                 }
                 this.audio?.playVillageFounded();
                 this.world.logEvent('🏰', 'event.village', `${village.name} (${village.race})`, tx, ty);
@@ -1965,6 +1994,9 @@ export class AISystem {
             if (!e || !e.isAlive()) continue;
             e.onVesselId = null;
             e.villageId = colony.id;
+            // Colonists leave their old house (and job) behind in the home village.
+            e.homeBuildingId = null;
+            e.workBuildingId = null;
             e.x = tgt.x + 0.5 + (simRandom() - 0.5) * 1.2;
             e.y = tgt.y + 0.5 + (simRandom() - 0.5) * 1.2;
             e.path = [];

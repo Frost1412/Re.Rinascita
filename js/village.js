@@ -1325,8 +1325,18 @@ export class Village {
             if (this.race === 'orc') return st.warfare * 2.2 + m.kills * 2.5 + bloodBonus;
             return st.wisdom + st.stewardship + m.level * 0.8 + bloodBonus;
         };
-        const ranked = [...members].sort((a, b) => scoreFn(b) - scoreFn(a));
+        // Only adults can rule: children are ranked last and never crowned. A village of only
+        // children is left without a ruler until one of them comes of age.
+        const isKid = (m) => (m.isChild?.() ? 1 : 0);
+        const ranked = [...members].sort((a, b) => isKid(a) - isKid(b) || scoreFn(b) - scoreFn(a));
         const heir = ranked[0];
+        if (isKid(heir)) {
+            for (const m of ranked) {
+                if (m.role === 'leader') m.role = 'worker';
+            }
+            this.leaderId = null;
+            return null;
+        }
         for (let i = 0; i < ranked.length; i++) {
             const m = ranked[i];
             if (m.id === heir.id) {

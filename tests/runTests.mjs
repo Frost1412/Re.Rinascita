@@ -630,8 +630,18 @@ test('v12.0 Full System Parity: SaveManager v4 (family/trust/decree/vessels), ch
     v1.leaderId = p1.id;
     child.leaderStats = { stewardship: 6, wisdom: 6, warfare: 6, diplomacy: 6 };
     p2.leaderStats = { stewardship: 6, wisdom: 6, warfare: 6, diplomacy: 6 };
+    // A1: children are never crowned — a minor offspring loses to an adult even with the bloodline bonus...
+    const regent = v1.electNewLeader([p2, child], w, true);
+    assert.strictEqual(regent.id, p2.id, 'A child must never be chosen as heir while an adult exists');
+    assert.notStrictEqual(child.role, 'leader');
+    // ...but once of age, the monarch's offspring wins a close succession via the bloodline bonus.
+    v1.leaderId = p1.id;
+    p2.role = 'worker';
+    child.age = child.maxAge * 0.2;
     const heir = v1.electNewLeader([p2, child], w, true);
-    assert.strictEqual(heir.id, child.id, 'Monarch child should win close succession via bloodline bonus');
+    assert.strictEqual(heir.id, child.id, 'Monarch offspring should win close succession via bloodline bonus');
+    child.age = 0;
+    child.role = 'worker';
 
     // SaveManager v4 round-trip preserves decree, trust, profession, skillLevel, spouse, parents & vessels
     const mockEngine = { world: w, ai, camera: { fitToWorld() {} } };
@@ -1058,8 +1068,10 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
     ai2.villages.push(v2);
     ai2.villageMap.set(v2.id, v2);
     const leader2 = new Entity('human', 12, 12, v2.id);
+    leader2.age = leader2.maxAge * 0.3; // A1: only adults may lead / serve (children are demoted)
     leader2.role = 'leader';
     const guard2 = new Entity('human', 11, 12, v2.id);
+    guard2.age = guard2.maxAge * 0.3;
     guard2.role = 'soldier';
     const hungry = new Entity('human', 12.2, 12.2, v2.id);
     hungry.age = hungry.maxAge * 0.3;
@@ -2986,6 +2998,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 });
 (await import('./p4Sprites.mjs')).default(test);
 (await import('./p6Buildings.mjs')).default(test);
+(await import('./npcAiA1.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

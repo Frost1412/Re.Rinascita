@@ -16,6 +16,13 @@ import { dist, findPath, isTileWalkable, isTerrainWalkable } from './pathfinding
 import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses } from './warfare.js';
 import { simRandom, nextSimId } from './simContext.js';
 
+/** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
+export const CRITICAL_HUNGER = 85;
+/** Seconds of trying to move without progress before a citizen's route is re-planned. */
+const NO_PROGRESS_REPLAN = 3;
+/** Seconds without progress after which a resting citizen eats / sleeps where it stands. */
+const REST_STALL_SECONDS = 6;
+
 export const EntityState = Object.freeze({
     IDLE: 'idle',
     GATHER: 'gather',
@@ -128,6 +135,8 @@ export class Entity {
         /** Goal the current `path` was computed for (null = path not owned by _moveToward). */
         this.pathGoal = null;
         this.pathCooldown = 0;
+        /** Set by _stepDirect whenever a step toward a target was attempted (read by _trackProgress). */
+        this._triedMove = false;
         this.stateTimer = 0.5 + simRandom() * 1.5;
         this.attackCooldown = 0;
         this.bobPhase = Math.random() * Math.PI * 2;
@@ -163,6 +172,13 @@ export class Entity {
             stuckTimer: 0,
             lastX: x,
             lastY: y,
+            /** No-progress safeguard (see _trackProgress): anchor, seconds trying to move without progress, re-plans */
+            progressX: x,
+            progressY: y,
+            noProgress: 0,
+            noProgressReplans: 0,
+            /** Consecutive A* detours around a blocked straight-line step (see _detourBlocked) */
+            blockedReplans: 0,
             commitTimer: 0,
             /** Why the entity is in REST: 'sleep' | 'eat' | 'heal' | 'flee' | 'routed' | null */
             restReason: null,
@@ -544,6 +560,7 @@ export class Entity {
             }
             this.memory.lastX = this.x;
             this.memory.lastY = this.y;
+            if (def.isCivilized) this._trackProgress(dt);
         }
         this.pathCooldown = Math.max(0, this.pathCooldown - dt);
         this.stateTimer -= dt;
@@ -665,8 +682,7 @@ export class Entity {
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
                 const gx = Math.max(2, Math.min(w.width - 3, spouse.x + Math.cos(ang) * 1.3));
                 const gy = Math.max(2, Math.min(w.height - 3, spouse.y + Math.sin(ang) * 1.3));
-                if (isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false)) {
-                    this.path = [{ x: gx, y: gy }];
+                if (isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false) && this._walkTo(ai, gx, gy)) {
                     this.memory.intent = 'family_walk';
                     this.memory.intentReason = 'Strolling with spouse';
                     this.stateTimer = 3.2 + simRandom() * 2.0;
@@ -681,8 +697,7 @@ export class Entity {
                 o.isAlive() && (o.race === RaceId.BOAR || o.race === RaceId.DEER || o.race === RaceId.WOLF) &&
                 dist(o.x, o.y, village.centerX, village.centerY) < urbanR + 8
             );
-            if (prey) {
-                this.path = [{ x: prey.x, y: prey.y }];
+            if (prey && this._walkTo(ai, prey.x, prey.y)) {
                 this.memory.intent = 'wild_hunt';
                 this.memory.intentReason = 'Hunting in outer woods';
                 this.stateTimer = 3.5 + simRandom() * 2.0;
@@ -704,8 +719,7 @@ export class Entity {
             const ring = buildingRingPoint(pick, ang, 0.9);
             const gx = ring.x;
             const gy = ring.y;
-            if (!this._isSpotCrowded(ai, gx, gy, 3) && isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false)) {
-                this.path = [{ x: gx, y: gy }];
+            if (!this._isSpotCrowded(ai, gx, gy, 3) && isTileWalkable(w, Math.floor(gx), Math.floor(gy), this.isFireImmune(), false) && this._walkTo(ai, gx, gy)) {
                 this.memory.intent = 'cultural_visit';
                 this.memory.intentReason = `Visiting ${pick.type}`;
                 this.memory.morale = Math.min(100, (this.memory.morale ?? 70) + 4);
@@ -735,9 +749,7 @@ export class Entity {
                 if (isStrollSpot(tx, ty)) spot = [tx, ty];
             }
         }
-        if (spot) {
-            const [tx, ty] = spot;
-            this.path = [{ x: tx + 0.5, y: ty + 0.5 }];
+        if (spot && this._walkTo(ai, spot[0] + 0.5, spot[1] + 0.5)) {
             this.memory.intent = (this.role === 'soldier' || this.role === 'scout') ? 'frontier_walk' : 'stroll_nature';
             this.memory.intentReason = this.memory.intent === 'frontier_walk' ? 'Patrolling frontier' : 'Enjoying nature stroll';
             this.stateTimer = 3.5 + simRandom() * 2.5;
@@ -761,9 +773,13 @@ export class Entity {
         if (this.state !== EntityState.REST && this.memory) this.memory.restReason = null;
     }
 
-    /** Enters REST for `reason`; an ongoing sleep is not downgraded (its exit condition is the strictest). */
+    /**
+     * Enters REST for `reason`; an ongoing sleep is not downgraded (its exit condition is the strictest),
+     * except that critical hunger wakes a sleeper to go and eat.
+     */
     _enterRest(reason) {
-        if (!(this.state === EntityState.REST && this.memory.restReason === 'sleep')) {
+        const asleep = this.state === EntityState.REST && this.memory.restReason === 'sleep';
+        if (!asleep || (reason === 'eat' && this.hunger >= CRITICAL_HUNGER)) {
             this.memory.restReason = reason;
         }
         this.state = EntityState.REST;
@@ -821,7 +837,8 @@ export class Entity {
                     b.constructed && (b.type === BuildingType.CAMPFIRE || b.type === BuildingType.LIBRARY || b.type === BuildingType.ACADEMY)
                 );
                 if (school && simRandom() < 0.65) {
-                    this.path = [buildingDoorPoint(school)];
+                    const door = buildingDoorPoint(school);
+                    this._walkTo(ai, door.x, door.y);
                     this.memory.intent = 'study';
                     this.memory.intentReason = 'Learning';
                     this.gainSkillXp(2);
@@ -921,7 +938,9 @@ export class Entity {
         const nightFactor = ai.world?.getNightFactor?.() ?? 0;
         const personalDusk = 0.65 + (this.id % 5) * 0.06;
         const isOffShift = !isCombatant || (!village?.isAtWar() && this.id % 2 === 0);
-        if (this.state !== EntityState.DEFEND && village && isOffShift && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 48) || (this.memory?.fatigue ?? 0) > 86)) {
+        // Critically hungry citizens eat before turning in (the eat branch below takes over).
+        const mustEatFirst = this.hunger >= CRITICAL_HUNGER && (this.inventory.food > 0 || (village && village.resources.food > 0));
+        if (this.state !== EntityState.DEFEND && village && isOffShift && !mustEatFirst && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 48) || (this.memory?.fatigue ?? 0) > 86)) {
             this.state = EntityState.REST;
             this.memory.restReason = 'sleep';
             this.memory.intent = 'sleep';
@@ -1087,14 +1106,14 @@ export class Entity {
                             return;
                         }
                     }
-                    this.path = [{ x: job.x, y: job.y }];
+                    this._walkTo(ai, job.x, job.y);
                     this.memory.intent = 'patrol';
                     this.memory.intentReason = 'Decree: patrol';
                     this.stateTimer = 2.8;
                     return;
                 }
                 if (job.kind === 'study' || job.kind === 'heal') {
-                    this.path = [{ x: job.x, y: job.y }];
+                    this._walkTo(ai, job.x, job.y);
                     this.memory.intent = job.kind;
                     this.memory.intentReason = `Decree: ${job.kind}`;
                     this.stateTimer = 3.0;
@@ -1112,7 +1131,7 @@ export class Entity {
                             ai.world.markDirty(t);
                             ai.vfx?.spawnBurst?.(job.x * ai.world.tileSize, job.y * ai.world.tileSize, 3, { color: '#74d680', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.55, gravity: -12 });
                         } else {
-                            this.path = [{ x: job.x, y: job.y }];
+                            this._walkTo(ai, job.x, job.y);
                         }
                         this.memory.intent = 'replant';
                         this.memory.intentReason = 'Replanting forest reserve';
@@ -1303,7 +1322,7 @@ export class Entity {
             if (work) {
                 if (distToBuilding(this.x, this.y, work) > 1.8) {
                     const sp = this._buildingStandPoint(ai, work);
-                    this.path = [sp];
+                    this._walkTo(ai, sp.x, sp.y);
                     this.memory.intent = 'commute';
                     this.memory.intentReason = `Working at ${work.type}`;
                     this.stateTimer = 2.8;
@@ -1326,7 +1345,8 @@ export class Entity {
             if (civic.length > 0 && simRandom() < 0.75) {
                 const dest = civic[Math.floor(simRandom() * civic.length)];
                 const ang = (this.id * 1.618) % (Math.PI * 2);
-                this.path = [buildingRingPoint(dest, ang, 0.35)];
+                const tour = buildingRingPoint(dest, ang, 0.35);
+                this._walkTo(ai, tour.x, tour.y);
                 this.stateTimer = 2.8 + simRandom() * 2.2;
                 return;
             }
@@ -1340,7 +1360,8 @@ export class Entity {
             if (posts.length > 0 && simRandom() < 0.72) {
                 const post = posts[Math.floor(simRandom() * posts.length)];
                 const ang = (this.id * 2.3999) % (Math.PI * 2);
-                this.path = [buildingRingPoint(post, ang, 0.5)];
+                const beat = buildingRingPoint(post, ang, 0.5);
+                this._walkTo(ai, beat.x, beat.y);
                 this.stateTimer = 2.4 + simRandom() * 2.2;
                 return;
             }
@@ -1368,7 +1389,8 @@ export class Entity {
         const nursery = village.buildings.find((b) => (b.type === BuildingType.NURSERY || b.type === BuildingType.TEMPLE) && b.constructed);
         if (this.race === RaceId.ELF && nursery && this.role === 'worker' && simRandom() < 0.32) {
             const ang = (this.id * 1.91) % (Math.PI * 2);
-            this.path = [buildingRingPoint(nursery, ang, 0.4)];
+            const grove = buildingRingPoint(nursery, ang, 0.4);
+            this._walkTo(ai, grove.x, grove.y);
             this.memory.intent = 'sing';
             this.memory.intentReason = 'Grove Singing';
             this.stateTimer = 2.8;
@@ -1405,7 +1427,8 @@ export class Entity {
             const ang = (this.id * 1.91) % (Math.PI * 2);
             this.memory.intent = 'study';
             this.memory.intentReason = 'Studying';
-            this.path = [buildingRingPoint(site, ang, 0.4)];
+            const seat = buildingRingPoint(site, ang, 0.4);
+            this._walkTo(ai, seat.x, seat.y);
             // Grant tech & XP only once the citizen actually arrives at the knowledge site
             if (distToBuilding(this.x, this.y, site) <= 2.2) {
                 village.addTech(0.6, ai.world);
@@ -1731,11 +1754,16 @@ export class Entity {
         if (!dest && this.homeBuildingId !== null) {
             dest = village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined);
         }
+        // No usable house/tavern/hospital: rest beside the Town Hall. The point is measured against the
+        // spot a person can actually stand on (footprints are blocked), and always lies on the map.
+        if (!dest) dest = village.buildings.find((b) => b.type === BuildingType.TOWN_HALL && !b.ruined) || null;
         const restAng = (this.id * 2.39996) % (Math.PI * 2);
-        const restPt = dest ? buildingRingPoint(dest, restAng, 0.85) : null;
-        const hx = restPt ? restPt.x : village.centerX + 0.5 + Math.cos(restAng) * 1.35;
-        const hy = restPt ? restPt.y : village.centerY + 0.5 + Math.sin(restAng) * 1.35;
-        if (dist(this.x, this.y, hx, hy) < 1.95 || (dest && distToBuilding(this.x, this.y, dest) <= 1.35)) {
+        const goal = this._restGoal(ai, village, dest, restAng);
+        const hx = goal.x;
+        const hy = goal.y;
+        // Safety net: a resting citizen that has made no headway for a while rests/eats where it stands.
+        const stalled = (this.memory?.noProgress ?? 0) >= REST_STALL_SECONDS && (reason === 'eat' || reason === 'sleep' || this.hunger > 70);
+        if (stalled || dist(this.x, this.y, hx, hy) < 1.95 || (dest && distToBuilding(this.x, this.y, dest) <= 1.35)) {
             if (village.resources.food > 0 && this.hunger > 15) {
                 village.resources.food--;
                 this.hunger = Math.max(0, this.hunger - 55);
@@ -1764,6 +1792,25 @@ export class Entity {
         } else {
             this._moveToward(dt, ai, hx, hy);
         }
+    }
+
+    /** Walkable, on-map stand point for resting at `dest` (or around the village centre without one). */
+    _restGoal(ai, village, dest, ang) {
+        const w = ai.world;
+        const raw = dest
+            ? buildingRingPoint(dest, ang, 0.85)
+            : { x: village.centerX + 0.5 + Math.cos(ang) * 1.35, y: village.centerY + 0.5 + Math.sin(ang) * 1.35 };
+        let p = this._clampToMap(ai, raw.x, raw.y);
+        const fixed = this._resolveGoal(ai, p.x, p.y);
+        if (fixed) p = this._clampToMap(ai, fixed.x, fixed.y);
+        if (!isTileWalkable(w, Math.floor(p.x), Math.floor(p.y), this.isFireImmune(), this.canSail(ai))) {
+            if (dest) {
+                const door = buildingDoorPoint(dest);
+                if (isTileWalkable(w, Math.floor(door.x), Math.floor(door.y), this.isFireImmune(), this.canSail(ai))) return door;
+            }
+            p = this._nearestWalkable(ai, p.x, p.y, 3) || p;
+        }
+        return p;
     }
 
     _stateDefend(dt, ai) {
@@ -2226,6 +2273,129 @@ export class Entity {
         return buildingApproachPoint(b, this.x, this.y, (x, y) => isTileWalkable(w, x, y, fireImmune, sail));
     }
 
+    /** Clamps a point to the playable map (half a tile inside the border). */
+    _clampToMap(ai, x, y, margin = 0.5) {
+        const w = ai.world;
+        return {
+            x: Math.max(margin, Math.min(w.width - margin, x)),
+            y: Math.max(margin, Math.min(w.height - margin, y)),
+        };
+    }
+
+    /** Centre of the nearest walkable tile within `radius` tiles of (x, y), or null. */
+    _nearestWalkable(ai, x, y, radius = 2) {
+        const w = ai.world;
+        const fireImmune = this.isFireImmune();
+        const sail = this.canSail(ai);
+        const cx = Math.floor(x);
+        const cy = Math.floor(y);
+        let best = null;
+        let bestD = Infinity;
+        for (let dy = -radius; dy <= radius; dy++) {
+            for (let dx = -radius; dx <= radius; dx++) {
+                const tx = cx + dx;
+                const ty = cy + dy;
+                if (!isTileWalkable(w, tx, ty, fireImmune, sail)) continue;
+                const d = Math.hypot(tx + 0.5 - x, ty + 0.5 - y);
+                if (d < bestD) {
+                    bestD = d;
+                    best = { x: tx + 0.5, y: ty + 0.5 };
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Sets a single hand-picked waypoint (leisure, play, patrol, visits): clamped to the map, moved off
+     * building footprints and onto a walkable tile. Blocked straight-line steps toward it are routed
+     * around by `_followPath`. Returns false (path left empty) when no walkable spot is nearby.
+     */
+    _walkTo(ai, x, y) {
+        const w = ai.world;
+        let p = this._clampToMap(ai, x, y);
+        const fixed = this._resolveGoal(ai, p.x, p.y);
+        if (fixed) p = this._clampToMap(ai, fixed.x, fixed.y);
+        if (!isTileWalkable(w, Math.floor(p.x), Math.floor(p.y), this.isFireImmune(), this.canSail(ai))) {
+            p = this._nearestWalkable(ai, p.x, p.y, 2);
+            if (!p) {
+                this.path = [];
+                return false;
+            }
+        }
+        this.path = [p];
+        this.pathGoal = null;
+        if (this.memory) this.memory.blockedReplans = 0;
+        return true;
+    }
+
+    /**
+     * The straight step toward the next waypoint is blocked (building corner, water): route around it
+     * with A* to the path's final goal. After repeated failures the path is dropped and an idle
+     * citizen re-decides at once instead of freezing until its timer runs out.
+     */
+    _detourBlocked(ai, goal) {
+        if (!this.raceDef.isCivilized || !this.memory) return;
+        const m = this.memory;
+        if ((m.blockedReplans ?? 0) < 2) {
+            m.blockedReplans = (m.blockedReplans ?? 0) + 1;
+            let gx = goal.x;
+            let gy = goal.y;
+            const fixed = this._resolveGoal(ai, gx, gy);
+            if (fixed) {
+                gx = fixed.x;
+                gy = fixed.y;
+            }
+            const p = findPath(ai.world, this.x, this.y, gx, gy, this.isFireImmune(), 120, this.canSail(ai));
+            if (p.length > 0) {
+                this.path = p;
+                return;
+            }
+        }
+        m.blockedReplans = 0;
+        this.path = [];
+        if (this.state === EntityState.IDLE) this.stateTimer = 0;
+    }
+
+    /**
+     * Generic no-progress safeguard for citizens: time spent trying to move without getting 0.5 tile
+     * away from the last progress anchor. Every NO_PROGRESS_REPLAN seconds the route is dropped and
+     * re-planned (idle citizens also re-decide); `_stateRest` uses the same counter as a safety net.
+     */
+    _trackProgress(dt) {
+        const m = this.memory;
+        const tried = this._triedMove === true;
+        this._triedMove = false;
+        if (m.progressX === undefined) {
+            m.progressX = this.x;
+            m.progressY = this.y;
+            m.noProgress = 0;
+            m.noProgressReplans = 0;
+        }
+        if (Math.hypot(this.x - m.progressX, this.y - m.progressY) >= 0.5) {
+            m.progressX = this.x;
+            m.progressY = this.y;
+            m.noProgress = 0;
+            m.noProgressReplans = 0;
+            return;
+        }
+        if (!tried) {
+            m.noProgress = Math.max(0, m.noProgress - dt * 0.5);
+            return;
+        }
+        m.noProgress += dt;
+        if (m.noProgress >= NO_PROGRESS_REPLAN * (m.noProgressReplans + 1)) {
+            m.noProgressReplans++;
+            if (this.state !== EntityState.DEFEND) {
+                this.path = [];
+                this.pathGoal = null;
+                this.pathCooldown = 0;
+                m.blockedReplans = 0;
+                if (this.state === EntityState.IDLE) this.stateTimer = 0;
+            }
+        }
+    }
+
     _navigateTo(ai, gx, gy, maxNodes = 84, options = null) {
         const w = ai.world;
         const fixed = this._resolveGoal(ai, gx, gy);
@@ -2253,12 +2423,15 @@ export class Entity {
             gx = fixed.x;
             gy = fixed.y;
         }
+        // Goals off the map are unreachable (findPath returns nothing): aim at the nearest in-bounds point.
+        gx = Math.max(0.5, Math.min(ai.world.width - 0.5, gx));
+        gy = Math.max(0.5, Math.min(ai.world.height - 0.5, gy));
         const fireImmune = this.isFireImmune();
         const sail = this.canSail(ai);
-        // Direct steering if close and walkable
+        // Direct steering if close and walkable; a blocked straight step (e.g. a footprint corner in
+        // between) falls through to A* instead of standing still.
         if (dist(this.x, this.y, gx, gy) <= 1.8 && isTileWalkable(ai.world, Math.floor(gx), Math.floor(gy), fireImmune, sail)) {
-            this._stepDirect(dt, ai, gx, gy);
-            return;
+            if (this._stepDirect(dt, ai, gx, gy) || !this.raceDef.isCivilized) return;
         }
 
         // A route computed for a different goal is stale: drop it and re-plan.
@@ -2287,17 +2460,24 @@ export class Entity {
             wp = { x: fixed.x, y: fixed.y };
             this.path[0] = wp;
         }
-        this._stepDirect(dt, ai, wp.x, wp.y);
+        const goal = this.path[this.path.length - 1];
+        if (!this._stepDirect(dt, ai, wp.x, wp.y)) {
+            this._detourBlocked(ai, goal);
+            return;
+        }
         if (dist(this.x, this.y, wp.x, wp.y) < 0.25) {
             this.path.shift();
+            if (this.memory) this.memory.blockedReplans = 0;
         }
     }
 
+    /** One straight step toward (tx, ty). Returns false when the step is blocked (the path is dropped). */
     _stepDirect(dt, ai, tx, ty) {
         const dx = tx - this.x;
         const dy = ty - this.y;
         const d = Math.hypot(dx, dy);
-        if (d < 0.02) return;
+        if (d < 0.02) return true;
+        this._triedMove = true;
 
         // Real-world physics: swimming in shallow water is slower unless riding a boat
         const sail = this.canSail(ai);
@@ -2328,9 +2508,10 @@ export class Entity {
                     gravity: 0,
                 });
             }
-        } else {
-            this.path = [];
+            return true;
         }
+        this.path = [];
+        return false;
     }
 
     _pickRandomStep(ai, cx, cy, radius) {
