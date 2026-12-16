@@ -56,6 +56,20 @@ export function familyOf(kind) {
     return (u >= 0 ? s.slice(0, u) : s).replace(/\d+$/, '');
 }
 
+const SEASON_RANK = { spring: 0, summer: 1, autumn: 2, winter: 3 };
+
+/**
+ * Rank of a kind inside its family (deep0 < deep1 < deep2, shallow0 < shallow1, mountain0 < 1 < 2,
+ * spring < summer < autumn < winter): at a same-family kind boundary the higher rank overlays the lower.
+ */
+export function kindRank(kind) {
+    const s = String(kind);
+    const u = s.indexOf('_');
+    if (u >= 0) return SEASON_RANK[s.slice(u + 1)] ?? 0;
+    const m = /\d+$/.exec(s);
+    return m ? Number(m[0]) : 0;
+}
+
 const isWaterFamily = (f) => f === 'deep' || f === 'shallow';
 
 /** Texture kind for a world tile (same elevation thresholds as the 16px renderer). */
@@ -216,24 +230,31 @@ class Canvas32 {
     /**
      * Periodic Voronoi over cells of `cell` px (32 / cell per side): border-ring seeds are shared by all
      * variants, inner seeds are per variant. ys stretches y distances (ys > 1 = wide, flat facets).
+     * jit: seed spread inside its cell (0.5 = middle half). warp: {wx, wy, amt} fields (0..1, from
+     * field(): shared and damped on the border lattice) that displace the lookup point by up to
+     * +-amt/2 px, so facet edges wander instead of running straight.
      */
-    voronoi(cell, salt, ys = 1) {
+    voronoi(cell, salt, ys = 1, { jit = 0.5, warp = null } = {}) {
         const P = TEX / cell;
         const sx = new Float32Array(P * P), sy = new Float32Array(P * P);
         for (let j = 0; j < P; j++) {
             for (let i = 0; i < P; i++) {
                 const ring = i === 0 || j === 0 || i === P - 1 || j === P - 1;
                 const s = (ring ? this.shared : this.vseed) * 13 + salt;
-                sx[j * P + i] = i * cell + cell * (0.25 + 0.5 * hash(i, j, s));
-                sy[j * P + i] = j * cell + cell * (0.25 + 0.5 * hash(i, j, s + 1));
+                sx[j * P + i] = i * cell + cell * (0.5 - jit / 2 + jit * hash(i, j, s));
+                sy[j * P + i] = j * cell + cell * (0.5 - jit / 2 + jit * hash(i, j, s + 1));
             }
         }
         const id = new Int32Array(NPX), id2 = new Int32Array(NPX), f1 = new Float32Array(NPX), f2 = new Float32Array(NPX);
         const ox = new Float32Array(NPX), oy = new Float32Array(NPX);
         for (let y = 0; y < TEX; y++) {
             for (let x = 0; x < TEX; x++) {
-                const px = x + 0.5, py = y + 0.5;
-                const ci = Math.floor(x / cell), cj = Math.floor(y / cell);
+                let px = x + 0.5, py = y + 0.5;
+                if (warp) {
+                    px += (warp.wx[y * TEX + x] - 0.5) * warp.amt;
+                    py += (warp.wy[y * TEX + x] - 0.5) * warp.amt;
+                }
+                const ci = Math.floor(px / cell), cj = Math.floor(py / cell);
                 let b1 = Infinity, b2 = Infinity, bid = 0, bid2 = 0, bx = 0, by = 0;
                 for (let dj = -1; dj <= 1; dj++) {
                     for (let di = -1; di <= 1; di++) {
@@ -381,30 +402,37 @@ function facetEdge(v, x, y) {
 
 function paintMountain(c, kind) {
     const mid = MOUNTAIN[kind];
-    const tones = ramp5(mid, '#1c2230', '#e8eef4', { d2: 0.4, d1: 0.2, l1: 0.17, l2: 0.34 });
-    const crack = mix(mid, '#151a22', 0.55);
-    const v = c.voronoi(8, 5, 1.8);
-    const f = c.field(OCT_SOFT, 1);
-    const fd = c.thresholds(OCT_SOFT, 1, [0.2])[0];
+    const tones = ramp5(mid, '#1c2230', '#e8eef4', { d2: 0.36, d1: 0.18, l1: 0.15, l2: 0.3 });
+    const crack = mix(mid, '#151a22', 0.5);
+    // natural rock: well-spread seeds, domain-warped facets (wandering, uneven edges), no row stretch
+    const warp = { wx: c.field(OCT_SOFT, 21), wy: c.field(OCT_SOFT, 22), amt: 7 };
+    const v = c.voronoi(8, 5, 1, { jit: 0.85, warp });
+    const f = c.field(OCT_CLUMP, 1);
+    const [fd, fl] = c.thresholds(OCT_CLUMP, 1, [0.22, 0.84]);
     for (let i = 0; i < NPX; i++) {
-        // facet tone: per-facet normal (hash) + light from the top-left across the facet
+        // facet tone (per-facet hash) + boulder shading: lit toward the top-left of each facet
         const h = hash(v.id[i], 0, v.ring(v.id[i]) ? c.shared : c.vseed);
-        let t = h < 0.25 ? 1 : h < 0.78 ? 2 : 3;
-        const lean = v.ox[i] + v.oy[i] * 1.5;
-        if (lean < -3) t++;
-        else if (lean > 3.4) t--;
+        let t = h < 0.3 ? 1 : h < 0.86 ? 2 : 3;
+        const lean = v.ox[i] + v.oy[i];
+        if (lean < -4.5) t++;
+        else if (lean > 4) t--;
         if (f[i] < fd) t--;
+        else if (f[i] > fl) t++;
         c.px[i] = tones[Math.max(0, Math.min(4, t))];
     }
-    // cracks on about half the facet boundaries, with a lit lip below
+    // cracks on some facet boundaries: vertical-ish joints more often than horizontal ones (no brick
+    // courses); a fused boundary leaves two facets reading as one bigger, uneven boulder
     const out = Uint32Array.from(c.px);
     for (let y = 0; y < TEX; y++) {
         for (let x = 0; x < TEX; x++) {
-            const a = v.id[y * TEX + x];
-            const other = facetEdge(v, x, y);
-            if (other < 0 || hash(Math.min(a, other), Math.max(a, other), c.shared + 77) < 0.5) continue;
-            out[y * TEX + x] = crack;
-            if (v.id[((y + 1) % TEX) * TEX + x] !== a) out[((y + 1) % TEX) * TEX + x] = tones[4];
+            const i = y * TEX + x, a = v.id[i];
+            const r = v.id[y * TEX + ((x + 1) % TEX)], d = v.id[((y + 1) % TEX) * TEX + x];
+            const other = r !== a ? r : d !== a ? d : -1;
+            if (other < 0) continue;
+            // shared border-ring facets repeat in every variant: crack them less so the repeat stays quiet
+            const p = (r !== a ? 0.5 : 0.26) * (v.ring(a) && v.ring(other) ? 0.45 : 1);
+            if (hash(Math.min(a, other), Math.max(a, other), c.shared + 77) >= p) continue;
+            out[i] = crack;
         }
     }
     c.px.set(out);
@@ -620,12 +648,15 @@ const FOAM_OUTER = PACK(...parseColor('#f4fcff'));
 const FOAM_INNER = PACK(...parseColor('#b8ecff'));
 
 const overlayCache = new Map();
-/** Masked overlay: covered pixel indices + their colours (shade rim applied). */
-function maskedOverlay(kind, variant, mask, seed) {
+/** Default shade of an overlay's 1-px rim (overlay colour x RIM_SHADE). */
+const RIM_SHADE = 0.8;
+/** Masked overlay: covered pixel indices + their colours (rim pixels x shade; shade 1 = no rim). */
+function maskedOverlay(kind, variant, mask, seed, shade = RIM_SHADE) {
     const ki = KIND_INDEX.get(kind);
     if (ki === undefined) throw new Error(`terrainPainter: unknown kind "${kind}"`);
     const v = ((variant | 0) % TEXTURE_VARIANTS + TEXTURE_VARIANTS) % TEXTURE_VARIANTS;
-    const key = ((ki * TEXTURE_VARIANTS + v) * 256 + (mask & 255)) * 4 + (seed & 3);
+    const sh = Math.max(0, Math.min(100, Math.round(shade * 100)));
+    const key = ((((ki * TEXTURE_VARIANTS + v) * 256 + (mask & 255)) * 4 + (seed & 3)) * 128) + sh;
     let o = overlayCache.get(key);
     if (o) return o;
     const m = edgeMask(mask, seed);
@@ -642,7 +673,7 @@ function maskedOverlay(kind, variant, mask, seed) {
             // rim: a 4-neighbour inside the tile is uncovered (the tile edge itself is not a boundary)
             const rim = (x > 0 && !m[i - 1]) || (x < TEX - 1 && !m[i + 1]) || (y > 0 && !m[i - TEX]) || (y < TEX - 1 && !m[i + TEX]);
             idx[n] = i;
-            col[n] = rim ? PACK(tex[i * 4] * 0.8, tex[i * 4 + 1] * 0.8, tex[i * 4 + 2] * 0.8) : t32[i];
+            col[n] = rim && sh < 100 ? PACK(tex[i * 4] * shade, tex[i * 4 + 1] * shade, tex[i * 4 + 2] * shade) : t32[i];
             n++;
         }
     }
@@ -685,10 +716,11 @@ const foamBest = new Uint8Array(NPX);
 
 /**
  * Composes a tile: base texture, then each overlay through its edge mask with a 1-px shade rim
- * (overlay colour x 0.8); on a water base, land overlays get a 2-px foam band on the water side.
+ * (overlay colour x layer.shade, default 0.8; 1 = no rim); on a water base, land overlays get a 2-px
+ * foam band on the water side.
  * @param {string} kind - base kind
  * @param {number} variant
- * @param {{kind: string, mask: number}[]} layers - ascending priority (see transitionLayers)
+ * @param {{kind: string, mask: number, shade?: number}[]} layers - in drawing order (see transitionLayers)
  * @param {number} seed - mask wobble seed (seed & 3)
  * @param {Uint8ClampedArray} [out] - optional 4096-byte output buffer to reuse (byteOffset % 4 === 0)
  * @returns {Uint8ClampedArray} 32*32 RGBA
@@ -703,7 +735,7 @@ export function composeTile(kind, variant, layers, seed = 0, out = null) {
     let land = 0;
     for (let l = 0; l < layers.length; l++) {
         const L = layers[l];
-        const ov = maskedOverlay(L.kind, variant, L.mask, seed);
+        const ov = maskedOverlay(L.kind, variant, L.mask, seed, L.shade ?? RIM_SHADE);
         const { idx, col } = ov;
         for (let k = 0; k < idx.length; k++) o32[idx[k]] = col[k];
         if (water && !isWaterFamily(familyOf(L.kind))) {

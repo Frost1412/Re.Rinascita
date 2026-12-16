@@ -3,16 +3,14 @@
  *
  * - terrainRedrawSet: a changed tile alters its own transition masks and those of all 8 neighbours,
  *   so every one of them is re-composed.
- * - tileLayers: the {kind, mask}[] overlay list composeTile takes, from the 8 neighbours' families.
+ * - tileLayers: the {kind, mask, shade}[] overlay list composeTile takes, from the 8 neighbours' kinds.
  * - BakeQueue: chunks waiting for a full re-bake, drained nearest-first under a per-frame time budget.
  */
 
-import { familyOf, transitionLayers } from '../art/terrainPainter.js';
+import { familyOf, kindRank, transitionLayers } from '../art/terrainPainter.js';
 
 /** Neighbour offsets in transitionLayers order: N, NE, E, SE, S, SW, W, NW. */
 const RING = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
-/** Ring indices in the order a layer's kind is looked up: N, E, S, W, NE, SE, SW, NW. */
-const KIND_ORDER = [0, 2, 4, 6, 1, 3, 5, 7];
 
 /**
  * The dirty tiles plus all 8 neighbours of each (clipped to the world).
@@ -36,27 +34,61 @@ export function terrainRedrawSet(world, dirtyTiles) {
 const nbrKinds = new Array(8);
 const nbrFams = new Array(8);
 
+/** Rim shade of a same-family blend (water depth, rock tone, season): a faint edge, no dark line. */
+export const BLEND_SHADE = 0.94;
+
+/** transitionLayers' mask rule for one predicate: orthogonal bits, diagonals only where both adjacent orthogonals miss. */
+function maskWhere(pred) {
+    let m = 0;
+    for (let i = 0; i < 8; i += 2) if (pred(i)) m |= 1 << i;
+    for (let i = 1; i < 8; i += 2) if (pred(i) && !pred(i - 1) && !pred((i + 1) & 7)) m |= 1 << i;
+    return m;
+}
+
+/** Distinct neighbour kinds of a family (optionally above a rank), ascending kindRank. */
+function kindsOf(family, minRank) {
+    const ks = [];
+    for (let i = 0; i < 8; i++) {
+        const k = nbrKinds[i];
+        if (k !== null && nbrFams[i] === family && kindRank(k) > minRank && !ks.includes(k)) ks.push(k);
+    }
+    return ks.sort((a, b) => kindRank(a) - kindRank(b));
+}
+
 /**
- * Transition overlays of a tile: transitionLayers over its 8 neighbours' families, each family
- * mapped to the kind of its first neighbour in N, E, S, W, NE, SE, SW, NW order.
+ * Overlay layers of a tile, in drawing order:
+ * 1. same-family blends: each neighbour kind of the tile's own family with a higher kindRank
+ *    (deep1 over deep0, summer grass over spring grass...), masked by its own bits, faint rim;
+ * 2. cross-family transitions (transitionLayers over the 8 families): the family's lowest-rank
+ *    neighbour kind through the family mask, then each higher-rank kind of that family through its
+ *    own bits on top, so a season / depth boundary carries on through the overlay band.
  * @param {{getTile(x:number,y:number):object|null}} world
  * @param {{x:number,y:number}} tile
  * @param {(tile:object) => string} kindOf - terrain kind of a tile (season-aware)
- * @returns {{kind:string, mask:number}[]}
+ * @param {(i:number, nbr:object) => boolean} [ignore] - neighbour i (RING order) casts no overlay
+ *   (e.g. a cliff face already draws that edge)
+ * @returns {{kind:string, mask:number, shade?:number}[]}
  */
-export function tileLayers(world, tile, kindOf) {
+export function tileLayers(world, tile, kindOf, ignore = null) {
     for (let i = 0; i < 8; i++) {
-        const n = world.getTile(tile.x + RING[i][0], tile.y + RING[i][1]);
+        let n = world.getTile(tile.x + RING[i][0], tile.y + RING[i][1]);
+        if (n && ignore && ignore(i, n)) n = null;
         nbrKinds[i] = n ? kindOf(n) : null;
         nbrFams[i] = n ? familyOf(nbrKinds[i]) : null;
     }
-    const layers = transitionLayers(familyOf(kindOf(tile)), nbrFams);
-    const out = new Array(layers.length);
-    for (let l = 0; l < layers.length; l++) {
-        const f = layers[l].family;
-        let kind = null;
-        for (const i of KIND_ORDER) if (nbrFams[i] === f) { kind = nbrKinds[i]; break; }
-        out[l] = { kind, mask: layers[l].mask };
+    const self = kindOf(tile);
+    const selfFam = familyOf(self);
+    const out = [];
+    for (const k of kindsOf(selfFam, kindRank(self))) {
+        out.push({ kind: k, mask: maskWhere((i) => nbrKinds[i] === k), shade: BLEND_SHADE });
+    }
+    for (const { family, mask } of transitionLayers(selfFam, nbrFams)) {
+        const ks = kindsOf(family, -1);
+        out.push({ kind: ks[0], mask });
+        for (let j = 1; j < ks.length; j++) {
+            const m = maskWhere((i) => nbrKinds[i] === ks[j]);
+            if (m) out.push({ kind: ks[j], mask: m });
+        }
     }
     return out;
 }

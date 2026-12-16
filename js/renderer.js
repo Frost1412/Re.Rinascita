@@ -173,15 +173,20 @@ export class Renderer {
     /** Draws the visible terrain chunks (world-space transform already applied); bakes any still queued. */
     _drawTerrainChunks(ctx) {
         const { c0, c1, r0, r1 } = this._visibleChunkRange();
-        const smooth = this.camera.zoom < 1;
+        // chunks hold TERRAIN_RES texels per world unit: minified whenever zoom x dpr < TERRAIN_RES
+        const smooth = this.camera.zoom * (this.dpr || 1) < TERRAIN_RES;
         ctx.imageSmoothingEnabled = smooth;
         if (smooth) ctx.imageSmoothingQuality = 'medium';
+        // at fractional device positions a chunk's edge pixels are only partly covered (geometry
+        // antialiasing, smoothing on or off): stretch each chunk one device pixel right / down so the
+        // next chunk's edge lands on opaque terrain instead of letting a seam line show through
+        const ov = 1 / (this.camera.zoom * (this.dpr || 1));
         for (let r = r0; r <= r1; r++) {
             for (let c = c0; c <= c1; c++) {
                 const i = r * this.chunkCols + c;
                 if (this.bakeQueue.delete(i)) this._bakeChunk(i);
                 const ch = this.terrainChunks[i];
-                ctx.drawImage(ch.canvas, ch.px, ch.py, ch.canvas.width / TERRAIN_RES, ch.canvas.height / TERRAIN_RES);
+                ctx.drawImage(ch.canvas, ch.px, ch.py, ch.canvas.width / TERRAIN_RES + ov, ch.canvas.height / TERRAIN_RES + ov);
             }
         }
         ctx.imageSmoothingEnabled = false;
@@ -221,9 +226,10 @@ export class Renderer {
     }
 
     /**
-     * Re-bakes a set of tiles. Per chunk, every tile in the bounding box of the chunk's tiles is
-     * re-composed and its layers redrawn: the single putImageData of that box overwrites them all.
-     * Chunks still queued for a full bake are skipped (they read the current tiles when baked).
+     * Re-bakes a set of tiles. Per on-screen chunk, every tile in the bounding box of the chunk's tiles
+     * is re-composed and its layers redrawn: the single putImageData of that box overwrites them all.
+     * Off-screen chunks are queued for a budgeted full bake instead; chunks already queued are skipped
+     * (they read the current tiles when baked).
      */
     _redrawTiles(tiles) {
         const C = TERRAIN_CHUNK_TILES;
@@ -240,7 +246,13 @@ export class Renderer {
                 if (t.y > b[3]) b[3] = t.y;
             }
         }
-        for (const [i, b] of boxes) this._bakeRegion(this.terrainChunks[i], b[0], b[1], b[2], b[3]);
+        if (boxes.size === 0) return;
+        const { c0, c1, r0, r1 } = this._visibleChunkRange();
+        for (const [i, b] of boxes) {
+            const c = i % this.chunkCols, r = (i - c) / this.chunkCols;
+            if (c >= c0 && c <= c1 && r >= r0 && r <= r1) this._bakeRegion(this.terrainChunks[i], b[0], b[1], b[2], b[3]);
+            else this.bakeQueue.push(i);
+        }
     }
 
     /**
@@ -267,7 +279,11 @@ export class Renderer {
         const variant = Math.floor(SeededRandom.hash2D(tile.x, tile.y, 17) * TEXTURE_VARIANTS);
         // composeTile reads seed & 3: the 0..1 hash scaled to the four mask wobbles
         const seed = Math.floor(SeededRandom.hash2D(tile.x, tile.y, 91) * 4);
-        composeTile(this._kindOf(tile), variant, tileLayers(this.world, tile, this._kindOf), seed, this._tilePx);
+        // a cliff face is a straight ledge: no overlay band crosses it (from the plateau tile above
+        // onto this tile, or from below into this tile's own face)
+        const selfCliff = this._cliffHeight(tile) > 0;
+        const ignore = (i, n) => (i === 7 || i <= 1 ? this._cliffHeight(n) > 0 : i >= 3 && i <= 5 && selfCliff);
+        composeTile(this._kindOf(tile), variant, tileLayers(this.world, tile, this._kindOf, ignore), seed, this._tilePx);
         const src = this._tilePx32, dst = this._stage32, SW = this._stage.width;
         let d = ly * TEX * SW + lx * TEX;
         for (let s = 0; s < TEX * TEX; s += TEX, d += SW) {
@@ -320,8 +336,9 @@ export class Renderer {
     }
 
     /**
-     * 2.5D relief of a land tile: lit rim along N/W drops, a stratified cliff face where a mountain /
-     * snow plateau drops to the south, else a land-over-water south overhang. 0.5-unit precision.
+     * 2.5D relief of a land tile: lit rim along N/W drops to a same-kind neighbour, a stratified cliff
+     * face where a mountain / snow plateau drops to the south, else a land-over-water south overhang.
+     * 0.5-unit precision.
      */
     _drawRelief(ctx, tile, px, py) {
         const w = this.world;
@@ -331,32 +348,36 @@ export class Renderer {
         const up = w.getTile(tile.x, tile.y - 1);
         const down = w.getTile(tile.x, tile.y + 1);
         const left = w.getTile(tile.x - 1, tile.y);
-        const mountain = tile.type === TileType.MOUNTAIN;
-        const plateau = mountain ? 0.68 : tile.type === TileType.SNOW ? 0.81 : -1;
-        // lit rim: opaque on a mountain plateau edge, a soft sunlit line on any other drop
-        const rim = (n, soft) => (mountain && n.elevation < plateau ? '#b4bdc7'
-            : n.isWater() || n.elevation + 0.08 < e ? soft : null);
-        const rimN = up && rim(up, 'rgba(255, 248, 220, 0.22)');
-        const rimW = left && rim(left, 'rgba(255, 248, 220, 0.14)');
-        if (rimN) {
-            ctx.fillStyle = rimN;
+        const kind = this._kindOf(tile);
+        const cliff = this._cliffHeight(tile);
+        // lit rim along a drop to a neighbour of the same kind only: anywhere else an overlay band
+        // (wavy, with its own shade rim) already draws the edge, and a straight line would contradict it
+        const drop = (n) => n && this._kindOf(n) === kind && n.elevation + 0.08 < e;
+        if (drop(up)) {
+            ctx.fillStyle = 'rgba(255, 248, 220, 0.22)';
             ctx.fillRect(px, py, ts, U);
         }
-        if (rimW) {
-            ctx.fillStyle = rimW;
+        if (drop(left)) {
+            ctx.fillStyle = 'rgba(255, 248, 220, 0.14)';
             ctx.fillRect(px, py, U, ts);
         }
 
-        if (!down) return;
-        if (down.elevation < plateau) {
-            const h = tile.type === TileType.SNOW ? 8 : 10; // face height in texels
-            ctx.drawImage(this._cliffCanvas(this._kindOf(tile), h), px, py + ts - h * U, ts, h * U);
-        } else if (down.isWater()) {
+        if (cliff) {
+            ctx.drawImage(this._cliffCanvas(kind, cliff), px, py + ts - cliff * U, ts, cliff * U);
+        } else if (down && down.isWater()) {
             ctx.fillStyle = tile.type === TileType.SAND ? '#9e7430' : tile.type === TileType.SNOW ? '#7c96ad' : '#3a4a2c';
             ctx.fillRect(px, py + ts - 3 * U, ts, 3 * U);
             ctx.fillStyle = 'rgba(15, 18, 24, 0.26)';
             ctx.fillRect(px, py + ts - U, ts, U);
         }
+    }
+
+    /** Cliff face height in texels under a mountain / snow plateau whose south neighbour drops below it, else 0. */
+    _cliffHeight(tile) {
+        const plateau = tile.type === TileType.MOUNTAIN ? 0.68 : tile.type === TileType.SNOW ? 0.81 : -1;
+        if (plateau < 0) return 0;
+        const down = this.world.getTile(tile.x, tile.y + 1);
+        return down && down.elevation < plateau ? (tile.type === TileType.SNOW ? 8 : 10) : 0;
     }
 
     /** Ground decoration for a tile (the 16px renderer's hash thresholds), or null. */
