@@ -72,6 +72,11 @@ Từ ngọn lửa trại hồng hoang đến những siêu đô thị tinh quang
   - **Kinh tế cổng thời đại** — làng thiếu đá, thiếu sắt để sang thời kỳ mới sẽ tự mở mỏ đá, hầm quặng.
   - **Cứu hỏa** — lối đi né ô đang cháy, dân bước khỏi biển lửa, **đội chữa cháy** dập tắt hỏa hoạn trong phố.
   - **Ứng phó hiểm họa** — gặp rồng, dân thường **chạy vào nơi trú ẩn**; gặp bầy sói đêm tràn vào phố, làng **dựng dân quân** đánh trả. Binh lính đói được rời hàng ngũ đi ăn, thời bình thì giải ngũ về đồng.
+- **Bộ Não Học Tăng Cường (`revo_v29`)**: mỗi 3–5 giây, cư dân tự chọn một trong **9 ý định** (theo chiếu chỉ, kiếm ăn gần nhà, săn xa, xây dựng, nghỉ, chạy trú ẩn, chiến đấu, giao tranh từ tháp, theo đuổi ước mơ) và **học từ hệ quả** (Q-learning). Phản xạ sống còn (lửa, cách ly, ăn, ngủ, tháo chạy) vẫn đứng trên bộ não.
+  - **Trí tuệ theo thời đại** — người `T1` tầm nhìn chỉ `3.5` ô, đánh giá sai thú dữ, tháo chạy muộn (`HP < 22%`); đến `T6` tầm nhìn `11` ô và hiếm khi mắc lỗi.
+  - **Văn hóa truyền đời** — làng giữ một **trí nhớ chung**; trẻ sơ sinh thừa hưởng từ `0%` (`T1`) đến `95%` (`T6`). Lửa trại, Thư viện, Học viện làm văn hóa học nhanh gấp `1.25 → 2` lần. Mỗi cái chết từ `T2` trở đi thành **bài học máu** `💡` cho người xung quanh.
+  - **Ý chí tự do (`T5 → T6`)** — kẻ hiếu hòa giữa Tổng lực chiến tranh, kẻ lười giữa Mở mang bờ cõi có thể **bất tuân chiếu chỉ** `✦` để theo đuổi điều riêng — nhưng không bao giờ khi làng đang bị tấn công.
+  - **Trực giác MLP** `12 → 16 → 9` cho `T3 → T6`, huấn luyện ngoại tuyến bằng **Evolution Strategies tất định**; tất cả chỉ tốn **~0.01 ms/tick**.
 
 ---
 
@@ -104,7 +109,7 @@ Chiến tranh trong **RE.Rinascita** là những **chiến dịch tổ chức b�
   - **Tính khí từng loài** — **Kraken** đánh chìm thuyền bè; **Bộ Xương** mạnh lên lúc nửa đêm, yếu đi dưới nắng và tìm bóng râm khi trời sáng; **Mộc Tinh** dập lửa rừng và trừng phạt kẻ đốn cây trong lùm của nó; **Heo Rừng** mặc kệ người cho tới khi bị đánh; **Kỳ Lân** che chở cừu non trước nanh sói và chữa lành đồng loại.
   - **Săn bắn** — thợ săn đuổi kịp con hươu đang chạy và **mang thịt về làng**, nhưng tha cho loài đã chạm ngưỡng tuyệt chủng.
 - **67 Quyền Năng Trên Thanh Hoàng Gia**: Sáu học phái (*Kiến Tạo, Tài Nguyên, Vương Quốc, Sinh Vật, Huyền Thoại, Đại Họa*) trên **thanh công cụ mới** — mỗi nút kèm tên, lời giải và phím tắt — với VFX bốn tầng: vụ nổ, nhát chém, tia chớp, thiên thạch, UFO và âm thanh **Lo-Fi BGM + SFX Web Audio API**.
-- **Biên Niên Sử Nhấp Tọa Độ & Inspector Sâu**: Nhấp vào bất kỳ biến cố lịch sử nào để ống kính bay thẳng tới chiến trường; đánh dấu Nhân vật Yêu thích (`★`), đổi tên (`✎`), soi **Binh chủng, Chiến thuật công/thủ, Gia đình, Công hội, Thánh vật, Sĩ khí**; an toàn dữ liệu với **`SaveManager v6`** (đọc được mọi bản lưu từ `v1`) và **Autosave 60 giây**.
+- **Biên Niên Sử Nhấp Tọa Độ & Inspector Sâu**: Nhấp vào bất kỳ biến cố lịch sử nào để ống kính bay thẳng tới chiến trường; đánh dấu Nhân vật Yêu thích (`★`), đổi tên (`✎`), soi **Binh chủng, Chiến thuật công/thủ, Gia đình, Công hội, Thánh vật, Sĩ khí**; bảng **Đo lường Nhận thức** (`🧠`) cho từng cư dân; an toàn dữ liệu với **`SaveManager v7`** (lưu cả trí nhớ học được, đọc được mọi bản lưu từ `v1`) và **Autosave 60 giây**.
 
 ---
 
@@ -138,7 +143,9 @@ Dẫu chở nặng một thế giới nơi từng cư dân, từng con thú đ�
 
 - **Kiến trúc mô-đun sạch trong `js/`**:
   - `simulationAI.js` (chính trị · chiến dịch · gia đình · hạm đội · bản sắc chủng tộc), `entity.js` (FSM công dân, sinh vật & chiến đấu), `warfare.js` (20 chiến thuật công · 6 học thuyết thủ · `ArmyGroup`), `race.js` (thông số tính khí từng loài), `village.js` & `building.js` (quy hoạch đô thị · 90 công trình · diện tích nhiều ô), `techTree.js`, `vessel.js`.
-  - `simContext.js` (bộ sinh ngẫu nhiên theo hạt giống), `saveManager.js` (`v6`), `i18n.js` (`VI/EN/IT`).
+  - `simContext.js` (bộ sinh ngẫu nhiên theo hạt giống), `saveManager.js` (`v7`), `i18n.js` (`VI/EN/IT`).
+  - `rlBrain.js` (bộ não học tăng cường: 216 trạng thái × 9 ý định), `rlMlp.js` + `rlMlpWeights.js` (trực giác MLP `12 → 16 → 9` cho `T3 → T6`).
+  - `tools/trainRlMlp.mjs` (huấn luyện MLP bằng Evolution Strategies tất định), `tools/rlSoak.mjs` (đo tử vong theo thời kỳ & chi phí RL).
   - `renderer.js`, `render/` (*atlas nhân vật · sinh vật · công trình · đường sá*), `art/` (họa sư công trình), `title/` (cổng đón điện ảnh), `vfx.js`.
 - **Tối ưu Khung Hình Mượt Như Lụa**:
   - Địa hình chia thành **mảnh `256 px`** — chỉ vẽ lại mảnh vừa đổi thay.
@@ -160,10 +167,17 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **170 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v6, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, cùng năm chương trí tuệ `A1 → A5`):
+Khởi chạy **205 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v7, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5` và bộ não học `revo_v29`):
 
 ```bash
 npm test
+```
+
+Huấn luyện lại trực giác MLP (`train:rl` là ngân sách đầy đủ của đặc tả, chạy nhiều ngày; `train:rl:quick` là bản rút gọn ~20 phút đang được đóng gói) và đo nhịp sinh tử theo thời kỳ:
+
+```bash
+npm run train:rl:quick
+node tools/rlSoak.mjs --seeds=4 --years=50
 ```
 
 Đo nhịp tim hiệu năng trực tiếp trong Console trình duyệt:
