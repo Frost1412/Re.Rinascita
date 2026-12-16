@@ -15,7 +15,7 @@ import { Village } from './village.js';
 import { Building, BUILDING_DEFS, BuildingType, getFootprint, syncBuildingTiles } from './building.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
-import { N_STATES, N_ACTIONS, packSparseInt16, unpackSparseInt16 } from './rlBrain.js';
+import { N_STATES, N_ACTIONS, RL_SOURCES as RL_SOURCE_LIST, packSparseInt16, unpackSparseInt16 } from './rlBrain.js';
 import { IdCounters, createSimRng, withSimIds, withSimRng, windAngleForSeed } from './simContext.js';
 
 const STORAGE_KEY = 'worldbox_mini_save_v1';
@@ -38,7 +38,7 @@ const FOOTPRINT_SAVE_VERSION = 6;
 /** First save version that stores RL brains. */
 const RL_SAVE_VERSION = 7;
 const RL_BLOCK_VERSION = 1;
-const RL_SOURCES = new Set(['instinct', 'culture', 'self_will', 'mlp_guided']);
+const RL_SOURCES = new Set(RL_SOURCE_LIST);
 
 // Compact integer mapping to keep save files small & fast
 const TYPE_LIST = Object.values(TileType);

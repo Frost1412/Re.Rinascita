@@ -329,3 +329,36 @@ export const INTENT_JOB_KINDS = Object.freeze({
 
 /** Claim bonus for a job matching the current intent: outweighs profession (+35) and race habit (up to +18) across a short walk. */
 export const RL_INTENT_JOB_BONUS = 90;
+
+/** Where a decision came from (Telemetry). */
+export const RL_SOURCES = Object.freeze(['instinct', 'culture', 'self_will', 'mlp_guided']);
+
+/** Canvas badge over a citizen: 'lesson' (💡, just saw a death teach the village), 'self' (✦, chasing its own dream) or null. */
+export function rlBadgeFor(e) {
+    const rl = e?.rl;
+    if (!rl) return null;
+    if (rl.insightFlash > 0 && rl.insightType === 'lesson') return 'lesson';
+    if (rl.action === MacroAction.SELF_PURSUIT && rl.lastSource === 'self_will') return 'self';
+    return null;
+}
+
+/** Inspector data for one citizen (null for creatures): era mind, current choice, village culture. */
+export function rlTelemetry(e, village) {
+    const rl = e?.rl;
+    if (!rl) return null;
+    const era = Math.max(1, Math.min(6, Math.floor(village?.techLevel ?? 1)));
+    const p = profileFor(era);
+    const c = village?.rlCulture;
+    return {
+        era,
+        epsilon: p.epsilon,
+        vision: p.vision,
+        actionId: rl.action >= 0 && rl.action < N_ACTIONS ? MACRO_ACTION_IDS[rl.action] : null,
+        source: rl.lastSource,
+        share: rl.cultureShare >= 0 ? rl.cultureShare : p.inherit,
+        decisions: rl.decisions,
+        lessons: c?.lessonsLearned ?? 0,
+        defiance: c?.defianceCount ?? 0,
+        mastery: c?.avgMastery ?? 0,
+    };
+}

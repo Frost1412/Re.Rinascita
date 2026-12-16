@@ -13,6 +13,7 @@ import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon } from './icons.js?v=9.0';
 import { mountTitleScreen } from './title/titleScreen.js?v=27.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
+import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 
 const TAB_CATEGORIES = Object.freeze({
     genesis: ['genesis'],
@@ -522,6 +523,36 @@ function init() {
         });
     };
 
+    /** revo_v29 Cognitive Telemetry: the citizen's era mind, current macro-choice and its village's culture. */
+    const renderRlTelemetry = (entity, village) => {
+        const tm = rlTelemetry(entity, village);
+        if (!tm) return '';
+        const pct = (x) => `${Math.round(x * 100)}%`;
+        const badge = rlBadgeFor(entity);
+        const badgeRow = badge
+            ? `<div class="insp-row"><span>${badge === 'lesson' ? '💡' : '✦'}</span><strong style="color:${badge === 'lesson' ? '#ffd166' : '#c77dff'}">${t(`rl.insight.${badge}`)}</strong></div>`
+            : '';
+        const box = (icon, label, value) => `<div class="char-stat-box" title="${label}"><span>${icon}</span><strong>${value}</strong></div>`;
+        return `
+            <div class="insp-section rl-telemetry">
+                <div class="insp-section-title">🧠 ${t('rl.title')}</div>
+                <div class="char-grid">
+                    ${box('⏳', t('rl.mind'), `T${tm.era}`)}
+                    ${box('🎲', 'ε', pct(tm.epsilon))}
+                    ${box('👁', t('rl.vision'), tm.vision)}
+                    ${box('🧬', t('rl.share'), pct(tm.share))}
+                </div>
+                <div class="insp-row"><span>${t('rl.action')}</span><strong>${tm.actionId ? t(`rl.act.${tm.actionId}`) : t('rl.none')}</strong></div>
+                ${tm.actionId ? `<div class="insp-row"><span>${t('rl.source')}</span><strong title="${t('rl.decisions')}">${t(`rl.src.${tm.source}`)} · ${tm.decisions}</strong></div>` : ''}
+                ${village ? `<div class="char-grid">
+                    ${box('💀', t('rl.lessons'), tm.lessons)}
+                    ${box('✊', t('rl.defiance'), tm.defiance)}
+                    ${box('📚', t('rl.mastery'), `${(tm.mastery * 100).toFixed(1)}%`)}
+                </div>` : ''}
+                ${badgeRow}
+            </div>`;
+    };
+
     const renderInspector = (tile, entity = engine.inspectedEntity) => {
         if (!tile) {
             inspectorCard.classList.add('is-hidden');
@@ -607,6 +638,7 @@ function init() {
                     ${entity.relic ? `<div class="insp-row"><span>${t('insp.relic')}</span><strong style="color:#ffd166">⚔ ${entity.relic.name} (+${entity.relic.atkBonus} · ${entity.relic.villageName} Y${entity.relic.year})</strong></div>` : ''}
                     <div class="insp-row"><span>${t('insp.gear')}</span><strong>${t(`gear.${entity.getGearTier?.(engine.ai) || 'wood'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.inv')}</span><strong>${entity.inventory.wood}/${entity.inventory.stone}/${entity.inventory.food}</strong></div>
+                    ${renderRlTelemetry(entity, entVillage)}
                     <div class="trait-editor-grid">${ALL_EDITABLE_TRAITS.map((id) => `<button type="button" class="trait-toggle${entity.traits.includes(id) ? ' is-on' : ''}" data-trait-id="${id}" title="${t(`trait.${id}`)}">${TRAIT_DEFS[id]?.icon ?? ''} ${t(`trait.${id}`)}</button>`).join('')}</div>
                 </div>
             `);

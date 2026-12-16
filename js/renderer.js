@@ -10,6 +10,7 @@ import { SeededRandom } from './noise.js';
 import { BuildingType, getFootprint } from './building.js';
 import { RaceId, HABITAT, raceBodyRadius } from './race.js';
 import { EntityState } from './entity.js';
+import { rlBadgeFor } from './rlBrain.js';
 import { worldAtlas, drawAtlasSprite } from './art/spriteAtlas.js';
 import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
 import { BuildingSprites } from './render/buildingSprites.js';
@@ -1652,6 +1653,23 @@ export class Renderer {
                 ctx.strokeText(tag, wx, wy - 15 + bob);
                 ctx.fillStyle = isFocused ? '#72efdd' : '#ffd166';
                 ctx.fillText(tag, wx, wy - 15 + bob);
+            }
+
+            // revo_v29 insight badges: 💡 a death just taught the village, ✦ chasing a personal dream
+            const badge = e.rl && this.camera.zoom >= 0.9 ? rlBadgeFor(e) : null;
+            if (badge) {
+                ctx.font = '9px ui-sans-serif, system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+                ctx.textAlign = 'center';
+                const by = wy - (isHovered || isFocused ? 25 : 16) + bob;
+                if (badge === 'lesson') {
+                    ctx.fillText('💡', wx, by);
+                } else {
+                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+                    ctx.strokeText('✦', wx, by);
+                    ctx.fillStyle = '#c77dff';
+                    ctx.fillText('✦', wx, by);
+                }
             }
 
             if (e.hp < e.maxHp) {
