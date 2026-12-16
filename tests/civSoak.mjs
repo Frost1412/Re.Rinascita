@@ -9,15 +9,18 @@ export default function register(test) {
     test('civSoak: 1 seed x 2 years yields a summary with every key counter and restores its hooks', () => {
         const takeDamage = Entity.prototype.takeDamage;
         const setRelation = Village.prototype.setRelation;
+        const rlTick = Entity.prototype._rlTick;
         const run = runSeed({ seed: 11, years: 2 });
         assert.equal(Entity.prototype.takeDamage, takeDamage, 'damage hook removed');
         assert.equal(Village.prototype.setRelation, setRelation, 'relation hook removed');
+        assert.equal(Entity.prototype._rlTick, rlTick, 'decision hook removed');
         assert.equal(run.perYear.length, 2);
         assert.ok(Object.keys(run.events).length > 0, 'world.logEvent keys are counted');
 
         const S = mergeRuns([run]);
         for (const k of ['nSeeds', 'years', 'simYearsPerSec', 'events', 'keyEvents', 'timeline', 'firstEraYear', 'villagesReachingT6',
-            'deathsPer100', 'citizenYears', 'campaigns', 'conquests', 'flips', 'selfWillShare', 'sources']) {
+            'deathsPer100', 'citizenYears', 'campaigns', 'conquests', 'flips', 'selfWillShare', 'sources',
+            'decisionShare', 'forageSafeShareT6', 'followDecreeShareT5', 'cultureCells']) {
             assert.ok(k in S, `summary.${k}`);
         }
         for (const k of ['peace', 'peaceRejected', 'tribute', 'royalMarriage', 'confederation', 'rebellion', 'coup']) assert.ok(k in S.keyEvents, `keyEvents.${k}`);
@@ -28,6 +31,9 @@ export default function register(test) {
         assert.ok(S.timeline[0].villages > 0 && S.timeline[0].pop > 0);
         assert.ok(S.citizenYears.T1 > 0 && S.deathsPer100.T1);
         assert.ok(S.simYearsPerSec > 0);
+        assert.ok(S.decisionShare.T1 && Object.values(S.decisionShare.T1).reduce((n, x) => n + x, 0) > 0.99, 'T1 decisions counted');
+        assert.equal(S.cultureCells.year, 2, 'a 2-year run counts the culture at its last year');
+        assert.ok(Number.isInteger(S.cultureCells.bySeed[0]), 'culture cells counted');
         assert.match(formatSummary(S), /flips/);
     });
 }

@@ -3,7 +3,9 @@
  * Civilisation soak: headless worlds run for N years on several seeds (in parallel child processes),
  * reporting how the realms live — villages / population / kingdoms over time, era progress, deaths per
  * 100 citizen-years by era and cause, campaigns and conquests, diplomacy counts, war<->peace relation
- * flips, the citizens' decision sources, and speed (sim-years per second).
+ * flips, the citizens' decision sources and decisions per era (share of each macro-action at decision
+ * time), the village culture tables' non-zero cells at year 100 (or the last year when shorter), and
+ * speed (sim-years per second).
  *
  *   node tools/civSoak.mjs --seeds 11-22 --years 200 [--preset continents] [--jobs N] [--out file.json]
  *
@@ -27,6 +29,8 @@ import { MACRO_ACTION_IDS } from '../js/rlBrain.js';
 export const TICKS_PER_YEAR = 120;
 const TICK_DT = 1 / 20;
 const ERAS = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6'];
+/** Year at which the culture tables' non-zero cells are counted (the run's last year when shorter). */
+export const CULTURE_CELLS_YEAR = 100;
 /** Diplomacy / internal-politics events the summary lists explicitly (all events are counted anyway). */
 export const KEY_EVENTS = Object.freeze([
     'event.war', 'event.mobilize', 'event.peace', 'event.peaceRejected', 'event.tribute', 'event.royalMarriage',
@@ -69,7 +73,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         campaigns: { byAttackerRace: {}, byKind: {}, byRacePair: {}, outcomes: {} },
         conquests: { annex: {}, province: {} },
         flips: {}, pairYears: 0,
-        actions: {}, sources: {},
+        actions: {}, sources: {}, decisions: {}, culture: null,
         perYear: [], villages: {}, raceExtinct: [],
     };
 
@@ -132,6 +136,23 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         inc(R.conquests[annex ? 'annex' : 'province'], eraKey(v));
         return conquer(v, captor, members);
     };
+    // ---- decisions: the macro-action each citizen picks, counted when it is picked
+    const rlTick = Entity.prototype._rlTick;
+    Entity.prototype._rlTick = function soakRlTick(dt, aiSys, village, ...rest) {
+        const before = this.rl?.decisions ?? 0;
+        const out = rlTick.call(this, dt, aiSys, village, ...rest);
+        if (this.rl && this.rl.decisions > before) inc2(R.decisions, eraKey(village), MACRO_ACTION_IDS[this.rl.action] ?? 'none');
+        return out;
+    };
+    const cultureYear = Math.min(CULTURE_CELLS_YEAR, years);
+    const countCulture = () => {
+        let cells = 0;
+        for (const v of ai.villages) {
+            const q = v.rlCulture?.qTable;
+            if (q) for (let i = 0; i < q.length; i++) if (q[i] !== 0) cells++;
+        }
+        R.culture = { year: cultureYear, villages: ai.villages.length, cells };
+    };
     const removeVillage = ai._removeVillage.bind(ai);
     ai._removeVillage = (v) => {
         if (!ai.villages.some((o) => o !== v && o.race === v.race)) R.raceExtinct.push({ year, race: v.race });
@@ -186,11 +207,13 @@ export function runSeed({ seed, years, preset = 'continents' }) {
                     y: t / TICKS_PER_YEAR, villages: n, kingdoms: new Set(ai.villages.map((v) => v.kingdomId)).size,
                     pop, citizens, maxEra, eraCnt, atWar, campaigns: ai.campaigns.size,
                 });
+                if (t === cultureYear * TICKS_PER_YEAR) countCulture();
             }
         }
     } finally {
         Entity.prototype.takeDamage = takeDamage;
         Village.prototype.setRelation = setRelation;
+        Entity.prototype._rlTick = rlTick;
     }
     R.simSec = (performance.now() - t0) / 1000;
     R.simYearsPerSec = years / Math.max(1e-9, R.simSec);
@@ -295,6 +318,29 @@ export function mergeRuns(runs) {
         S.selfWillShare[era] = round((s.self_will || 0) / Math.max(1, total), 3);
     }
     S.actions = sumObj2(runs, (r) => r.actions);
+
+    // Decisions: share of each macro-action among the decisions taken in each era.
+    S.decisions = sumObj2(runs, (r) => r.decisions);
+    S.decisionShare = {};
+    for (const era of ERAS) {
+        const d = S.decisions[era];
+        if (!d) continue;
+        const total = Object.values(d).reduce((n, x) => n + x, 0);
+        S.decisionShare[era] = Object.fromEntries(Object.entries(d).map(([a, n]) => [a, round(n / Math.max(1, total), 3)]));
+    }
+    S.forageSafeShareT6 = S.decisionShare.T6?.forage_safe ?? 0;
+    S.followDecreeShareT5 = S.decisionShare.T5?.follow_decree ?? 0;
+
+    // Culture tables: non-zero (state, action) cells summed over the living villages at CULTURE_CELLS_YEAR.
+    const cult = runs.map((r) => r.culture).filter(Boolean);
+    const cells = cult.reduce((n, c) => n + c.cells, 0);
+    const vills = cult.reduce((n, c) => n + c.villages, 0);
+    S.cultureCells = {
+        year: cult[0]?.year ?? null,
+        bySeed: runs.map((r) => r.culture?.cells ?? null),
+        meanPerSeed: round(cells / Math.max(1, cult.length), 1),
+        meanPerVillage: round(cells / Math.max(1, vills), 1),
+    };
     return S;
 }
 
@@ -313,6 +359,9 @@ export function formatSummary(S) {
         if (!d) continue;
         L.push(`${era}   ${pad(S.citizenYears[era], 9)} ${pad(d.all, 6)} (${d.war} ${d.beast} ${d.hunger} ${d.other})  ${pad(((S.selfWillShare[era] ?? 0) * 100).toFixed(1) + '%', 8)}`);
     }
+    L.push('');
+    L.push(`decisions: forage_safe at T6 ${(S.forageSafeShareT6 * 100).toFixed(1)}%, follow_decree at T5 ${(S.followDecreeShareT5 * 100).toFixed(1)}%`);
+    L.push(`culture non-zero cells at year ${S.cultureCells.year}: ${S.cultureCells.meanPerSeed} per seed, ${S.cultureCells.meanPerVillage} per village (by seed ${S.cultureCells.bySeed.join(',')})`);
     L.push('');
     L.push(`first era year (median): ${Object.entries(S.firstEraYearMedian).map(([k, v]) => `${k} ${v ?? '-'}`).join('  ')}`);
     L.push(`villages reaching T6 per seed: ${S.villagesReachingT6.join(',')}`);
