@@ -1,0 +1,405 @@
+#!/usr/bin/env node
+/**
+ * Civilisation soak: headless worlds run for N years on several seeds (in parallel child processes),
+ * reporting how the realms live — villages / population / kingdoms over time, era progress, deaths per
+ * 100 citizen-years by era and cause, campaigns and conquests, diplomacy counts, war<->peace relation
+ * flips, the citizens' decision sources, and speed (sim-years per second).
+ *
+ *   node tools/civSoak.mjs --seeds 11-22 --years 200 [--preset continents] [--jobs N] [--out file.json]
+ *
+ * --seeds takes a range (11-22), a list (11,14,20) or a single seed. --jobs defaults to
+ * min(seeds, cpu count). Every world.logEvent key is counted automatically (summary.events), so new
+ * events show up without editing this tool.
+ *
+ * Library use (tests): runSeed({ seed, years, preset }) returns one seed's raw counts (synchronous,
+ * instrumentation restored afterwards); mergeRuns(runs) builds the summary; formatSummary prints it.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { World } from '../js/world.js';
+import { AISystem } from '../js/simulationAI.js';
+import { Entity } from '../js/entity.js';
+import { Village } from '../js/village.js';
+import { MACRO_ACTION_IDS } from '../js/rlBrain.js';
+
+export const TICKS_PER_YEAR = 120;
+const TICK_DT = 1 / 20;
+const ERAS = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6'];
+/** Diplomacy / internal-politics events the summary lists explicitly (all events are counted anyway). */
+export const KEY_EVENTS = Object.freeze([
+    'event.war', 'event.mobilize', 'event.peace', 'event.peaceRejected', 'event.tribute', 'event.royalMarriage',
+    'event.confederation', 'event.crisisPact', 'event.rebellion', 'event.coup', 'event.conquest', 'event.annexed',
+]);
+
+const inc = (o, k, n = 1) => {
+    o[k] = (o[k] || 0) + n;
+};
+const inc2 = (o, a, b, n = 1) => {
+    inc((o[a] ||= {}), b, n);
+};
+const eraOf = (v) => (v ? v.techLevel ?? 1 : 0);
+const eraKey = (v) => (v ? `T${Math.max(1, eraOf(v))}` : null);
+
+/** Death cause of a citizen being removed: war (killed by a civilised foe), beast, hunger or other. */
+function causeOf(e) {
+    const src = e._soakHitBy;
+    if (src?.raceDef?.isCivilized) return 'war';
+    if (src) return 'beast';
+    if (e.hunger >= 95) return 'hunger';
+    return 'other';
+}
+
+/**
+ * Runs one seed for `years` sim-years and returns its raw counts. Prototype hooks (damage source,
+ * relation changes) are removed again before returning, so the caller's process is left untouched.
+ */
+export function runSeed({ seed, years, preset = 'continents' }) {
+    const w = new World(120, 120, 16);
+    w.generate(preset, seed);
+    const ai = new AISystem(w, null);
+    ai.seedStarterWorld();
+    let year = 1;
+
+    const R = {
+        seed, years, preset,
+        events: {}, eventFirstYear: {},
+        deaths: {}, deathsOldAge: {}, citizenYears: {},
+        campaigns: { byAttackerRace: {}, byKind: {}, byRacePair: {}, outcomes: {} },
+        conquests: { annex: {}, province: {} },
+        flips: {}, pairYears: 0,
+        actions: {}, sources: {},
+        perYear: [], villages: {}, raceExtinct: [],
+    };
+
+    // ---- events (every key, automatically)
+    const logEvent = w.logEvent.bind(w);
+    w.logEvent = (icon, key, payload = '', x, y) => {
+        inc(R.events, key);
+        if (!(key in R.eventFirstYear)) R.eventFirstYear[key] = year;
+        return logEvent(icon, key, payload, x, y);
+    };
+    // ---- deaths (last hitter tells war from beast)
+    const takeDamage = Entity.prototype.takeDamage;
+    Entity.prototype.takeDamage = function soakTakeDamage(amount, opts) {
+        if (this.rl) this._soakHitBy = opts?.source ?? null;
+        return takeDamage.call(this, amount, opts);
+    };
+    const removeEntity = ai._removeEntity.bind(ai);
+    ai._removeEntity = (e, i) => {
+        if (e.rl && !e.isAlive()) {
+            const era = eraKey(ai.villageMap.get(e.villageId));
+            if (!era) return removeEntity(e, i);
+            if (e.age < e.maxAge) inc2(R.deaths, era, causeOf(e));
+            else inc(R.deathsOldAge, era);
+        }
+        return removeEntity(e, i);
+    };
+    // ---- campaigns
+    const setCampaign = ai.campaigns.set.bind(ai.campaigns);
+    ai.campaigns.set = (id, camp) => {
+        if (!ai.campaigns.has(id)) {
+            const a = ai.villageMap.get(camp.villageId);
+            const t = ai.villageMap.get(camp.targetVillageId);
+            const kind = camp.isRaid ? 'raid' : camp.isNaval ? 'naval' : 'campaign';
+            inc(R.campaigns.byKind, kind);
+            inc(R.campaigns.byAttackerRace, a?.race ?? '?');
+            inc(R.campaigns.byRacePair, `${a?.race ?? '?'}->${t?.race ?? '?'}`);
+        }
+        return setCampaign(id, camp);
+    };
+    const disband = ai._disbandCampaign.bind(ai);
+    ai._disbandCampaign = (id, outcome = null) => {
+        const c = ai.campaigns.get(id);
+        if (c) inc(R.campaigns.outcomes, `${c.isRaid ? 'raid' : 'campaign'}:${outcome ?? 'none'}`);
+        return disband(id, outcome);
+    };
+    // ---- war<->peace flips, each village pair counted once
+    const setRelation = Village.prototype.setRelation;
+    Village.prototype.setRelation = function soakSetRelation(otherId, status) {
+        const prev = this.diplomacy.get(otherId);
+        if (prev && prev !== status && otherId !== this.id && this.id < otherId) {
+            const o = ai.villageMap.get(otherId);
+            inc2(R.flips, [this.race, o?.race ?? '?'].sort().join('/'), status === 'war' ? 'toWar' : 'toPeace');
+        }
+        return setRelation.call(this, otherId, status);
+    };
+    // ---- conquests (annex when the captor borders the city, else a province)
+    const conquer = ai._conquerVillage.bind(ai);
+    ai._conquerVillage = (v, captor, members) => {
+        const annex = ai._bordersTouchOrNear(captor, v, 28) && captor.id !== v.id;
+        inc(R.conquests[annex ? 'annex' : 'province'], eraKey(v));
+        return conquer(v, captor, members);
+    };
+    const removeVillage = ai._removeVillage.bind(ai);
+    ai._removeVillage = (v) => {
+        if (!ai.villages.some((o) => o !== v && o.race === v.race)) R.raceExtinct.push({ year, race: v.race });
+        return removeVillage(v);
+    };
+
+    const sampleDecisions = () => {
+        for (const e of ai.entities) {
+            const era = e.rl && e.isAlive() ? eraKey(ai.villageMap.get(e.villageId)) : null;
+            if (!era) continue;
+            inc2(R.actions, era, MACRO_ACTION_IDS[e.rl.action] ?? 'none');
+            inc2(R.sources, era, e.rl.lastSource || '?');
+        }
+    };
+
+    const t0 = performance.now();
+    try {
+        const ticks = Math.round(years * TICKS_PER_YEAR);
+        for (let t = 1; t <= ticks; t++) {
+            w.step();
+            ai.step(TICK_DT);
+            year = Math.floor(w.tickCount / TICKS_PER_YEAR) + 1;
+            if (t % 30 === 0) sampleDecisions();
+            if (t % 20 === 0) {
+                for (const v of ai.villages) {
+                    const L = (R.villages[v.id] ||= { race: v.race, born: year, maxEra: eraOf(v), t6Year: null });
+                    L.maxEra = Math.max(L.maxEra, eraOf(v));
+                    if (eraOf(v) >= 6 && L.t6Year == null) L.t6Year = year;
+                }
+            }
+            if (t % TICKS_PER_YEAR === 0) {
+                const eraCnt = [0, 0, 0, 0, 0, 0];
+                let pop = 0;
+                let maxEra = 0;
+                let atWar = 0;
+                for (const v of ai.villages) {
+                    eraCnt[Math.max(1, eraOf(v)) - 1]++;
+                    pop += v.population;
+                    maxEra = Math.max(maxEra, eraOf(v));
+                    if (v.isAtWar()) atWar++;
+                }
+                let citizens = 0;
+                for (const e of ai.entities) {
+                    if (!e.rl || !e.isAlive()) continue;
+                    citizens++;
+                    const era = eraKey(ai.villageMap.get(e.villageId));
+                    if (era) inc(R.citizenYears, era);
+                }
+                const n = ai.villages.length;
+                R.pairYears += (n * (n - 1)) / 2;
+                R.perYear.push({
+                    y: t / TICKS_PER_YEAR, villages: n, kingdoms: new Set(ai.villages.map((v) => v.kingdomId)).size,
+                    pop, citizens, maxEra, eraCnt, atWar, campaigns: ai.campaigns.size,
+                });
+            }
+        }
+    } finally {
+        Entity.prototype.takeDamage = takeDamage;
+        Village.prototype.setRelation = setRelation;
+    }
+    R.simSec = (performance.now() - t0) / 1000;
+    R.simYearsPerSec = years / Math.max(1e-9, R.simSec);
+    R.finalVillages = ai.villages.length;
+    return R;
+}
+
+const sumObj = (runs, pick) => {
+    const o = {};
+    for (const r of runs) for (const [k, v] of Object.entries(pick(r) || {})) inc(o, k, v);
+    return o;
+};
+const sumObj2 = (runs, pick) => {
+    const o = {};
+    for (const r of runs) for (const [a, m] of Object.entries(pick(r) || {})) for (const [b, v] of Object.entries(m)) inc2(o, a, b, v);
+    return o;
+};
+const round = (n, d = 2) => Number(n.toFixed(d));
+const median = (xs) => {
+    const s = xs.filter((x) => x != null).sort((a, b) => a - b);
+    return s.length ? s[Math.floor((s.length - 1) / 2)] : null;
+};
+
+/** Merges per-seed raw runs into the summary (counts summed over seeds, rates derived). */
+export function mergeRuns(runs) {
+    const years = Math.max(...runs.map((r) => r.years));
+    const S = {
+        nSeeds: runs.length,
+        seeds: runs.map((r) => r.seed),
+        years,
+        preset: runs[0]?.preset,
+        simYearsPerSec: round(runs.reduce((n, r) => n + r.simYearsPerSec, 0) / Math.max(1, runs.length)),
+        simYearsPerSecBySeed: runs.map((r) => round(r.simYearsPerSec)),
+    };
+    S.events = Object.fromEntries(Object.entries(sumObj(runs, (r) => r.events)).sort((a, b) => b[1] - a[1]));
+    S.eventFirstYearMin = Object.fromEntries(Object.keys(S.events).map((k) => [k, Math.min(...runs.map((r) => r.eventFirstYear[k] ?? Infinity))]));
+    S.keyEvents = Object.fromEntries(KEY_EVENTS.map((k) => [k.replace('event.', ''), S.events[k] || 0]));
+
+    // Timeline: 10 buckets over the run, averages over seeds and years.
+    const span = Math.max(1, Math.ceil(years / 10));
+    S.timeline = [];
+    for (let y0 = 0; y0 < years; y0 += span) {
+        const rows = runs.flatMap((r) => r.perYear.filter((p) => p.y > y0 && p.y <= y0 + span));
+        if (!rows.length) continue;
+        const m = (f) => round(rows.reduce((n, p) => n + f(p), 0) / rows.length, 1);
+        S.timeline.push({
+            years: `${y0 + 1}-${Math.min(years, y0 + span)}`, villages: m((p) => p.villages), kingdoms: m((p) => p.kingdoms),
+            pop: m((p) => p.pop), maxEra: m((p) => p.maxEra), atWar: m((p) => p.atWar), campaigns: m((p) => p.campaigns),
+        });
+    }
+
+    // Era progress: first year any village reached T2..T6 (per seed), villages that reached T6.
+    S.firstEraYear = Object.fromEntries([2, 3, 4, 5, 6].map((e) => [`T${e}`, runs.map((r) => r.perYear.find((p) => p.maxEra >= e)?.y ?? null)]));
+    S.firstEraYearMedian = Object.fromEntries(Object.entries(S.firstEraYear).map(([k, xs]) => [k, median(xs)]));
+    S.villagesReachingT6 = runs.map((r) => Object.values(r.villages).filter((L) => L.t6Year != null).length);
+    S.villagesEver = runs.map((r) => Object.keys(r.villages).length);
+    S.finalVillages = runs.map((r) => r.finalVillages);
+    S.raceExtinct = runs.map((r) => r.raceExtinct.map((x) => `${x.race}@${x.year}`));
+
+    // Deaths per 100 citizen-years by era and cause (old age excluded).
+    const deaths = sumObj2(runs, (r) => r.deaths);
+    const cy = sumObj(runs, (r) => r.citizenYears);
+    S.citizenYears = cy;
+    S.deathsPer100 = {};
+    for (const era of ERAS) {
+        if (!cy[era]) continue;
+        const d = deaths[era] || {};
+        const rate = (n) => round((100 * (n || 0)) / cy[era]);
+        S.deathsPer100[era] = { all: rate(Object.values(d).reduce((n, x) => n + x, 0)), war: rate(d.war), beast: rate(d.beast), hunger: rate(d.hunger), other: rate(d.other) };
+    }
+    S.deathsOldAge = sumObj(runs, (r) => r.deathsOldAge);
+
+    S.campaigns = {
+        byAttackerRace: sumObj(runs, (r) => r.campaigns.byAttackerRace),
+        byKind: sumObj(runs, (r) => r.campaigns.byKind),
+        byRacePair: sumObj(runs, (r) => r.campaigns.byRacePair),
+        outcomes: sumObj(runs, (r) => r.campaigns.outcomes),
+    };
+    S.conquests = { annex: sumObj(runs, (r) => r.conquests.annex), province: sumObj(runs, (r) => r.conquests.province) };
+
+    // war<->peace flips: per race pair (summed over seeds, scaled to 100 years — the scratch baseline's
+    // unit) and per village pair per 100 years (flips / village-pair-years).
+    const flips = sumObj2(runs, (r) => r.flips);
+    const pairYears = runs.reduce((n, r) => n + r.pairYears, 0);
+    let totalFlips = 0;
+    S.flips = { byRacePair: {}, per100yByRacePair: {} };
+    for (const [pair, f] of Object.entries(flips)) {
+        S.flips.byRacePair[pair] = { toWar: f.toWar || 0, toPeace: f.toPeace || 0 };
+        S.flips.per100yByRacePair[pair] = round(((f.toWar || 0) * 100) / years, 1);
+        totalFlips += (f.toWar || 0) + (f.toPeace || 0);
+    }
+    S.flips.total = totalFlips;
+    S.flips.perVillagePairPer100y = round((100 * totalFlips) / Math.max(1, pairYears), 3);
+
+    // Decision sources: self_will share by era.
+    S.sources = sumObj2(runs, (r) => r.sources);
+    S.selfWillShare = {};
+    for (const era of ERAS) {
+        const s = S.sources[era];
+        if (!s) continue;
+        const total = Object.values(s).reduce((n, x) => n + x, 0);
+        S.selfWillShare[era] = round((s.self_will || 0) / Math.max(1, total), 3);
+    }
+    S.actions = sumObj2(runs, (r) => r.actions);
+    return S;
+}
+
+/** Compact human-readable report of a summary. */
+export function formatSummary(S) {
+    const L = [];
+    const pad = (s, n) => String(s).padStart(n);
+    L.push(`civSoak: ${S.nSeeds} seeds (${S.seeds.join(',')}) x ${S.years} y, preset ${S.preset}, ${S.simYearsPerSec} sim-years/s per process`);
+    L.push('');
+    L.push('years      villages kingdoms    pop maxEra atWar campaigns');
+    for (const t of S.timeline) L.push(`${t.years.padEnd(10)} ${pad(t.villages, 8)} ${pad(t.kingdoms, 8)} ${pad(t.pop, 6)} ${pad(t.maxEra, 6)} ${pad(t.atWar, 5)} ${pad(t.campaigns, 9)}`);
+    L.push('');
+    L.push('era  citizenYrs deaths/100cy (war beast hunger other)  selfWill');
+    for (const era of ERAS) {
+        const d = S.deathsPer100[era];
+        if (!d) continue;
+        L.push(`${era}   ${pad(S.citizenYears[era], 9)} ${pad(d.all, 6)} (${d.war} ${d.beast} ${d.hunger} ${d.other})  ${pad(((S.selfWillShare[era] ?? 0) * 100).toFixed(1) + '%', 8)}`);
+    }
+    L.push('');
+    L.push(`first era year (median): ${Object.entries(S.firstEraYearMedian).map(([k, v]) => `${k} ${v ?? '-'}`).join('  ')}`);
+    L.push(`villages reaching T6 per seed: ${S.villagesReachingT6.join(',')}`);
+    L.push(`campaigns by attacker: ${JSON.stringify(S.campaigns.byAttackerRace)}  kinds: ${JSON.stringify(S.campaigns.byKind)}`);
+    L.push(`conquests annex by victim era: ${JSON.stringify(S.conquests.annex)}  province: ${JSON.stringify(S.conquests.province)}`);
+    L.push(`diplomacy: ${Object.entries(S.keyEvents).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    L.push(`war<->peace flips: total ${S.flips.total}, ${S.flips.perVillagePairPer100y} per village pair per 100 y; to-war per 100 y by race pair: ${JSON.stringify(S.flips.per100yByRacePair)}`);
+    return L.join('\n');
+}
+
+function parseSeeds(spec) {
+    const out = [];
+    for (const part of String(spec).split(',')) {
+        const m = /^(\d+)-(\d+)$/.exec(part.trim());
+        if (m) for (let s = Number(m[1]); s <= Number(m[2]); s++) out.push(s);
+        else if (part.trim()) out.push(Number(part));
+    }
+    if (!out.length || out.some((s) => !Number.isInteger(s))) throw new Error(`bad --seeds "${spec}"`);
+    return out;
+}
+
+function parseArgs(argv) {
+    const a = { seeds: '11-22', years: 200, preset: 'continents', jobs: 0, out: null, worker: null };
+    for (let i = 0; i < argv.length; i++) {
+        const [k, inline] = argv[i].replace(/^--/, '').split('=');
+        const val = () => (inline !== undefined ? inline : argv[++i]);
+        if (k === 'seeds') a.seeds = val();
+        else if (k === 'years') a.years = Number(val());
+        else if (k === 'preset') a.preset = val();
+        else if (k === 'jobs') a.jobs = Number(val());
+        else if (k === 'out') a.out = val();
+        else if (k === 'worker') a.worker = Number(val());
+        else throw new Error(`unknown option --${k}`);
+    }
+    return a;
+}
+
+/** Runs one seed in a child process; resolves with its raw counts. */
+function runChild(seed, opt) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--worker', String(seed), '--years', String(opt.years), '--preset', opt.preset], { stdio: ['ignore', 'pipe', 'inherit'] });
+        let buf = '';
+        child.stdout.on('data', (d) => (buf += d));
+        child.on('error', reject);
+        child.on('close', (code) => {
+            if (code !== 0) return reject(new Error(`seed ${seed} exited with ${code}`));
+            try {
+                resolve(JSON.parse(buf));
+            } catch (err) {
+                reject(err);
+            }
+        });
+    });
+}
+
+async function main() {
+    const opt = parseArgs(process.argv.slice(2));
+    if (opt.worker != null) {
+        process.stdout.write(JSON.stringify(runSeed({ seed: opt.worker, years: opt.years, preset: opt.preset })));
+        return;
+    }
+    const seeds = parseSeeds(opt.seeds);
+    const jobs = Math.max(1, Math.min(seeds.length, opt.jobs || os.cpus().length));
+    const runs = [];
+    const queue = [...seeds];
+    const t0 = performance.now();
+    await Promise.all(Array.from({ length: jobs }, async () => {
+        while (queue.length) {
+            const seed = queue.shift();
+            const r = await runChild(seed, opt);
+            runs.push(r);
+            console.error(`  seed ${seed}: ${r.years} y in ${r.simSec.toFixed(1)} s (${r.simYearsPerSec.toFixed(2)} y/s)`);
+        }
+    }));
+    runs.sort((a, b) => a.seed - b.seed);
+    const summary = mergeRuns(runs);
+    summary.wallSec = round((performance.now() - t0) / 1000, 1);
+    console.log(formatSummary(summary));
+    if (opt.out) {
+        fs.writeFileSync(opt.out, JSON.stringify(summary, null, 1));
+        console.log(`\nwrote ${opt.out}`);
+    }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {
+    main().catch((err) => {
+        console.error(err);
+        process.exit(1);
+    });
+}

@@ -1,0 +1,33 @@
+// tools/civSoak.mjs core loop: one seed x 2 years runs headless and the merged summary carries every
+// counter later tasks read. Registered from runTests.mjs.
+import assert from 'node:assert/strict';
+import { Entity } from '../js/entity.js';
+import { Village } from '../js/village.js';
+import { runSeed, mergeRuns, formatSummary } from '../tools/civSoak.mjs';
+
+export default function register(test) {
+    test('civSoak: 1 seed x 2 years yields a summary with every key counter and restores its hooks', () => {
+        const takeDamage = Entity.prototype.takeDamage;
+        const setRelation = Village.prototype.setRelation;
+        const run = runSeed({ seed: 11, years: 2 });
+        assert.equal(Entity.prototype.takeDamage, takeDamage, 'damage hook removed');
+        assert.equal(Village.prototype.setRelation, setRelation, 'relation hook removed');
+        assert.equal(run.perYear.length, 2);
+        assert.ok(Object.keys(run.events).length > 0, 'world.logEvent keys are counted');
+
+        const S = mergeRuns([run]);
+        for (const k of ['nSeeds', 'years', 'simYearsPerSec', 'events', 'keyEvents', 'timeline', 'firstEraYear', 'villagesReachingT6',
+            'deathsPer100', 'citizenYears', 'campaigns', 'conquests', 'flips', 'selfWillShare', 'sources']) {
+            assert.ok(k in S, `summary.${k}`);
+        }
+        for (const k of ['peace', 'peaceRejected', 'tribute', 'royalMarriage', 'confederation', 'rebellion', 'coup']) assert.ok(k in S.keyEvents, `keyEvents.${k}`);
+        for (const k of ['byAttackerRace', 'byKind', 'outcomes']) assert.ok(k in S.campaigns, `campaigns.${k}`);
+        for (const k of ['annex', 'province']) assert.ok(k in S.conquests, `conquests.${k}`);
+        for (const k of ['T2', 'T3', 'T4', 'T5', 'T6']) assert.ok(k in S.firstEraYear, `firstEraYear.${k}`);
+        assert.ok('perVillagePairPer100y' in S.flips && 'per100yByRacePair' in S.flips);
+        assert.ok(S.timeline[0].villages > 0 && S.timeline[0].pop > 0);
+        assert.ok(S.citizenYears.T1 > 0 && S.deathsPer100.T1);
+        assert.ok(S.simYearsPerSec > 0);
+        assert.match(formatSummary(S), /flips/);
+    });
+}
