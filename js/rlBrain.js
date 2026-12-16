@@ -226,8 +226,44 @@ export function tdUpdate(personalQ, culture, s, a, r, maxNext, prevScore, p, tra
         const after = clamp(before + p.alpha * transfer * err, -CULTURE_CLAMP, CULTURE_CLAMP);
         culture.qTable[k] = after;
         if (before === 0 && after !== 0) culture.visited = (culture.visited ?? 0) + 1;
+        culture.avgMastery = culture.visited / N_CELLS;
     }
     return err;
+}
+
+const N_CELLS = N_STATES * N_ACTIONS;
+
+/** Culture transfer per TD step before schools (spec gives only the school multipliers). */
+export const RL_BASE_TRANSFER = 0.25;
+/** Best constructed learning building → transfer multiplier (spec §6). */
+export const RL_SCHOOL_MULT = Object.freeze({ campfire: 1.25, library: 1.5, academy: 2.0 });
+/** Culture penalty written where a citizen died (spec §6 "blood lesson"). */
+export const RL_BLOOD_LESSON = -4.5;
+export const RL_LESSON_RADIUS = 8;
+export const RL_INSIGHT_SECONDS = 2.5;
+
+/** Birth: the child takes the era's inheritance share and starts from share × the village culture. */
+export function inheritCulture(rl, culture, era) {
+    if (!rl) return;
+    const share = profileFor(era).inherit;
+    rl.cultureShare = share;
+    rl.personalQ.clear();
+    if (!culture || share <= 0) return;
+    const q = culture.qTable;
+    for (let i = 0; i < q.length; i++) if (q[i] !== 0) rl.personalQ.set(i, share * q[i]);
+}
+
+/** Death at era >= 2 after a decision: the village learns to fear that (state, action). */
+export function applyBloodLesson(culture, s, a, era) {
+    if (!culture || era < 2 || !(s >= 0 && s < N_STATES) || !(a >= 0 && a < N_ACTIONS)) return false;
+    const k = s * N_ACTIONS + a;
+    const before = culture.qTable[k];
+    const after = clamp(before + RL_BLOOD_LESSON, -CULTURE_CLAMP, CULTURE_CLAMP);
+    culture.qTable[k] = after;
+    if (before === 0 && after !== 0) culture.visited = (culture.visited ?? 0) + 1;
+    culture.avgMastery = culture.visited / N_CELLS;
+    culture.lessonsLearned++;
+    return true;
 }
 
 /** R_total = R_survival + civic + β_self(era)·intrinsic − 0.05 (spec §5.2); dHunger is hunger/100. */

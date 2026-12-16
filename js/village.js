@@ -12,7 +12,10 @@ import {
 } from './building.js';
 import { MAX_TECH_TIER, TECH_THRESHOLDS, getTechNode } from './techTree.js';
 import { simRandom, nextSimId } from './simContext.js';
-import { createCulturalBrain, RL_INTENT_JOB_BONUS } from './rlBrain.js';
+import { createCulturalBrain, RL_BASE_TRANSFER, RL_INTENT_JOB_BONUS, RL_SCHOOL_MULT } from './rlBrain.js';
+
+/** Ticks between refreshes of the school-driven culture transfer rate (10 s at 20 ticks/s). */
+const RL_RATE_REFRESH_TICKS = 200;
 
 /** Starter territory radius around the Town Hall (was 3 before multi-tile footprints). */
 const INITIAL_CLAIM_RADIUS = 5;
@@ -166,6 +169,8 @@ export class Village {
         this.taskTimer = 0;
         /** revo_v29: the village's shared learned knowledge (Q_culture), see rlBrain.js */
         this.rlCulture = createCulturalBrain(raceId);
+        this._rlRate = RL_BASE_TRANSFER;
+        this._rlRateAt = -Infinity;
         this._nextJobId = 1;
 
         // Claim starter radius & seat the Town Hall (3x3) so its door is the village centre tile
@@ -1854,6 +1859,24 @@ export class Village {
 
     isAtWarWith(otherVillageId) {
         return this.getRelation(otherVillageId) === 'war';
+    }
+
+    /**
+     * revo_v29: how strongly one citizen's TD step moves the shared culture — the base rate times the
+     * best constructed learning building (campfire / library / academy). `now` is the world tick;
+     * the scan is cached for RL_RATE_REFRESH_TICKS.
+     */
+    rlTransferRate(now = 0) {
+        if (Math.abs(now - this._rlRateAt) < RL_RATE_REFRESH_TICKS) return this._rlRate;
+        let mult = 1;
+        for (const b of this.buildings) {
+            if (!b.constructed || b.ruined) continue;
+            const m = RL_SCHOOL_MULT[b.type];
+            if (m > mult) mult = m;
+        }
+        this._rlRate = RL_BASE_TRANSFER * mult;
+        this._rlRateAt = now;
+        return this._rlRate;
     }
 
     isAtWar() {

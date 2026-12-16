@@ -10,7 +10,7 @@ import { RaceId } from '../js/race.js';
 import { Village } from '../js/village.js';
 import { Building, BuildingType, occupyFootprint } from '../js/building.js';
 import { setSimRandomOverride } from '../js/simContext.js';
-import { MacroAction } from '../js/rlBrain.js';
+import { MacroAction, createCulturalBrain, createEntityBrain, inheritCulture } from '../js/rlBrain.js';
 
 function flatWorld(size = 50) {
     const w = new World(size, size, 16);
@@ -213,5 +213,72 @@ export default function register(test) {
             return out.join(',');
         }, lcg(11));
         assert.equal(trace(), trace());
+    });
+}
+
+// ---- Task 4: cultural inheritance, schools, blood lessons ----
+export function registerTask4(test) {
+    test('RL inheritance: a newborn takes 0% of the culture at T1 and 95% at T6', () => {
+        const culture = createCulturalBrain('human');
+        culture.qTable[10] = 2;
+        culture.qTable[50] = -4;
+        const t1 = createEntityBrain();
+        inheritCulture(t1, culture, 1);
+        assert.equal(t1.cultureShare, 0);
+        assert.equal(t1.personalQ.size, 0);
+        const t6 = createEntityBrain();
+        inheritCulture(t6, culture, 6);
+        assert.equal(t6.cultureShare, 0.95);
+        assert.ok(Math.abs(t6.personalQ.get(10) - 1.9) < 1e-6);
+        assert.ok(Math.abs(t6.personalQ.get(50) + 3.8) < 1e-6);
+        assert.equal(t6.personalQ.size, 2);
+    });
+
+    test('RL schools: a constructed academy doubles the culture transfer rate (refreshed every 10 s)', () => {
+        const { w, ai } = flatWorld();
+        const v = addVillage(ai, new Village(RaceId.HUMAN, 25, 25, w));
+        assert.equal(v.rlTransferRate(0), 0.25);
+        const site = addBuilding(w, v, BuildingType.ACADEMY, 31, 25, false);
+        assert.equal(v.rlTransferRate(400), 0.25, 'an unfinished academy teaches nobody');
+        site.constructed = true;
+        assert.equal(v.rlTransferRate(450), 0.25, 'cached until the 10 s refresh');
+        assert.equal(v.rlTransferRate(600), 0.5);
+        addBuilding(w, v, BuildingType.CAMPFIRE, 20, 20, true);
+        assert.equal(v.rlTransferRate(800), 0.5, 'the best school counts, not the sum');
+    });
+
+    test('RL blood lesson: a T3 citizen\'s death writes −4.5 into the culture and flashes neighbours', () => {
+        const { w, ai } = flatWorld();
+        const v = addVillage(ai, new Village(RaceId.HUMAN, 25, 25, w), 3);
+        const victim = citizen(ai, 25, 27, v);
+        const near = citizen(ai, 28, 27, v);
+        const far = citizen(ai, 25, 40, v);
+        victim.rl.lastState = 7;
+        victim.rl.lastAction = MacroAction.HUNT_HIGH_REWARD;
+        victim.hp = 0;
+        ai.step(0.05);
+        assert.equal(victim.isAlive(), false);
+        const k = 7 * 9 + MacroAction.HUNT_HIGH_REWARD;
+        assert.equal(v.rlCulture.qTable[k], -4.5);
+        assert.equal(v.rlCulture.lessonsLearned, 1);
+        assert.equal(near.rl.insightFlash, 2.5);
+        assert.equal(near.rl.insightType, 'lesson');
+        assert.equal(far.rl.insightFlash, 0);
+        assert.ok(v.rlCulture.avgMastery > 0, 'the lesson cell counts as visited');
+    });
+
+    test('RL blood lesson: no lesson at T1, nor from old age', () => {
+        for (const [era, oldAge] of [[1, false], [3, true]]) {
+            const { w, ai } = flatWorld();
+            const v = addVillage(ai, new Village(RaceId.HUMAN, 25, 25, w), era);
+            const victim = citizen(ai, 25, 27, v);
+            victim.rl.lastState = 7;
+            victim.rl.lastAction = MacroAction.HUNT_HIGH_REWARD;
+            if (oldAge) victim.age = victim.maxAge + 1;
+            victim.hp = 0;
+            ai.step(0.05);
+            assert.equal(v.rlCulture.lessonsLearned, 0, `era ${era} oldAge ${oldAge}`);
+            assert.equal(v.rlCulture.qTable.some((x) => x !== 0), false);
+        }
     });
 }

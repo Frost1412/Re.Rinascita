@@ -1004,7 +1004,7 @@ export class Entity {
                 civic: Math.min(rl.civic, RL_CIVIC_WINDOW_CAP),
                 intrinsic: this._rlIntrinsic(),
             }, era);
-            tdUpdate(rl.personalQ, village.rlCulture, rl.lastState, rl.lastAction, r, bestAllowedScore(ctx), rl.lastScore, prof, village.rlTransferRate?.() ?? 0.25);
+            tdUpdate(rl.personalQ, village.rlCulture, rl.lastState, rl.lastAction, r, bestAllowedScore(ctx), rl.lastScore, prof, village.rlTransferRate?.(ai.world?.tickCount ?? 0) ?? 0.25);
         }
         const pick = selectAction(ctx);
         rl.lastState = ctx.state;
