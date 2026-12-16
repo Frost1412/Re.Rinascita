@@ -109,18 +109,36 @@ export function surfRing(dist, offset) {
 export const SURF_ALPHA = Object.freeze([0.75, 0.66, 0.56, 0.46, 0.36, 0.26]);
 
 /**
- * Crust-crack pixels of a lava texture (terrainPainter paintLava): the molten core (#ffe066) and hot
- * (#ffa31a) seams between plates, the pixels the renderer's crack pulse lights up.
- * @param {Uint8ClampedArray} rgba - 32*32 RGBA lava texture
+ * Crust-crack pixels of composed lava: the molten core (#ffe066) and hot (#ffa31a) seams between
+ * plates (terrainPainter paintLava), the pixels the renderer's crack pulse lights up. With `dist`
+ * (terrainPainter.shoreDistance of the tile's lava coverage) only lava-covered pixels count, so the
+ * pulse never lands on another overlay.
+ * @param {Uint8ClampedArray} rgba - 32*32 RGBA (a lava texture, or a composed tile)
+ * @param {Uint8Array|null} [dist] - 0 = covered by lava
  * @returns {{core: Uint16Array, hot: Uint16Array}}
  */
-export function lavaCrackPixels(rgba) {
+export function lavaCrackPixels(rgba, dist = null) {
     const core = [], hot = [];
     for (let i = 0; i < rgba.length >> 2; i++) {
-        if (rgba[i * 4] !== 0xff) continue;
+        if (rgba[i * 4] !== 0xff || (dist && dist[i] !== 0)) continue;
         const g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
         if (g === 0xe0 && b === 0x66) core.push(i);
         else if (g === 0xa3 && b === 0x1a) hot.push(i);
     }
     return { core: Uint16Array.from(core), hot: Uint16Array.from(hot) };
+}
+
+/** Lava glow strength by distance (texels) from the lava coverage: full on lava, fading over 3 texels. */
+export const LAVA_GLOW_FADE = Object.freeze([1, 0.5, 0.25, 0.1]);
+
+/**
+ * Per-pixel glow alpha (0..255) of a tile's lava coverage: LAVA_GLOW_FADE[dist], 0 beyond it. A tile's
+ * glow stays inside its own box, so neighbouring lava tiles never add up.
+ * @param {Uint8Array} dist - shoreDistance of the lava coverage (0 = lava)
+ * @returns {Uint8Array}
+ */
+export function lavaGlowAlpha(dist) {
+    const a = new Uint8Array(dist.length);
+    for (let i = 0; i < dist.length; i++) if (dist[i] < LAVA_GLOW_FADE.length) a[i] = Math.round(LAVA_GLOW_FADE[dist[i]] * 255);
+    return a;
 }

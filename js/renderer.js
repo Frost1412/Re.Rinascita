@@ -15,8 +15,8 @@ import { worldAtlas, drawAtlasSprite } from './art/spriteAtlas.js';
 import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
 import { BuildingSprites } from './render/buildingSprites.js';
 import { RoadLayer, roadTileCanvas, roadStyle } from './render/roads.js';
-import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace, decoSprite, familyOf, shoreDistance, paintTexture } from './art/terrainPainter.js';
-import { waterGlints, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels } from './render/waterAnim.js';
+import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace, decoSprite, familyOf, shoreDistance, shoreOverhang, OVERHANG_DEPTH } from './art/terrainPainter.js';
+import { waterGlints, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels, lavaGlowAlpha } from './render/waterAnim.js';
 import { toCanvas } from './art/spriteCompiler.js';
 import { terrainRedrawSet, tileLayers, BakeQueue } from './render/terrainBake.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
@@ -44,6 +44,18 @@ const WATER_DETAIL_ZOOM = 1.5;
 /** Surf strip cell (px): a 32x32 frame plus a transparent 1-px border, so smoothed sampling never bleeds frames. */
 const SURF_CELL = TEX + 2;
 const isWaterKind = (k) => { const f = familyOf(k); return f === 'deep' || f === 'shallow'; };
+/** Packs r, g, b into a Uint32 RGBA pixel in platform byte order. */
+const packRGB = (() => {
+    const b = new Uint8ClampedArray(4);
+    const u = new Uint32Array(b.buffer);
+    return (r, g, bl) => { b[0] = r; b[1] = g; b[2] = bl; b[3] = 255; return u[0]; };
+})();
+/** Earth bank under a south-facing shore, by land family (sand, snow, anything else). */
+const BANK_RGB = { sand: [0x9e, 0x74, 0x30], snow: [0x7c, 0x96, 0xad], other: [0x3a, 0x4a, 0x2c] };
+/** The bank's lowest texel: bank colour under a rgba(15, 18, 24, 0.26) shadow. */
+const BANK_SHADOW = [15, 18, 24, 0.26];
+/** Lava glow colour (the thermal halo) and crack-pulse colours (hot seam, molten core). */
+const LAVA_GLOW_RGB = [255, 110, 20];
 
 export class Renderer {
     /**
@@ -161,6 +173,12 @@ export class Renderer {
         // set at bake time; strips are shared by (land masks, seed)
         this._surfOf = new Array(w.width * w.height).fill(null);
         this._surfStrips = new Map();
+        // Land-over-water bank pixels per (land layers, seed), baked into water tiles under the shoreline
+        this._overhangs = new Map();
+        // Lava: per tile, its glow + crack-pulse strip (lava tiles and tiles a lava overlay reaches), by
+        // (variant, seed, lava mask)
+        this._lavaOf = new Array(w.width * w.height).fill(null);
+        this._lavaStrips = new Map();
         this.bakeQueue = new BakeQueue((i) => this._chunkDistance(i));
     }
 
@@ -299,7 +317,14 @@ export class Renderer {
         const kind = this._kindOf(tile);
         const layers = tileLayers(this.world, tile, this._kindOf, ignore);
         composeTile(kind, variant, layers, seed, this._tilePx);
-        this._surfOf[tile.y * this.world.width + tile.x] = isWaterKind(kind) ? this._surfStrip(layers, seed) : null;
+        const ti = tile.y * this.world.width + tile.x;
+        this._lavaOf[ti] = this._lavaStrip(kind, layers, variant, seed);
+        if (isWaterKind(kind)) {
+            this._surfOf[ti] = this._surfStrip(layers, seed);
+            this._applyOverhang(layers, seed);
+        } else {
+            this._surfOf[ti] = null;
+        }
         const src = this._tilePx32, dst = this._stage32, SW = this._stage.width;
         let d = ly * TEX * SW + lx * TEX;
         for (let s = 0; s < TEX * TEX; s += TEX, d += SW) {
@@ -323,7 +348,9 @@ export class Renderer {
         const key = `${seed & 3}:${masks.join(',')}`;
         let strip = this._surfStrips.get(key);
         if (strip !== undefined) return strip;
-        const dist = shoreDistance(masks, seed);
+        // the baked bank under south-facing shores counts as land: surf runs out from below it
+        const bank = shoreOverhang(masks.map((mask) => ({ kind: 'sand', mask })), seed).idx;
+        const dist = shoreDistance(masks, seed, bank);
         const canvas = document.createElement('canvas');
         canvas.width = SURF_FRAMES * SURF_CELL;
         canvas.height = SURF_CELL;
@@ -346,24 +373,71 @@ export class Renderer {
         return strip;
     }
 
-    /** Crack-pulse sprite of a lava texture variant: its core / hot seam pixels in white-hot / gold, else clear. */
-    _lavaGlow(variant) {
-        const cache = this._lavaGlows || (this._lavaGlows = []);
-        let c = cache[variant];
-        if (c) return c;
-        c = document.createElement('canvas');
-        c.width = c.height = TEX;
-        const g = c.getContext('2d');
-        if (g) {
-            const img = g.createImageData(TEX, TEX);
-            const { core, hot } = lavaCrackPixels(paintTexture('lava', variant));
-            const put = (idx, r, gr, b) => { for (const i of idx) img.data.set([r, gr, b, 255], i * 4); };
-            put(hot, 0xff, 0xe0, 0x66);
-            put(core, 0xff, 0xfb, 0xe6);
-            g.putImageData(img, 0, 0);
+    /**
+     * Land-over-water overhang: paints the earth bank (shoreOverhang) into the composed water tile in
+     * this._tilePx, under every south-facing stretch of its organic shoreline. Bank colour follows the
+     * land layer above (sand / snow / other); the lowest texel is shadowed.
+     */
+    _applyOverhang(layers, seed) {
+        let land = null;
+        for (let l = 0; l < layers.length; l++) if (!isWaterKind(layers[l].kind)) (land || (land = [])).push(layers[l]);
+        if (!land) return;
+        const key = `${seed & 3}:${land.map((L) => `${L.kind}/${L.mask}`).join(',')}`;
+        let o = this._overhangs.get(key);
+        if (!o) {
+            const { idx, k, src } = shoreOverhang(land, seed);
+            const col = new Uint32Array(idx.length);
+            for (let n = 0; n < idx.length; n++) {
+                const f = familyOf(land[src[n]].kind);
+                const c = BANK_RGB[f === 'sand' || f === 'snow' ? f : 'other'];
+                const t = k[n] === OVERHANG_DEPTH ? BANK_SHADOW[3] : 0;
+                col[n] = packRGB(c[0] + (BANK_SHADOW[0] - c[0]) * t, c[1] + (BANK_SHADOW[1] - c[1]) * t, c[2] + (BANK_SHADOW[2] - c[2]) * t);
+            }
+            o = { idx, col };
+            this._overhangs.set(key, o);
         }
-        cache[variant] = c;
-        return c;
+        const px = this._tilePx32;
+        for (let n = 0; n < o.idx.length; n++) px[o.idx[n]] = o.col[n];
+    }
+
+    /**
+     * Lava glow + crack-pulse strip of a tile (two 32x32 cells, 1-px borders), or null without lava:
+     * cell 0 = the thermal glow over the lava coverage, fading out over 3 texels past its organic edge;
+     * cell 1 = the composed tile's molten seams, on lava-covered pixels only. Reads this._tilePx (the
+     * just-composed tile), whose lava pixels depend only on (variant, seed, lava mask): the cache key.
+     */
+    _lavaStrip(kind, layers, variant, seed) {
+        let mask = -1;
+        if (kind !== 'lava') {
+            for (let l = 0; l < layers.length; l++) if (layers[l].kind === 'lava') mask = layers[l].mask;
+            if (mask < 0) return null;
+        }
+        const key = `${variant}:${seed & 3}:${mask}`;
+        let strip = this._lavaStrips.get(key);
+        if (strip !== undefined) return strip;
+        const dist = mask < 0 ? new Uint8Array(TEX * TEX) : shoreDistance([mask], seed);
+        const glow = lavaGlowAlpha(dist);
+        const { core, hot } = lavaCrackPixels(this._tilePx, dist);
+        const canvas = document.createElement('canvas');
+        canvas.width = 2 * SURF_CELL;
+        canvas.height = SURF_CELL;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+            const img = ctx.createImageData(canvas.width, canvas.height);
+            const d = img.data;
+            const at = (cell, i) => (((i >> 5) + 1) * canvas.width + cell * SURF_CELL + 1 + (i & 31)) * 4;
+            for (let i = 0; i < TEX * TEX; i++) {
+                if (!glow[i]) continue;
+                const o = at(0, i);
+                d[o] = LAVA_GLOW_RGB[0]; d[o + 1] = LAVA_GLOW_RGB[1]; d[o + 2] = LAVA_GLOW_RGB[2]; d[o + 3] = glow[i];
+            }
+            for (const i of hot) { const o = at(1, i); d[o] = 0xff; d[o + 1] = 0xe0; d[o + 2] = 0x66; d[o + 3] = 255; }
+            for (const i of core) { const o = at(1, i); d[o] = 0xff; d[o + 1] = 0xfb; d[o + 2] = 0xe6; d[o + 3] = 255; }
+            ctx.putImageData(img, 0, 0);
+        }
+        strip = ctx ? canvas : null;
+        this._lavaStrips.set(key, strip);
+        return strip;
     }
 
     /**
@@ -421,7 +495,6 @@ export class Renderer {
         const U = 1 / TERRAIN_RES;
         const e = tile.elevation;
         const up = w.getTile(tile.x, tile.y - 1);
-        const down = w.getTile(tile.x, tile.y + 1);
         const left = w.getTile(tile.x - 1, tile.y);
         const kind = this._kindOf(tile);
         const cliff = this._cliffHeight(tile);
@@ -437,14 +510,9 @@ export class Renderer {
             ctx.fillRect(px, py, U, ts);
         }
 
-        if (cliff) {
-            ctx.drawImage(this._cliffCanvas(kind, cliff), px, py + ts - cliff * U, ts, cliff * U);
-        } else if (down && down.isWater()) {
-            ctx.fillStyle = tile.type === TileType.SAND ? '#9e7430' : tile.type === TileType.SNOW ? '#7c96ad' : '#3a4a2c';
-            ctx.fillRect(px, py + ts - 3 * U, ts, 3 * U);
-            ctx.fillStyle = 'rgba(15, 18, 24, 0.26)';
-            ctx.fillRect(px, py + ts - U, ts, U);
-        }
+        // (the land-over-water overhang is baked into the water tile below, under its organic shoreline:
+        // see _applyOverhang)
+        if (cliff) ctx.drawImage(this._cliffCanvas(kind, cliff), px, py + ts - cliff * U, ts, cliff * U);
     }
 
     /** Cliff face height in texels under a mountain / snow plateau whose south neighbour drops below it, else 0. */
@@ -837,10 +905,10 @@ export class Renderer {
         const zd = this.camera.zoom * (this.dpr || 1);
         const detail = zd >= WATER_DETAIL_ZOOM;
         const surfOf = this._surfOf;
-        if (detail) {
-            // surf strips are 2 texels per world unit, like the terrain chunks: smooth when minified
-            ctx.imageSmoothingEnabled = zd < TERRAIN_RES;
-        }
+        const lavaOf = this._lavaOf;
+        const lavaGlow = 0.14 + 0.08 * Math.sin(elapsedTime * 3.2);
+        // surf / lava strips are 2 texels per world unit, like the terrain chunks: smooth when minified
+        ctx.imageSmoothingEnabled = zd < TERRAIN_RES;
         const GLINT = 'rgba(220, 248, 255, 0.38)';
         ctx.fillStyle = GLINT;
 
@@ -852,6 +920,16 @@ export class Renderer {
                     ctx.fillStyle = tile.blood >= 3 ? 'rgba(110, 12, 22, 0.72)' : tile.blood === 2 ? 'rgba(145, 20, 30, 0.56)' : 'rgba(165, 28, 38, 0.38)';
                     ctx.fillRect(x * ts + 4, y * ts + 8, 4 + tile.blood * 2, 2 + (tile.blood >= 2 ? 2 : 0));
                     ctx.fillStyle = GLINT;
+                }
+                const lava = lavaOf[y * W + x];
+                if (lava) {
+                    // thermal glow over the lava coverage only (each tile inside its own box: no overlap),
+                    // then its molten seams brightening in a pulse that ripples across the flow
+                    ctx.globalAlpha = lavaGlow;
+                    ctx.drawImage(lava, 1, 1, TEX, TEX, x * ts, y * ts, ts, ts);
+                    ctx.globalAlpha = 0.55 * (0.5 + 0.5 * Math.sin(elapsedTime * 3.2 + x * 0.9 + y * 1.3));
+                    ctx.drawImage(lava, SURF_CELL + 1, 1, TEX, TEX, x * ts, y * ts, ts, ts);
+                    ctx.globalAlpha = 1;
                 }
                 if (tile.type === TileType.DEEP_WATER || tile.type === TileType.SHALLOW_WATER) {
                     if (!detail) continue;
@@ -876,27 +954,16 @@ export class Renderer {
                 }
             }
         }
-        if (detail) ctx.imageSmoothingEnabled = false;
+        ctx.imageSmoothingEnabled = false;
 
         if (world.lavaTiles.size > 0) {
-            ctx.imageSmoothingEnabled = zd < TERRAIN_RES;
-            const glowAlpha = 0.14 + 0.08 * Math.sin(elapsedTime * 3.2);
             for (const tile of world.lavaTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;
-                const px = tile.x * ts;
-                const py = tile.y * ts;
-                // Warm thermal halo pulsing onto adjacent edges
-                ctx.globalAlpha = glowAlpha;
-                ctx.fillStyle = 'rgb(255, 110, 20)';
-                ctx.fillRect(px - 2, py - 2, ts + 4, ts + 4);
-                // Crust cracks: the texture's own molten seams brighten in a pulse rippling across the flow
-                ctx.globalAlpha = 0.55 * (0.5 + 0.5 * Math.sin(elapsedTime * 3.2 + tile.x * 0.9 + tile.y * 1.3));
-                ctx.drawImage(this._lavaGlow(Math.floor(SeededRandom.hash2D(tile.x, tile.y, 17) * TEXTURE_VARIANTS)), px, py, ts, ts);
                 // Occasional rising ember bubble: a 1-unit glow with a half-unit hot core
                 if ((tile.x * 3 + tile.y * 11) % 3 === 0) {
                     const lift = (elapsedTime * 10 + tile.x * 5 + tile.y) % 10;
-                    const bx = px + 6.5 + Math.round(Math.sin(lift) * 2) * 0.5;
-                    const by = py + 6 - Math.round(lift * 2) * 0.5;
+                    const bx = tile.x * ts + 6.5 + Math.round(Math.sin(lift) * 2) * 0.5;
+                    const by = tile.y * ts + 6 - Math.round(lift * 2) * 0.5;
                     ctx.globalAlpha = 0.85 * (1 - lift / 10);
                     ctx.fillStyle = '#ffe066';
                     ctx.fillRect(bx, by, 1, 1);
@@ -905,7 +972,6 @@ export class Renderer {
                 }
             }
             ctx.globalAlpha = 1;
-            ctx.imageSmoothingEnabled = false;
         }
 
         if (world.burningTiles.size > 0) {

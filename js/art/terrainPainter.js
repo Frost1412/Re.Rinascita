@@ -722,14 +722,16 @@ export const SHORE_FAR = 255;
  * Only the tile's own pixels count (the seam contract keeps coverage continuous across edges).
  * @param {number[]} masks - 8-bit neighbour masks of the tile's land layers
  * @param {number} seed - mask wobble seed (seed & 3)
+ * @param {ArrayLike<number>} [extra] - more pixel indices that count as land (e.g. the shoreOverhang bank)
  * @returns {Uint8Array} 32*32 distances
  */
-export function shoreDistance(masks, seed = 0) {
+export function shoreDistance(masks, seed = 0, extra = null) {
     const d = new Uint8Array(NPX).fill(SHORE_FAR);
     for (const mask of masks) {
         const m = edgeMask(mask, seed);
         for (let i = 0; i < NPX; i++) if (m[i]) d[i] = 0;
     }
+    if (extra) for (let n = 0; n < extra.length; n++) d[extra[n]] = 0;
     for (let k = 1; k <= SHORE_REACH; k++) {
         for (let y = 0; y < TEX; y++) for (let x = 0; x < TEX; x++) {
             const i = y * TEX + x;
@@ -739,6 +741,52 @@ export function shoreDistance(masks, seed = 0) {
         }
     }
     return d;
+}
+
+/** Texel depth of the earth bank under a south-facing shoreline (the land-over-water overhang). */
+export const OVERHANG_DEPTH = 3;
+
+/**
+ * The land-over-water overhang of a water tile: water pixels whose nearest land pixel straight above
+ * (inside the tile) is 1..OVERHANG_DEPTH texels up, i.e. a bank hanging under every south-facing stretch
+ * of the organic shoreline (wavy band bottoms, blob undersides, inner-corner fillets) at least 2 texels
+ * wide, so the 1-texel steps of a wavy east / west edge stay clean.
+ * @param {{kind:string, mask:number}[]} landLayers - the tile's land overlays, in drawing order
+ * @param {number} seed - mask wobble seed (seed & 3)
+ * @returns {{idx: Uint16Array, k: Uint8Array, src: Uint8Array}} pixel, its depth below the land (1..3),
+ *   and the index (into landLayers) of the layer drawn on top at the land pixel above it
+ */
+export function shoreOverhang(landLayers, seed = 0) {
+    const top = new Int8Array(NPX).fill(-1); // topmost land layer per pixel
+    for (let l = 0; l < landLayers.length; l++) {
+        const m = edgeMask(landLayers[l].mask, seed);
+        for (let i = 0; i < NPX; i++) if (m[i]) top[i] = l;
+    }
+    // south-facing edge: land with water below; lone 1-px steps of a wavy vertical edge don't count
+    const edge = (j) => j >= 0 && j < NPX - TEX && top[j] >= 0 && top[j + TEX] < 0;
+    // j (the nearest land above) is an edge pixel; keep it where the edge runs roughly sideways: most of
+    // the 7 columns around it hold an edge pixel within one row (a wavy band bottom, a blob underside),
+    // not on the steps of a wavy east / west edge
+    const flat = (x, y) => {
+        let cols = 0, hit = 0;
+        for (let c = Math.max(0, x - 3); c <= Math.min(TEX - 1, x + 3); c++) {
+            cols++;
+            for (let r = Math.max(0, y - 1); r <= Math.min(TEX - 2, y + 1); r++) if (edge(r * TEX + c)) { hit++; break; }
+        }
+        return hit >= Math.ceil(cols * 0.7);
+    };
+    const idx = [], k = [], src = [];
+    for (let i = 0; i < NPX; i++) {
+        if (top[i] >= 0) continue;
+        const x = i & (TEX - 1), y = i >> 5;
+        for (let d = 1; d <= OVERHANG_DEPTH && d <= y; d++) {
+            const j = i - d * TEX;
+            if (top[j] < 0) continue;
+            if (flat(x, y - d)) { idx.push(i); k.push(d); src.push(top[j]); }
+            break;
+        }
+    }
+    return { idx: Uint16Array.from(idx), k: Uint8Array.from(k), src: Uint8Array.from(src) };
 }
 
 const cover = new Uint8Array(NPX);

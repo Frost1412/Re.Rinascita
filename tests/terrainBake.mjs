@@ -2,8 +2,8 @@
 // Registered from runTests.mjs.
 import assert from 'node:assert/strict';
 import { terrainRedrawSet, BakeQueue, tileLayers, BLEND_SHADE } from '../js/render/terrainBake.js';
-import { kindRank, composeTile, paintTexture, edgeMask, shoreDistance } from '../js/art/terrainPainter.js';
-import { waterGlints, surfOffset, surfRing, GLINT_H, lavaCrackPixels } from '../js/render/waterAnim.js';
+import { kindRank, composeTile, paintTexture, edgeMask, shoreDistance, shoreOverhang, OVERHANG_DEPTH } from '../js/art/terrainPainter.js';
+import { waterGlints, surfOffset, surfRing, GLINT_H, lavaCrackPixels, lavaGlowAlpha, LAVA_GLOW_FADE } from '../js/render/waterAnim.js';
 
 /** Minimal world: w x h grid of { x, y, kind } tiles with a bounds-checked getTile. */
 function fakeWorld(w, h, kindAt = () => 'grass_summer') {
@@ -186,5 +186,54 @@ export default function register(test) {
             for (const i of hot) assert.deepEqual([tex[i * 4], tex[i * 4 + 1], tex[i * 4 + 2]], [0xff, 0xa3, 0x1a]);
         }
         assert.equal(lavaCrackPixels(paintTexture('sand', 0)).core.length, 0);
+    });
+
+    test('terrainBake: shore overhang lies only on water pixels inside the tile, just under the organic land edge', () => {
+        const combos = [[['sand', 1]], [['sand', 1 << 1]], [['grass_summer', 1 | 4]], [['sand', 1], ['snow', 1 << 2]], [['sand', 0b10000011]], [['sand', 1 << 7], ['forest_summer', 1 << 1]]];
+        for (let m = 1; m < 256; m += 23) combos.push([['sand', m]]);
+        for (const c of combos) for (let seed = 0; seed < 4; seed++) {
+            const layers = c.map(([kind, mask]) => ({ kind, mask }));
+            const top = new Int8Array(1024).fill(-1);
+            layers.forEach((L, l) => { const e = edgeMask(L.mask, seed); for (let i = 0; i < 1024; i++) if (e[i]) top[i] = l; });
+            const { idx, k, src } = shoreOverhang(layers, seed);
+            assert.equal(idx.length, k.length);
+            for (let n = 0; n < idx.length; n++) {
+                const i = idx[n];
+                assert.ok(i >= 0 && i < 1024, 'inside the tile');
+                assert.equal(top[i], -1, `${JSON.stringify(c)} seed ${seed}: pixel ${i} is land`);
+                assert.ok(k[n] >= 1 && k[n] <= OVERHANG_DEPTH);
+                assert.ok((i >> 5) - k[n] >= 0);
+                assert.equal(top[i - k[n] * 32], src[n], 'land k texels straight above, topmost layer');
+                for (let d = 1; d < k[n]; d++) assert.equal(top[i - d * 32], -1, 'nearest land above');
+            }
+            if (c[0][1] === 1) assert.ok(idx.length >= 32, 'a bank under the north band');
+        }
+        assert.equal(shoreOverhang([{ kind: 'sand', mask: 1 << 4 }], 0).idx.length, 0, 'land to the south: no overhang');
+        assert.equal(shoreOverhang([{ kind: 'sand', mask: 1 << 2 }], 0).idx.length, 0, 'land to the east: no overhang');
+        assert.equal(shoreOverhang([], 0).idx.length, 0);
+        // surf built with the bank as land never draws over it
+        for (let seed = 0; seed < 4; seed++) {
+            const bank = shoreOverhang([{ kind: 'sand', mask: 1 }], seed).idx;
+            const dist = shoreDistance([1], seed, bank);
+            for (const i of bank) assert.equal(dist[i], 0);
+            for (let o = 0; o <= 2.5; o += 0.5) for (const i of surfRing(dist, o)) assert.ok(!bank.includes(i), 'surf off the bank');
+        }
+    });
+
+    test('waterAnim: lava glow follows the lava coverage and fades out over 3 texels; cracks only on lava', () => {
+        for (let seed = 0; seed < 4; seed++) for (const mask of [1, 1 << 3, 0b101, 0b1010101]) {
+            const dist = shoreDistance([mask], seed);
+            const a = lavaGlowAlpha(dist);
+            for (let i = 0; i < 1024; i++) {
+                if (dist[i] === 0) assert.equal(a[i], 255);
+                else if (dist[i] < LAVA_GLOW_FADE.length) assert.ok(a[i] > 0 && a[i] < 255 && a[i] === Math.round(LAVA_GLOW_FADE[dist[i]] * 255));
+                else assert.equal(a[i], 0, 'no glow beyond the fade');
+            }
+            const px = composeTile('sand', seed, [{ kind: 'lava', mask }], seed);
+            const { core, hot } = lavaCrackPixels(px, dist);
+            assert.ok(core.length + hot.length > 0, 'the lava band has seams');
+            for (const i of [...core, ...hot]) assert.equal(dist[i], 0, 'pulse pixel is lava-covered');
+        }
+        assert.deepEqual(Array.from(LAVA_GLOW_FADE.slice(1)).every((v, i) => v < LAVA_GLOW_FADE[i]), true, 'monotone fade');
     });
 }
