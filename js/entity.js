@@ -1001,18 +1001,24 @@ export class Entity {
         const rl = this.rl;
         if (!rl || !village) return;
         rl.evalTimer -= dt;
-        if (rl.insightFlash > 0) rl.insightFlash = Math.max(0, rl.insightFlash - dt);
         const hpR = this.maxHp > 0 ? this.hp / this.maxHp : 0;
         if (rl.evalTimer > 0 && RL_WORK_ACTIONS.has(rl.action) && rl.prevHpRatio - hpR > RL_INTERRUPT_HP_DROP) rl.evalTimer = 0;
         rl.prevHpRatio = hpR;
         if (rl.evalTimer > 0) return;
         if (this.state !== EntityState.IDLE && this.state !== EntityState.GATHER && this.state !== EntityState.BUILD) return;
-        if (this.campaignId != null) return;
-        if ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || village.activeDefense || village.reliefTargetVillageId !== null)) return;
+        if (this.campaignId != null || ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || village.activeDefense || village.reliefTargetVillageId !== null))) {
+            // War duty overrides the brain: drop the peacetime intent and the open window, so neither
+            // a stale SELF_PURSUIT nor a later TD step / blood lesson lands on a pre-war decision.
+            rl.action = -1;
+            rl.defying = false;
+            rl.lastState = -1;
+            return;
+        }
 
         const era = village.techLevel ?? 1;
         const prof = profileFor(era);
-        if (rl.cultureShare < 0) rl.cultureShare = prof.inherit;
+        // Inherited at birth, but an adult living in a later era draws at least that era's share.
+        if (rl.cultureShare < prof.inherit) rl.cultureShare = prof.inherit;
         const obs = this._rlObserve(ai, village, era, prof, seenThreat);
         const ctx = obs.ctx;
         if (rl.lastState >= 0) {
@@ -1245,6 +1251,8 @@ export class Entity {
 
     _decideCitizen(dt, ai) {
         const village = this.villageId !== null ? ai.getVillage(this.villageId) : null;
+        // Insight badges fade for everyone (children and reflex-driven adults never reach _rlTick).
+        if (this.rl && this.rl.insightFlash > 0) this.rl.insightFlash = Math.max(0, this.rl.insightFlash - dt);
 
         // Fire / impact zones first: step off burning ground (firefighters only when standing in it).
         if (this._escapeFire(dt, ai)) return;
@@ -1973,7 +1981,8 @@ export class Entity {
         }
 
         // revo_v29 SELF_PURSUIT: the citizen's own goal first (scholars / mystics to their books).
-        const rlAction = this.rl ? this.rl.action : -1;
+        const onWarDuty = this.campaignId != null || ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || Boolean(village.activeDefense) || village.reliefTargetVillageId !== null));
+        const rlAction = this.rl && !onWarDuty ? this.rl.action : -1;
         if (rlAction === MacroAction.SELF_PURSUIT && village.activeDecree !== 'crisis_defense' && !village.blackboard?.underAttack) {
             const freeWill = (village.techLevel ?? 1) >= RL_FREE_WILL_ERA;
             // T4 opens only study and a stroll to trade; T5–T6 the full personal agenda.
@@ -2005,7 +2014,6 @@ export class Entity {
         }
 
         // -0.5. Village Task Board Dispatch: ONLY for non-campaign civilian/peacetime duty (NEVER hijack active war soldiers!)
-        const onWarDuty = this.campaignId != null || ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || Boolean(village.activeDefense) || village.reliefTargetVillageId !== null));
         if (!onWarDuty && typeof village.claimJob === 'function') {
             const prefMap = {
                 builder: ['build', 'rebuild_ruin', 'firefight'],

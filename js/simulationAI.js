@@ -216,7 +216,8 @@ export class AISystem {
      */
     _rlBloodLesson(e) {
         const v = this.villageMap.get(e.villageId);
-        if (!v || !applyBloodLesson(v.rlCulture, e.rl.lastState, e.rl.lastAction, v.techLevel ?? 1)) return;
+        // Only a death inside (or just after) the decision window teaches: older choices are not to blame.
+        if (!v || e.rl.evalTimer < -2 || !applyBloodLesson(v.rlCulture, e.rl.lastState, e.rl.lastAction, v.techLevel ?? 1)) return;
         const r2 = RL_LESSON_RADIUS * RL_LESSON_RADIUS;
         for (const o of this.entities) {
             if (o === e || !o.rl || o.villageId !== v.id || !o.isAlive()) continue;

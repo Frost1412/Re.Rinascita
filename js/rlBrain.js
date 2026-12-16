@@ -326,7 +326,9 @@ export function unpackSparseInt16(arr, target) {
         const k = arr[i] | 0;
         const v = Number(arr[i + 1]) / 256;
         if (!Number.isFinite(v)) continue;
-        if (isMap) target.set(k, v);
+        if (isMap) {
+            if (k >= 0 && k < N_STATES * N_ACTIONS) target.set(k, v);
+        }
         else if (k >= 0 && k < target.length) target[k] = v;
     }
     return target;

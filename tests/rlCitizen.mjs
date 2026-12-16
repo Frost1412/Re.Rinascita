@@ -332,6 +332,26 @@ export function registerTask6(test) {
         assert.equal(t6ok.v.rlCulture.defianceCount, 0, 'no clash, no defiance');
     });
 
+    test('RL war duty: a soldier at war drops its peacetime intent and window; no lesson from a stale decision', () => {
+        const { w, ai } = flatWorld();
+        const v = addVillage(ai, new Village(RaceId.HUMAN, 20, 20, w), 5);
+        const foe = addVillage(ai, new Village(RaceId.ORC, 45, 45, w), 5);
+        v.setRelation(foe.id, 'war');
+        foe.setRelation(v.id, 'war');
+        const s = citizen(ai, 22, 23, v);
+        s.role = 'soldier';
+        Object.assign(s.rl, { action: MacroAction.SELF_PURSUIT, defying: true, lastState: 7, lastAction: 8, evalTimer: 0 });
+        s._rlTick(0.25, ai, v, true, null);
+        assert.equal(s.rl.action, -1);
+        assert.equal(s.rl.defying, false);
+        assert.equal(s.rl.lastState, -1);
+        const old = citizen(ai, 25, 27, v);
+        Object.assign(old.rl, { lastState: 7, lastAction: 2, evalTimer: -30 });
+        old.hp = 0;
+        ai.step(0.05);
+        assert.equal(v.rlCulture.lessonsLearned, 0, 'a decision 30 s stale teaches nothing');
+    });
+
     test('RL free will: SELF_PURSUIT is masked while the village is under attack', () => {
         const { e, v } = selfWiller(6, 'total_war', true);
         assert.notEqual(e.rl.action, MacroAction.SELF_PURSUIT);
