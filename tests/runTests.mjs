@@ -3273,6 +3273,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./beastPressure.mjs')).default(test);
 (await import('./pixelIcons.mjs')).default(test);
 (await import('./terrainPainter.mjs')).default(test);
+(await import('./terrainBake.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
