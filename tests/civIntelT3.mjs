@@ -425,6 +425,49 @@ export default function register(test) {
         assert.ok(eventKeys(w).includes('event.tributeDefault'));
     });
 
+    test('T3 peace terms: a one-off or yearly peace tribute ends with its truce; only a bought (legacy) truce renews', () => {
+        const { w, ai } = flatWorld();
+        const W = addVillage(ai, new Village('orc', 20, 20, w), 25);
+        const L = addVillage(ai, new Village('human', 70, 20, w), 14);
+        const key = treatyKey(W.kingdomId, L.kingdomId);
+        const expire = () => {
+            ai.aiTick = ai.treaties.get(key).until + 1;
+            ai._updateTreaties();
+        };
+        const renewals = () => eventKeys(w).filter((k) => k === 'event.tribute').length;
+        // One-off tribute: paid at signing, never again — the truce simply ends.
+        Object.assign(L.resources, { gold: 1000, iron: 0, stone: 0 });
+        atWar(ai, W, L);
+        ai._concludePeace(L, W, { kind: 'tribute', value: 0.25, bill: ai._tributeBill(L, 1) });
+        assert.equal(ai.treaties.get(key).terms.kind, 'tribute');
+        let gold = L.resources.gold;
+        expire();
+        assert.equal(ai.treaties.has(key), false, 'a one-off tribute is not renewed at full price');
+        assert.equal(L.resources.gold, gold, 'nothing more is paid');
+        assert.equal(renewals(), 0);
+        // Yearly tribute: N instalments, then the truce runs out like any other.
+        atWar(ai, W, L);
+        ai._concludePeace(L, W, { kind: 'yearly', value: 0.4, bill: ai._tributeBill(L, YEARLY_TRIBUTE_SHARE), years: 2 });
+        ai.aiTick += TICKS_PER_YEAR;
+        ai._updateTreaties();
+        assert.equal(ai.treaties.get(key).terms.paymentsLeft, 0, 'both instalments paid');
+        gold = L.resources.gold;
+        expire();
+        assert.equal(ai.treaties.has(key), false, 'a paid-off yearly tribute is not renewed');
+        assert.equal(L.resources.gold, gold);
+        assert.equal(renewals(), 0);
+        // A truce bought mid-war (Task 1's buyout, terms without a kind) is still renewed.
+        atWar(ai, W, L);
+        L.warTimer = 20;
+        L.resources.food = 500;
+        assert.ok(withRandom(() => ai._tryBuyPeace(L), 0.1), 'peace bought');
+        assert.equal(ai.treaties.get(key).terms.kind, undefined, 'a buyout is a legacy tribute');
+        const bought = renewals();
+        expire();
+        assert.ok(ai.treaties.get(key)?.until > ai.aiTick, 'the bought truce is renewed');
+        assert.equal(renewals(), bought + 1);
+    });
+
     test('T3 peace terms: cession of a border town (no spoils, no demolition) to the winner', () => {
         const { w, ai } = flatWorld();
         const W = addVillage(ai, new Village('orc', 20, 20, w), 25);

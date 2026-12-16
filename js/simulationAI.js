@@ -3227,7 +3227,7 @@ export class AISystem {
             const accept = feud ? 0.25 : (other.doctrine === 'blood_hegemon' ? 0.35 : 0.7);
             if (simRandom() >= accept) continue;
             this._payTribute(v, other, bill);
-            this._signTruce(v.kingdomId, other.kingdomId, this._truceTicks(v.kingdomId, other.kingdomId), { kind: 'tribute', tributeFrom: v.kingdomId, tributeTo: other.kingdomId, priceMult });
+            this._signTruce(v.kingdomId, other.kingdomId, this._truceTicks(v.kingdomId, other.kingdomId), { tributeFrom: v.kingdomId, tributeTo: other.kingdomId, priceMult });
             v.warTimer = 0;
             this.world.logEvent('☮', 'event.tribute', `${v.kingdomName} → ${other.kingdomName} (${bill.price})`, v.centerX, v.centerY);
             return true;
@@ -3246,7 +3246,8 @@ export class AISystem {
      * may declare war on the other meanwhile); grudges are reset to at least neutral and the war
      * ledger is closed. `terms` record the peace ({ kind: white | tribute | cession }); a tribute
      * truce names its tribute ({ tributeFrom, tributeTo, priceMult } and, paid yearly, { yearlyMult,
-     * paymentsLeft, nextPayment }) so it can be paid and renewed (see _updateTreaties).
+     * paymentsLeft, nextPayment }) so it can be paid, and — bought mid-war, without a `kind` —
+     * renewed (see _updateTreaties).
      */
     _signTruce(kA, kB, ticks = null, terms = null) {
         if (kA === kB) return;
@@ -3278,9 +3279,11 @@ export class AISystem {
     /**
      * Treaty upkeep (diplomacy cadence): yearly tribute instalments come due (a payer that cannot pay
      * defaults and the truce ends); a blood feud ends once a truce has held FEUD_HEAL_TICKS; treaties
-     * whose time is up end. A truce bought with tribute is renewed instead while the payer can still
-     * afford the same tribute and the payee still outnumbers it: the tributary keeps paying, so its
-     * overlord has no cause to march the moment the truce runs out.
+     * whose time is up end. A truce bought with tribute mid-war (_tryBuyPeace: terms without a `kind`)
+     * is renewed instead while the payer can still afford the same tribute and the payee still
+     * outnumbers it: the tributary keeps paying, so its overlord has no cause to march the moment the
+     * truce runs out. Peace-treaty tribute (_concludePeace: terms with a `kind`) is one-off or yearly
+     * for N years as agreed, and ends with its truce.
      */
     _updateTreaties() {
         for (const [key, t] of Array.from(this.treaties.entries())) {
@@ -3291,7 +3294,7 @@ export class AISystem {
                 continue;
             }
             this._healFeud(kA, kB, t);
-            const terms = t.terms;
+            const terms = t.terms?.kind == null ? t.terms : null;
             const payer = terms?.tributeFrom != null ? this._kingdomLead(terms.tributeFrom) : null;
             const payee = terms?.tributeTo != null ? this._kingdomLead(terms.tributeTo) : null;
             if (payer && payee && this._kingdomPopulation(payee.kingdomId) >= this._kingdomPopulation(payer.kingdomId)) {
