@@ -1,0 +1,276 @@
+/**
+ * revo_v29 — the citizen's learning mind: a hierarchical intent selector that sits above the
+ * citizen FSM (entity.js). Each decision window (3–5 s) it reads a coarse state (216 cells), picks
+ * one of 9 macro-actions by ε-greedy over
+ *   (1 − β_self)·share·Q_culture + β_self·Q_personal + w_mlp·MLP_prior + instinct
+ * and learns from the window's reward by one TD step. How sharp the mind is depends on the
+ * village's era (ERA_COGNITIVE_PROFILE). Pure module: no DOM, every random draw via simRandom().
+ */
+import { simRandom } from './simContext.js';
+
+export const N_ACTIONS = 9;
+export const N_STATES = 216;
+export const CULTURE_CLAMP = 12;
+
+export const MacroAction = Object.freeze({
+    FOLLOW_DECREE: 0,
+    FORAGE_SAFE: 1,
+    HUNT_HIGH_REWARD: 2,
+    BUILD_INFRA: 3,
+    REST_RECOVER: 4,
+    FLEE_TO_SHELTER: 5,
+    ENGAGE_COMBAT: 6,
+    TACTICAL_SKIRMISH: 7,
+    SELF_PURSUIT: 8,
+});
+
+export const MACRO_ACTION_IDS = Object.freeze([
+    'follow_decree', 'forage_safe', 'hunt_high_reward', 'build_infra', 'rest_recover',
+    'flee_to_shelter', 'engage_combat', 'tactical_skirmish', 'self_pursuit',
+]);
+
+const profile = (epsilon, vision, gamma, alpha, inherit, betaSelf, wMlp, fleeHp) =>
+    Object.freeze({ epsilon, vision, gamma, alpha, inherit, betaSelf, wMlp, fleeHp });
+
+/** Era 1..6: mistake rate, vision (tiles), foresight, learning rate, inheritance, self weight, MLP weight, civilian flee hp ratio. */
+export const ERA_COGNITIVE_PROFILE = Object.freeze({
+    1: profile(0.58, 3.5, 0.15, 0.08, 0.00, 0.00, 0.00, 0.22),
+    2: profile(0.38, 5.0, 0.35, 0.14, 0.30, 0.08, 0.00, 0.32),
+    3: profile(0.24, 6.5, 0.55, 0.20, 0.60, 0.18, 0.15, 0.45),
+    4: profile(0.15, 8.0, 0.72, 0.24, 0.80, 0.30, 0.35, 0.45),
+    5: profile(0.08, 9.5, 0.85, 0.28, 0.92, 0.48, 0.55, 0.45),
+    6: profile(0.04, 11.0, 0.92, 0.30, 0.95, 0.65, 0.65, 0.45),
+});
+
+export function profileFor(era) {
+    const e = Math.max(1, Math.min(6, Math.floor(Number(era) || 1)));
+    return ERA_COGNITIVE_PROFILE[e];
+}
+
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const clamp01 = (v) => clamp(Number.isFinite(v) ? v : 0, 0, 1);
+
+export function bucketHp(ratio) {
+    if (ratio > 0.65) return 0;
+    if (ratio >= 0.3) return 1;
+    return 2;
+}
+
+export function bucketHunger(h) {
+    if (h < 35) return 0;
+    if (h <= 75) return 1;
+    return 2;
+}
+
+/** hp 0..2, hunger 0..2, threat 0..3, urgency 0..2, decreeFit 0..1 → 0..215. */
+export function encodeState({ hp, hunger, threat, urgency, decreeFit }) {
+    return (((hp * 3 + hunger) * 4 + threat) * 3 + urgency) * 2 + decreeFit;
+}
+
+const PERSONALITY_DRIVE = Object.freeze({
+    berserker: 1, brave: 0.8, cruel: 0.7, explorer: 0.6, ambitious: 0.5, greedy: 0.4, paranoid: 0.2, diligent: 0.1,
+    scholar: 0, mystic: 0, charismatic: -0.1, guardian: -0.2, lazy: -0.3, coward: -0.6, kind: -0.6, pacifist: -0.9,
+});
+
+/** Bold / warlike personalities positive, cautious / peaceful ones negative, in [-1, 1]. */
+export function personalityDrive(id) {
+    return PERSONALITY_DRIVE[id] ?? 0;
+}
+
+/** The 12 normalised inputs of the MLP prior (spec §3.2), written into `out`. */
+export function buildFeatureVec12(o, out) {
+    out[0] = clamp01(o.hpRatio);
+    out[1] = clamp01(o.hunger / 100);
+    out[2] = clamp01(o.threat / 3);
+    out[3] = o.threat > 0 && Number.isFinite(o.nearestThreatDist) ? clamp01(o.nearestThreatDist / Math.max(o.vision, 1)) : 1;
+    out[4] = clamp01(o.food / Math.max(o.foodTarget, 1));
+    out[5] = clamp01(o.materials / Math.max(o.materialTarget, 1));
+    out[6] = clamp01(o.danger);
+    out[7] = clamp01((o.era - 1) / 5);
+    out[8] = personalityDrive(o.personality);
+    out[9] = clamp01(o.decreeFit);
+    out[10] = clamp01(o.betaSelf);
+    out[11] = clamp01(o.mastery);
+    return out;
+}
+
+/**
+ * Which macro-actions make sense right now (spec §4). `c` fields: era, hpRatio, hunger, threat,
+ * urgency, crisis, taskBoardEmpty, hasConstruction, atShelter, canSkirmish, personality.
+ */
+export function getActionMask(c, out) {
+    const threat = c.threat | 0;
+    out[MacroAction.FOLLOW_DECREE] = c.taskBoardEmpty && !c.crisis ? 0 : 1;
+    out[MacroAction.FORAGE_SAFE] = c.urgency === 2 && threat === 3 ? 0 : 1;
+    out[MacroAction.HUNT_HIGH_REWARD] = c.hpRatio < 0.35 || c.hunger > 75 ? 0 : 1;
+    out[MacroAction.BUILD_INFRA] = c.hasConstruction ? 1 : 0;
+    out[MacroAction.REST_RECOVER] = 1;
+    out[MacroAction.FLEE_TO_SHELTER] = c.atShelter && threat === 0 ? 0 : 1;
+    const tooHurt = c.hpRatio < 0.25 && !(c.era <= 1 && c.personality === 'berserker');
+    out[MacroAction.ENGAGE_COMBAT] = threat > 0 && !tooHurt ? 1 : 0;
+    out[MacroAction.TACTICAL_SKIRMISH] = c.era >= 3 && threat > 0 && c.canSkirmish ? 1 : 0;
+    out[MacroAction.SELF_PURSUIT] = c.era >= 4 && !c.crisis ? 1 : 0;
+    return out;
+}
+
+/** Instinct: the priors a body has before any learning (hunger → eat, overwhelming foe → run). */
+export function computeBiologicalBias(c, a) {
+    const threat = c.threat | 0;
+    let b = 0;
+    switch (a) {
+        case MacroAction.FOLLOW_DECREE:
+            b = 0.2 + (c.urgency === 1 ? 0.2 : 0);
+            break;
+        case MacroAction.FORAGE_SAFE:
+            b = c.urgency === 1 ? 0.2 : 0.1;
+            break;
+        case MacroAction.BUILD_INFRA:
+            b = 0.1;
+            break;
+        case MacroAction.REST_RECOVER:
+            b = (c.hunger > 75 ? 1.0 : c.hunger > 35 ? 0.3 : 0) + (c.hpRatio < 0.3 ? 0.8 : 0);
+            break;
+        case MacroAction.FLEE_TO_SHELTER:
+            b = threat === 3 ? 1.0 : threat === 2 && c.hpRatio < 0.5 ? 0.6 : 0;
+            break;
+        case MacroAction.ENGAGE_COMBAT:
+            b = threat === 1 ? 0.4 : 0;
+            break;
+        default:
+            b = 0;
+    }
+    // A tiny T1 tribe huddles round its fire rather than be wiped out before it learns anything.
+    if (c.era <= 1 && c.villagePop <= 4 && (a === MacroAction.REST_RECOVER || a === MacroAction.FLEE_TO_SHELTER)) b += 0.25;
+    return b;
+}
+
+function parts(c, p, a) {
+    const k = c.state * N_ACTIONS + a;
+    const share = c.cultureShare >= 0 ? c.cultureShare : p.inherit;
+    return {
+        cult: (1 - p.betaSelf) * share * (c.qCult ? c.qCult[k] : 0),
+        pers: p.betaSelf * (c.personalQ?.get(k) ?? 0),
+        mlp: p.wMlp > 0 && c.mlp ? p.wMlp * c.mlp[a] : 0,
+    };
+}
+
+/** score(s, a) for every action into `out` (spec §5.1). */
+export function scoreActions(c, out) {
+    const p = profileFor(c.era);
+    for (let a = 0; a < N_ACTIONS; a++) {
+        const q = parts(c, p, a);
+        out[a] = q.cult + q.pers + q.mlp + computeBiologicalBias(c, a);
+    }
+    return out;
+}
+
+const _mask = new Uint8Array(N_ACTIONS);
+const _scores = new Float32Array(N_ACTIONS);
+
+/**
+ * ε-greedy choice over the allowed actions. Returns { action, source, score, best } where `score`
+ * is the chosen action's score and `best` the best allowed score (the TD bootstrap for this state).
+ */
+export function selectAction(c) {
+    const p = profileFor(c.era);
+    getActionMask(c, _mask);
+    scoreActions(c, _scores);
+    let best = -Infinity;
+    let bestA = MacroAction.REST_RECOVER;
+    let allowed = 0;
+    for (let a = 0; a < N_ACTIONS; a++) {
+        if (!_mask[a]) continue;
+        allowed++;
+        if (_scores[a] > best) {
+            best = _scores[a];
+            bestA = a;
+        }
+    }
+    if (simRandom() < p.epsilon) {
+        let pick = Math.min(allowed - 1, Math.floor(simRandom() * allowed));
+        for (let a = 0; a < N_ACTIONS; a++) {
+            if (!_mask[a]) continue;
+            if (pick-- === 0) return { action: a, source: 'instinct', score: _scores[a], best };
+        }
+    }
+    return { action: bestA, source: sourceOf(c, p, bestA), score: best, best };
+}
+
+function sourceOf(c, p, a) {
+    if (c.era <= 1) return 'instinct';
+    if (a === MacroAction.SELF_PURSUIT) return 'self_will';
+    const q = parts(c, p, a);
+    const m = Math.max(Math.abs(q.cult), Math.abs(q.pers), Math.abs(q.mlp));
+    if (m < 1e-6) return 'instinct';
+    if (m === Math.abs(q.mlp)) return 'mlp_guided';
+    if (m === Math.abs(q.pers)) return 'self_will';
+    return 'culture';
+}
+
+/** Best allowed score for context `c` (TD bootstrap) without choosing. */
+export function bestAllowedScore(c) {
+    getActionMask(c, _mask);
+    scoreActions(c, _scores);
+    let best = -Infinity;
+    for (let a = 0; a < N_ACTIONS; a++) if (_mask[a] && _scores[a] > best) best = _scores[a];
+    return best === -Infinity ? 0 : best;
+}
+
+/** One TD step (spec §5.3): personal Q by α·err, the village culture by α·transfer·err (clamped). */
+export function tdUpdate(personalQ, culture, s, a, r, maxNext, prevScore, p, transfer) {
+    const k = s * N_ACTIONS + a;
+    const err = r + p.gamma * maxNext - prevScore;
+    personalQ.set(k, (personalQ.get(k) ?? 0) + p.alpha * err);
+    if (culture) {
+        const before = culture.qTable[k];
+        const after = clamp(before + p.alpha * transfer * err, -CULTURE_CLAMP, CULTURE_CLAMP);
+        culture.qTable[k] = after;
+        if (before === 0 && after !== 0) culture.visited = (culture.visited ?? 0) + 1;
+    }
+    return err;
+}
+
+/** R_total = R_survival + civic + β_self(era)·intrinsic − 0.05 (spec §5.2); dHunger is hunger/100. */
+export function rewardTotal({ dHp, dHunger, critical, civic, intrinsic }, era) {
+    const p = profileFor(era);
+    return 1.2 * dHp - 0.8 * dHunger + (critical ? -2.0 : 0) + civic + p.betaSelf * intrinsic - 0.05;
+}
+
+export function createCulturalBrain(raceId) {
+    return { raceId, qTable: new Float32Array(N_STATES * N_ACTIONS), lessonsLearned: 0, defianceCount: 0, avgMastery: 0, visited: 0 };
+}
+
+const quantise = (v) => clamp(Math.round(v * 256), -32767, 32767);
+
+/** Non-zero cells as a flat [idx, q·256, ...] array (Int16 range), from a typed array or a Map. */
+export function packSparseInt16(src) {
+    const out = [];
+    if (src instanceof Map) {
+        const keys = [...src.keys()].sort((x, y) => x - y);
+        for (const k of keys) {
+            const q = quantise(src.get(k));
+            if (q !== 0) out.push(k, q);
+        }
+    } else if (src) {
+        for (let i = 0; i < src.length; i++) {
+            if (src[i] === 0) continue;
+            const q = quantise(src[i]);
+            if (q !== 0) out.push(i, q);
+        }
+    }
+    return out;
+}
+
+/** Inverse of packSparseInt16 into `target` (Map or typed array); bad input leaves it untouched. */
+export function unpackSparseInt16(arr, target) {
+    if (!Array.isArray(arr)) return target;
+    const isMap = target instanceof Map;
+    for (let i = 0; i + 1 < arr.length; i += 2) {
+        const k = arr[i] | 0;
+        const v = Number(arr[i + 1]) / 256;
+        if (!Number.isFinite(v)) continue;
+        if (isMap) target.set(k, v);
+        else if (k >= 0 && k < target.length) target[k] = v;
+    }
+    return target;
+}
