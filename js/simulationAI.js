@@ -29,6 +29,7 @@ import {
 } from './warfare.js';
 import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simContext.js';
 import { applyBloodLesson, inheritCulture, RL_INSIGHT_SECONDS, RL_LESSON_RADIUS } from './rlBrain.js';
+import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
@@ -960,6 +961,7 @@ export class AISystem {
         this._rebuildSpatialHash();
         this._runSimEvents(dt);
         this._tickDangerZones(dt);
+        updateBeastPressure(this);
         let infectedCiv = 0;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
@@ -3352,8 +3354,11 @@ export class AISystem {
             if (!e.isAlive() || e.villageId !== null || e.corralId !== null || e.onVesselId != null) return;
             const def = RACES[e.race];
             if (!def || def.isCivilized || !def.isHostile || e.habitat === 'aquatic') return; // sea creatures stay at sea
-            if (Array.isArray(def.prey) && !def.prey.includes(v.race)) return;
-            if (dist(e.x, e.y, v.centerX + 0.5, v.centerY + 0.5) > range) return;
+            if (Array.isArray(def.prey) && !def.prey.includes(v.race) && e.prowlVillageId !== v.id) return;
+            const d = dist(e.x, e.y, v.centerX + 0.5, v.centerY + 0.5);
+            if (d > range) return;
+            // A prowling pack stalking the outskirts goes unnoticed until it reaches the village core.
+            if (e.prowlVillageId === v.id && d > PROWL_ALARM_DIST) return;
             out.push(e);
         });
         return out;
@@ -4215,6 +4220,10 @@ export class AISystem {
             }
             return false;
         }
+
+        // Era beast pressure: a prowling pack hunts its village's citizens (any race), who fight back.
+        if (a.prowlVillageId != null && a.prowlVillageId === b.villageId && b.raceDef?.isCivilized) return true;
+        if (b.prowlVillageId != null && b.prowlVillageId === a.villageId && a.raceDef?.isCivilized) return true;
 
         const isUndead = (r) => r === RaceId.ZOMBIE || r === RaceId.SKELETON;
         const aDef = RACES[a.race];

@@ -74,6 +74,7 @@ Từ ngọn lửa trại hồng hoang đến những siêu đô thị tinh quang
   - **Ứng phó hiểm họa** — gặp rồng, dân thường **chạy vào nơi trú ẩn**; gặp bầy sói đêm tràn vào phố, làng **dựng dân quân** đánh trả. Binh lính đói được rời hàng ngũ đi ăn, thời bình thì giải ngũ về đồng.
 - **Bộ Não Học Tăng Cường (`revo_v29`)**: mỗi 3–5 giây, cư dân tự chọn một trong **9 ý định** (theo chiếu chỉ, kiếm ăn gần nhà, săn xa, xây dựng, nghỉ, chạy trú ẩn, chiến đấu, giao tranh từ tháp, theo đuổi ước mơ) và **học từ hệ quả** (Q-learning). Phản xạ sống còn (lửa, cách ly, ăn, ngủ, tháo chạy) vẫn đứng trên bộ não.
   - **Trí tuệ theo thời đại** — người `T1` tầm nhìn chỉ `3.5` ô, đánh giá sai thú dữ, tháo chạy muộn (`HP < 22%`); đến `T6` tầm nhìn `11` ô và hiếm khi mắc lỗi.
+  - **Hoang dã hồng hoang (`T1 → T2`)** — mỗi chạng vạng, một bầy **sói lớn** rình quanh làng `T1` (làng `T2` thỉnh thoảng), vồ những người đi lẻ ngoài rìa làng; làng chưa có canh gác nên chỉ báo động khi bầy vào tới lõi làng. Từ `T3`, thú hoang lùi xa. Làng dưới 4 người được tha.
   - **Văn hóa truyền đời** — làng giữ một **trí nhớ chung**; trẻ sơ sinh thừa hưởng từ `0%` (`T1`) đến `95%` (`T6`). Lửa trại, Thư viện, Học viện làm văn hóa học nhanh gấp `1.25 → 2` lần. Mỗi cái chết từ `T2` trở đi thành **bài học máu** `💡` cho người xung quanh.
   - **Ý chí tự do (`T5 → T6`)** — kẻ hiếu hòa giữa Tổng lực chiến tranh, kẻ lười giữa Mở mang bờ cõi có thể **bất tuân chiếu chỉ** `✦` để theo đuổi điều riêng — nhưng không bao giờ khi làng đang bị tấn công.
   - **Trực giác MLP** `12 → 16 → 9` cho `T3 → T6`, huấn luyện ngoại tuyến bằng **Evolution Strategies tất định**; tất cả chỉ tốn **~0.01 ms/tick**.
@@ -167,7 +168,7 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **206 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v7, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5` và bộ não học `revo_v29`):
+Khởi chạy **212 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v7, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5` và bộ não học `revo_v29`):
 
 ```bash
 npm test
