@@ -106,6 +106,7 @@ function init() {
             textKey.startsWith('event.warFor') || textKey === 'event.warRevenge' || textKey === 'event.warOpportunity' ||
             textKey === 'event.coup' ||
             textKey === 'event.rebellion' ||
+            textKey === 'event.uprising' ||
             textKey === 'event.conquest' ||
             textKey === 'event.rulerDied' ||
             textKey === 'event.weakRuler' ||
@@ -655,7 +656,15 @@ function init() {
                     <div class="insp-row"><span>${t('insp.meat')}</span><strong>${village.resources.meat ?? 0}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
+                    <div class="insp-row"><span>${t('insp.government')}</span><strong>${t(`gov.${village.government || 'tribal_chiefdom'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
+                    <div class="insp-row"><span>${t('insp.treasury')}</span><strong${village.unpaidArmy ? ' style="color:#ff595e"' : ''}>💰 ${Math.floor(village.treasury ?? 0)}${village.unpaidArmy ? ` · ${t('insp.unpaid')}` : ''}</strong></div>
+                    ${(village.unrest ?? 0) > 0.5 ? (() => {
+                        // Occupation unrest: the kingdom the province was taken from and the captor's governor.
+                        const former = village.formerKingdomId != null ? engine.ai._kingdomLead(village.formerKingdomId) : null;
+                        const governor = village.governorId != null ? engine.ai.entityMap.get(village.governorId) : null;
+                        return `<div class="insp-row"><span>${t('insp.unrest')}</span><strong style="color:#ff9f1c">${Math.round(village.unrest)}%${former ? ` · ${former.kingdomName}` : ''}${governor ? ` · ${t('insp.governor')}: ${governor.name}` : ''}</strong></div>`;
+                    })() : ''}
                     <div class="insp-row"><span>${t('insp.decree')}</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)} · ${t('insp.tax')}: ${t(`tax.${village.taxRate || 'normal'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.doctrine')}</span><strong>${t(`doctrine.${village.doctrine || 'expansionist'}`)}</strong></div>
                     ${(() => {

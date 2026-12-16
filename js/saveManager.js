@@ -17,6 +17,7 @@ import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
 import { N_STATES, N_ACTIONS, RL_SOURCES as RL_SOURCE_LIST, packSparseInt16, unpackSparseInt16 } from './rlBrain.js';
 import { IdCounters, createSimRng, withSimIds, withSimRng, windAngleForSeed } from './simContext.js';
+import { GOVERNMENTS, governmentFor, DEAD_REALM } from './statecraft.js';
 
 const STORAGE_KEY = 'worldbox_mini_save_v1';
 const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
@@ -281,6 +282,12 @@ export class SaveManager {
             activeDecree: v.activeDecree || 'expand_realm',
             taxRate: v.taxRate || 'normal',
             doctrine: v.doctrine ?? null,
+            // civ-intel T4 state apparatus (all optional; v7 saves default them)
+            government: v.government,
+            treasury: v.treasury ?? 0,
+            unrest: v.unrest ?? 0,
+            formerKingdomId: v.formerKingdomId ?? null,
+            governorId: v.governorId ?? null,
             bloodFeuds: v.bloodFeuds ? Array.from(v.bloodFeuds) : [],
             warTargetVillageId: v.warTargetVillageId ?? null,
             reliefTargetVillageId: v.reliefTargetVillageId ?? null,
@@ -302,6 +309,7 @@ export class SaveManager {
                 trade: v.tradeTimer ?? 0,
                 decree: v.decreeTimer ?? 0,
                 task: v.taskTimer ?? 0,
+                state: v._stateTimer ?? 0,
             },
             exploredCells: v.exploredCells ? Array.from(v.exploredCells) : [],
             trust: v.trust ? Array.from(v.trust.entries()) : [],
@@ -646,6 +654,12 @@ export class SaveManager {
             }
             num(sv, 'raidCooldownLeft', ctx, 0);
             num(sv, 'caravanRaidedLeft', ctx, 0);
+            const govId = str(sv, 'government', ctx, null);
+            if (govId !== null && !GOVERNMENTS[govId]) fail(`${ctx}.government "${govId}" is not a known government`);
+            num(sv, 'treasury', ctx, 0);
+            num(sv, 'unrest', ctx, 0);
+            int(sv, 'formerKingdomId', ctx, null);
+            int(sv, 'governorId', ctx, null);
             const buildings = arr(sv, 'buildings', ctx);
             for (let j = 0; j < buildings.length; j++) {
                 const sb = buildings[j];
@@ -781,6 +795,9 @@ export class SaveManager {
             v.activeDecree = str(sv, 'activeDecree', ctx, v.activeDecree);
             v.taxRate = str(sv, 'taxRate', ctx, v.taxRate);
             v.doctrine = str(sv, 'doctrine', ctx, v.doctrine);
+            v.government = str(sv, 'government', ctx, null) ?? governmentFor(v.race, v.techLevel);
+            v.treasury = Math.max(0, num(sv, 'treasury', ctx, 0));
+            v.unrest = Math.max(0, Math.min(100, num(sv, 'unrest', ctx, 0)));
             v.warTimer = num(sv, 'warTimer', ctx, 0);
             v.captureProgress = Math.max(0, Math.min(100, num(sv, 'captureProgress', ctx, 0)));
             v.activeDefense = str(sv, 'activeDefense', ctx, null);
@@ -803,6 +820,7 @@ export class SaveManager {
             v.tradeTimer = num(tm, 'trade', `${ctx}.timers`, 0);
             v.decreeTimer = num(tm, 'decree', `${ctx}.timers`, 0);
             v.taskTimer = num(tm, 'task', `${ctx}.timers`, 0);
+            v._stateTimer = num(tm, 'state', `${ctx}.timers`, 0);
             v.exploredCells = new Set(arr(sv, 'exploredCells', ctx).filter((k) => typeof k === 'string'));
             v.knownNodes = arr(sv, 'knownNodes', ctx).filter((n) => isObj(n) && isFiniteNum(n.x) && isFiniteNum(n.y)).map((n) => ({ ...n }));
             v.resources = numberBag(sv.resources, Object.fromEntries(Object.keys(v.resources).map((k) => [k, 0])), `${ctx}.resources`);
@@ -870,6 +888,8 @@ export class SaveManager {
             const capK = mapKingdom(sv.capturingKingdomId);
             v.capturingKingdomId = capK !== null && liveKingdoms.has(capK) ? capK : null;
             if (v.capturingKingdomId === null) v.captureProgress = 0;
+            // A province's former kingdom: remapped while it lives, else a dead realm (it rises to freedom).
+            v.formerKingdomId = absent(sv.formerKingdomId) ? null : (mapKingdom(sv.formerKingdomId) ?? DEAD_REALM);
         }
         // Every village of a kingdom holds the kingdom's trust: the lead village's (older saves could
         // leave colonies with a stale copy).
@@ -989,6 +1009,7 @@ export class SaveManager {
         for (let i = 0; i < savedVillages.length; i++) {
             villages[i].leaderId = mapEntity(savedVillages[i].leaderId);
             villages[i].lastLeaderId = mapEntity(savedVillages[i].lastLeaderId);
+            villages[i].governorId = villages[i].formerKingdomId === null ? null : mapEntity(savedVillages[i].governorId);
         }
 
         // ---- Vessels (passenger lists are the source of truth for onVesselId) ----

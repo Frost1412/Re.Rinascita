@@ -12,6 +12,7 @@ import {
 } from './building.js';
 import { MAX_TECH_TIER, TECH_THRESHOLDS, getTechNode } from './techTree.js';
 import { simRandom, nextSimId } from './simContext.js';
+import { DECREE_TAX, decreeOrder, successionScore } from './statecraft.js';
 import { createCulturalBrain, RL_BASE_TRANSFER, RL_INTENT_JOB_BONUS, RL_SCHOOL_MULT } from './rlBrain.js';
 
 /** Ticks between refreshes of the school-driven culture transfer rate (10 s at 20 ticks/s). */
@@ -172,6 +173,14 @@ export class Village {
         /** v11.0 Living Civilization Brain: King Decree & Concrete Task Board */
         this.activeDecree = 'expand_realm';
         this.taxRate = 'normal'; // 'low' | 'normal' | 'high'
+        /** civ-intel T4 state apparatus (see statecraft.js): government form, treasury (gold), occupation. */
+        this.government = 'tribal_chiefdom';
+        this.treasury = 0;
+        this.unpaidArmy = false; // the treasury could not pay the soldiers on the last state day
+        this.unrest = 0; // [0..100] occupation unrest
+        this.formerKingdomId = null; // kingdom this province was taken from (null: not occupied)
+        this.governorId = null; // the captor's governor ruling this province
+        this._stateTimer = 0;
         this.doctrine = pickDoctrine(raceId); // from the race's aggression (orc hegemon, elf diplomat)
         this.bloodFeuds = new Set(); // kingdomIds locked in mortal war (refuse peace treaties!)
         this.warTargetVillageId = null;
@@ -1402,45 +1411,35 @@ export class Village {
         return 0;
     }
 
-    /** Evaluates kingdom state and issues the reigning King's active royal decree. */
+    /**
+     * Evaluates kingdom state and issues the reigning King's active royal decree: the applicable decree
+     * the government weighs highest (see decreeWeights in statecraft.js); emergencies weigh most under
+     * every government. Each decree sets its tax; an army the treasury could not pay pushes the tax up
+     * a step (never in a famine).
+     */
     evaluateDecree(world, ai = null) {
-        const underBossThreat = ai ? Boolean(ai.findNearestPredator?.({ id: -1, race: this.race, x: this.centerX + 0.5, y: this.centerY + 0.5 }, 10)) : false;
-        if (underBossThreat) {
-            this.activeDecree = 'crisis_defense';
-            this.taxRate = 'high';
-            return this.activeDecree;
+        const applies = {
+            crisis_defense: () => (ai ? Boolean(ai.findNearestPredator?.({ id: -1, race: this.race, x: this.centerX + 0.5, y: this.centerY + 0.5 }, 10)) : false),
+            survive_famine: () => this.resources.food < Math.max(12, this.population * 2.5),
+            total_war: () => this.isAtWar(),
+            prepare_war: () => {
+                for (const tr of this.trust.values()) if (tr <= -25) return true;
+                return false;
+            },
+            expand_realm: () => this.getMissingBuildingsForNextTier().length > 0 || this.population >= this.maxPop - 1,
+            maritime_venture: () => this._hasCoastTile(world) && this.countBuildings(BuildingType.HARBOR) === 0,
+            golden_renaissance: () => true,
+        };
+        let decree = 'golden_renaissance';
+        for (const id of decreeOrder(this.government)) {
+            if (applies[id]()) {
+                decree = id;
+                break;
+            }
         }
-        if (this.resources.food < Math.max(12, this.population * 2.5)) {
-            this.activeDecree = 'survive_famine';
-            this.taxRate = 'low';
-            return this.activeDecree;
-        }
-        if (this.isAtWar()) {
-            this.activeDecree = 'total_war';
-            this.taxRate = 'high';
-            return this.activeDecree;
-        }
-        let hasRival = false;
-        for (const tr of this.trust.values()) {
-            if (tr <= -25) { hasRival = true; break; }
-        }
-        if (hasRival) {
-            this.activeDecree = 'prepare_war';
-            this.taxRate = 'normal';
-            return this.activeDecree;
-        }
-        if (this.getMissingBuildingsForNextTier().length > 0 || this.population >= this.maxPop - 1) {
-            this.activeDecree = 'expand_realm';
-            this.taxRate = 'normal';
-            return this.activeDecree;
-        }
-        if (this._hasCoastTile(world) && this.countBuildings(BuildingType.HARBOR) === 0) {
-            this.activeDecree = 'maritime_venture';
-            this.taxRate = 'normal';
-            return this.activeDecree;
-        }
-        this.activeDecree = 'golden_renaissance';
-        this.taxRate = 'low';
+        this.activeDecree = decree;
+        this.taxRate = DECREE_TAX[decree];
+        if (this.unpaidArmy && decree !== 'survive_famine' && this.taxRate !== 'high') this.taxRate = this.taxRate === 'low' ? 'normal' : 'high';
         return this.activeDecree;
     }
 
@@ -1776,10 +1775,12 @@ export class Village {
 
     /** Returns growth & tech multipliers based on the reigning ruler's competence. */
     getRulerModifiers() {
-        if (this.rulerStatus === 'golden') return { techMult: 1.35, buildMult: 1.25 };
-        if (this.rulerStatus === 'stagnant') return { techMult: 0.55, buildMult: 0.7 };
-        if (this.rulerStatus === 'crisis') return { techMult: 0.35, buildMult: 0.5 };
-        return { techMult: 1.0, buildMult: 1.0 };
+        // Occupation unrest lowers productivity (down to x0.6 at 100).
+        const u = 1 - (this.unrest || 0) / 250;
+        if (this.rulerStatus === 'golden') return { techMult: 1.35 * u, buildMult: 1.25 * u };
+        if (this.rulerStatus === 'stagnant') return { techMult: 0.55 * u, buildMult: 0.7 * u };
+        if (this.rulerStatus === 'crisis') return { techMult: 0.35 * u, buildMult: 0.5 * u };
+        return { techMult: u, buildMult: u };
     }
 
     /** Updates ruler rating status based on current ruler's score and village stability. */
@@ -1811,14 +1812,8 @@ export class Village {
         }
         const prevLeaderId = this.leaderId;
         if (prevLeaderId !== null) this.lastLeaderId = prevLeaderId;
-        const scoreFn = (m) => {
-            const st = m.leaderStats;
-            const bloodBonus = (this.lastLeaderId !== null && Array.isArray(m.parentIds) && m.parentIds.includes(this.lastLeaderId)) ? 2.5 : 0;
-            if (this.race === 'elf') return st.wisdom * 2 + (m.age / Math.max(1, m.maxAge)) * 12 + bloodBonus;
-            if (this.race === 'dwarf') return st.stewardship * 2 + m.level * 1.8 + bloodBonus;
-            if (this.race === 'orc') return st.warfare * 2.2 + m.kills * 2.5 + bloodBonus;
-            return st.wisdom + st.stewardship + m.level * 0.8 + bloodBonus;
-        };
+        // The government's succession law ranks the heirs (a chiefdom follows its race's custom).
+        const scoreFn = (m) => successionScore(this.government, this.race, m, this.lastLeaderId);
         // Only adults can rule: children are ranked last and never crowned. A village of only
         // children is left without a ruler until one of them comes of age.
         const isKid = (m) => (m.isChild?.() ? 1 : 0);

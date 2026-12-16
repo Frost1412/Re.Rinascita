@@ -386,11 +386,13 @@ export const EVENT_ICON_GROUPS = Object.freeze({
     'event.tacticLaunch': 'war',
     'event.defenseDoctrine': 'laws',
     'event.rebellion': 'event_raid',
+    'event.uprising': 'event_raid',
     'event.raidLaunch': 'event_raid',
     'event.raidHome': 'event_raid',
     'event.navalAssault': 'event_naval',
     'event.monsterDefense': 'event_monster',
     'event.annexed': 'map_realms',
+    'event.governor': 'map_realms',
     // peace & diplomacy
     'event.peace': 'event_peace',
     'event.peaceWhite': 'event_peace',
@@ -407,6 +409,8 @@ export const EVENT_ICON_GROUPS = Object.freeze({
     'event.succession': 'crown',
     'event.goldenRuler': 'crown',
     'event.weakRuler': 'crown',
+    'event.government': 'crown',
+    'event.reform': 'crown',
     'event.rulerDied': 'event_death',
     'event.stateFuneral': 'event_death',
     // trade & economy

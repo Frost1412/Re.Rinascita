@@ -31,6 +31,7 @@ import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simCont
 import { applyBloodLesson, inheritCulture, inheritVillageCulture, RL_INSIGHT_SECONDS, RL_LESSON_GRACE_SECONDS, RL_LESSON_RADIUS } from './rlBrain.js';
 import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
 import { DiplomacyMethods, WAR_REASON_EVENTS } from './diplomacy.js';
+import { StatecraftMethods, governmentOf, STAB_FESTIVAL, STAB_TOWN_LOST, STAB_TOWN_CEDED } from './statecraft.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
@@ -63,6 +64,8 @@ export const DIASPORA_MAX_SETTLERS = 14;
 export const EXODUS_MIN_ADULTS = 1;
 /** A last town overrun down to this many people sends its refugees away. */
 export const EXODUS_POP = 8;
+/** Rebels secede only while the world has fewer villages than this (as many as colonies may found). */
+export const REBELLION_WORLD_CAP = 18;
 /**
  * Buying peace from a bigger enemy kingdom. Trade-first realms (humans) offer tribute once a war has
  * run TRIBUTE_AFTER_SECONDS (war timer) at the base price; any other realm that is not a blood
@@ -1267,8 +1270,10 @@ export class AISystem {
                     const cm = m.personality ? PERSONALITY_DEFS[m.personality]?.coupMult : null;
                     if (cm && cm > coupMult) coupMult = cm;
                 }
-                const coupChance = 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult;
-                if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
+                // The government sets the odds and how weak a ruler must be (a warlord falls sooner).
+                const govt = governmentOf(v.government);
+                const coupChance = 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult * govt.coupMult;
+                if (curLeader && v.leaderRating < govt.coupRating && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
                     const challengers = members.filter((m) => m.id !== curLeader.id && !m.isChild());
                     challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
                     const usurper = challengers[0];
@@ -1280,6 +1285,7 @@ export class AISystem {
                         curLeader.role = 'soldier';
                         curLeader.caste = 'worker';
                         curLeader.takeDamage(curLeader.maxHp * 0.6);
+                        if (v.governorId === curLeader.id) v.governorId = null; // the captor's governor is overthrown
                         usurper.role = 'leader';
                         usurper.caste = 'leader';
                         v.leaderId = usurper.id;
@@ -1295,13 +1301,13 @@ export class AISystem {
             }
 
             this._tryRebellion(v, members, dt);
+            // civ-intel T4: the state day (government, treasury, stability, occupation unrest, uprisings).
+            this._stateTick(v, members, dt);
 
-            // Dynamic Military Mobilization: 25% peace -> 42% war -> 50% Blood Feud total war!
-            const inBloodFeud = v.bloodFeuds && v.bloodFeuds.size > 0 && v.isAtWar();
-            // Martial cultures (aggression) keep a bigger standing army in peace (orc 0.3, elf 0.2);
-            // at war every people mobilises alike.
-            const agg = RACES[v.race]?.aggression ?? 0.35;
-            const soldierRatio = inBloodFeud ? 0.50 : (v.isAtWar() ? 0.42 : 0.15 + agg * 0.2);
+            // Dynamic Military Mobilization: 25% peace -> 42% war -> 50% Blood Feud total war! Martial
+            // cultures (aggression) keep a bigger standing army in peace (orc 0.3, elf 0.2); at war every
+            // people mobilises alike; an unpaid army shrinks (see _levyRatio).
+            const soldierRatio = this._levyRatio(v);
             const targetSoldiers = Math.max(1, Math.floor(members.length * soldierRatio));
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
@@ -1629,6 +1635,7 @@ export class AISystem {
                 v.addTech(6, this.world);
                 v.resources.food += 4;
                 for (const m of members) m.hp = Math.min(m.maxHp, m.hp + 12);
+                this._shiftStability(v, STAB_FESTIVAL);
                 this.world.logEvent('festival', 'event.festival', `${v.name} (${curSeason})`);
             }
 
@@ -1746,15 +1753,19 @@ export class AISystem {
         this._updateVessels(dt);
     }
 
-    /** Civil War / Rebellion: secession only when stability collapses critically (< 14) & the world has room. */
+    /**
+     * Civil War / Rebellion: secession only when stability collapses critically (< 14) & the world has
+     * room (REBELLION_WORLD_CAP villages); the government sets the odds.
+     */
     _tryRebellion(v, members, dt) {
-        if (v.stability < 14 && members.length >= 12 && this.villages.length < 12 && simRandom() < dt * 0.03) {
+        if (v.stability < 14 && members.length >= 12 && this.villages.length < REBELLION_WORLD_CAP &&
+            simRandom() < dt * 0.03 * governmentOf(v.government).rebellionMult) {
             const rebelSpot = this.findNearestLandTile(v.centerX + (simRandom() < 0.5 ? 12 : -12), v.centerY + (simRandom() < 0.5 ? 10 : -10), 8);
             if (rebelSpot && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
                 const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
                 this._ensureUniqueVillageName(rebelVillage);
                 inheritVillageCulture(rebelVillage.rlCulture, v.rlCulture, v.techLevel);
-                const defectors = members.filter((m) => m.role !== 'leader' && m.onVesselId == null).slice(0, 3);
+                const defectors = this._rebelParticipants(v, members, 3);
                 for (const d of defectors) {
                     const camp = this.getCampaign(d.campaignId);
                     if (camp) camp.memberIds = camp.memberIds.filter((mid) => mid !== d.id);
@@ -2974,6 +2985,7 @@ export class AISystem {
         colony.bloodFeuds = new Set(homeVillage.bloodFeuds);
         colony.dynastyName = homeVillage.dynastyName;
         colony.taxRate = homeVillage.taxRate;
+        colony.government = homeVillage.government;
         if (Array.isArray(homeVillage.tacticHistory)) colony.tacticHistory = [...homeVillage.tacticHistory];
         if (homeVillage.tacticRecord) colony.tacticRecord = JSON.parse(JSON.stringify(homeVillage.tacticRecord));
         colony.lastTacticId = homeVillage.lastTacticId ?? null;
@@ -3191,8 +3203,8 @@ export class AISystem {
     _tributeBill(v, priceMult = 1) {
         const r = v.resources;
         const price = Math.round((TRIBUTE_BASE + this._kingdomPopulation(v.kingdomId) * TRIBUTE_PER_OWN_HEAD) * priceMult);
-        // Paid in gold, then iron, then the food it can spare (3 per head kept), then stone.
-        const spare = { gold: r.gold || 0, iron: r.iron || 0, food: Math.max(0, (r.food || 0) - v.population * 3), stone: r.stone || 0 };
+        // Paid in gold (the treasury first), then iron, then the food it can spare (3 per head kept), then stone.
+        const spare = { gold: (r.gold || 0) + Math.max(0, v.treasury || 0), iron: r.iron || 0, food: Math.max(0, (r.food || 0) - v.population * 3), stone: r.stone || 0 };
         const pay = {};
         let left = price;
         for (const k of TRIBUTE_GOODS) {
@@ -3203,10 +3215,16 @@ export class AISystem {
         return left > 0 ? null : { price, pay };
     }
 
-    /** Moves a tribute bill from `payer` to `payee`. */
+    /** Moves a tribute bill from `payer` (its gold from the treasury first) to `payee`. */
     _payTribute(payer, payee, bill) {
         for (const [k, n] of Object.entries(bill.pay)) {
-            payer.resources[k] -= n;
+            let fromStock = n;
+            if (k === 'gold') {
+                const fromTreasury = Math.min(Math.max(0, payer.treasury || 0), n);
+                payer.treasury = (payer.treasury || 0) - fromTreasury;
+                fromStock -= fromTreasury;
+            }
+            payer.resources[k] -= fromStock;
             payee.resources[k] = (payee.resources[k] || 0) + n;
         }
     }
@@ -3714,8 +3732,11 @@ export class AISystem {
     _conquerVillage(v, captor, members = [], opts = {}) {
         const cession = Boolean(opts.cession);
         const prevKingdomName = v.kingdomName;
+        const prevKingdomId = v.kingdomId;
         const prevRace = v.race;
         if (!cession) this._recordWarConquest(v.kingdomId, captor.kingdomId);
+        // The losing kingdom is shaken (civ-intel T4 stability).
+        if (prevKingdomId !== captor.kingdomId) this._townLost(prevKingdomId, cession ? STAB_TOWN_CEDED : STAB_TOWN_LOST, v);
 
         const isDirectAnnex = this._bordersTouchOrNear(captor, v, 28) &&
             this.villageMap.has(v.id) && this.villageMap.has(captor.id) && captor.id !== v.id;
@@ -3782,9 +3803,16 @@ export class AISystem {
             }
             v.buildings = [];
 
-            // Transfer all citizens & vessels of conquered city into Tribe A
+            // Transfer all citizens & vessels of conquered city into Tribe A (its old ruler is no ruler
+            // any more); the newcomers unsettle the captor a little (annexation unrest).
+            let newcomers = 0;
             for (const e of this.entities) {
                 if (e.villageId === v.id) {
+                    newcomers++;
+                    if (e.role === 'leader') {
+                        e.role = 'worker';
+                        e.caste = 'noble';
+                    }
                     e.villageId = captor.id;
                     e.isMilitia = false;
                     e.campaignId = null;
@@ -3796,6 +3824,7 @@ export class AISystem {
             for (const s of this.vessels) {
                 if (s.villageId === v.id) s.villageId = captor.id;
             }
+            this._annexUnrest(captor, newcomers, cession);
 
             const centerX = v.centerX;
             const centerY = v.centerY;
@@ -3856,6 +3885,8 @@ export class AISystem {
             m.routedTimer = 0;
             if (m.memory) m.memory.morale = 65;
         }
+        // Occupation: unrest, the former kingdom remembered, the old ruler removed, a governor appointed.
+        this._occupy(v, captor, prevKingdomId, cession);
 
         this._adoptKingdomStance(v, captor);
         this._pruneDeadKingdoms();
@@ -4301,6 +4332,7 @@ export class AISystem {
                 camp.memberIds.push(chosen[idx].id);
             }
             if (chosen.length > 0) camp.commanderId = chosen[0].id;
+            this._payWave(v, chosen);
             this.campaigns.set(camp.id, camp);
             v.activeTactic = tactic.id;
             this.world.logEvent('war', 'event.tacticLaunch', `${v.kingdomName} → ${target.name} (${tactic.id})`, v.centerX, v.centerY);
@@ -4476,3 +4508,4 @@ export class AISystem {
 }
 
 Object.assign(AISystem.prototype, DiplomacyMethods);
+Object.assign(AISystem.prototype, StatecraftMethods);

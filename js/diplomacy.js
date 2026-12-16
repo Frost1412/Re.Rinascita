@@ -15,6 +15,7 @@ import { RACES, raceCulture } from './race.js';
 import { dist } from './pathfinding.js';
 import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
+import { STAB_WAR_DEATH } from './statecraft.js';
 
 export const TICKS_PER_YEAR = 120;
 
@@ -413,6 +414,7 @@ export const DiplomacyMethods = {
         const side = this._warSide(victim.kingdomId, killer.kingdomId);
         w.deaths[side]++;
         w.score += side === 0 ? -1 : 1;
+        this._shiftStability(victim, -STAB_WAR_DEATH); // a war death shakes the town (civ-intel T4)
     },
 
     /** Kingdom `loserK` lost a town to kingdom `winnerK` in their war. */
