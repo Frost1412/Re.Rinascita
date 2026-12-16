@@ -38,6 +38,7 @@ Mỗi thế giới sinh ra từ đôi tay Ngài chẳng phải một bức tranh
 - **Xưởng Họa Tạc Bằng Mã (*Code-Authored Sprite Atlas*)**: Không một tấm PNG vẽ tay — từng nhân vật, từng sinh vật, từng mái ngói đều được **mã nguồn vẽ nên rồi xếp vào một tấm atlas duy nhất**. Cư dân bước đi và quay mặt theo **bốn hướng** (*Nam · Đông · Bắc · Tây*), mỗi chủng tộc giữ sắc phục riêng.
 - **Công Trình Trải Nhiều Ô Đất (*Multi-Tile Footprint*)**: Tòa Thị Chính, thánh điện, pháo đài đá chiếm đúng diện tích chúng vẽ ra — người qua đường phải đi vòng, dân làng ăn uống từ mọi phía cửa, chẳng còn cảnh nhà chồng lên nhà.
 - **Đường Làng Lát Đá**: Lối nhỏ nối từng cửa nhà về Tòa Thị Chính cùng những đại lộ quy hoạch; mặt đường đổi chất liệu theo thời đại — *đường đất* thuở hồng hoang, *đá cuội* thời trung cổ, *đá phiến* khi bước vào kỷ nguyên hiện đại — mỗi chủng tộc một sắc đá riêng.
+- **Họa Tiết `32 px` Tinh Tế**: Địa hình được vẽ lại bằng **chất liệu `32 px`** cho từng sinh cảnh, các vùng đất **giao nhau theo đường viền hữu cơ** thay vì ranh giới vuông vức; **nước lấp lánh, sóng vỗ bờ và dung nham rực sáng** chuyển động liên hồi; cây cỏ, đá tảng cùng bộ **biểu tượng thanh công cụ, HUD và sự kiện** cũng được tạc lại ở độ phân giải `32 px`.
 - **Điêu khắc địa hình 2.5D & Đại dương ba tầng lưu ly**: Gờ bóng nổi hướng Nam và viền nắng mai phía Tây Bắc; sóng vỗ bờ nhịp nhàng; dung nham gặp nước liền kết tinh thành đá núi; hoa cỏ ba lớp, đom đóm đêm hè, tuyết rơi mùa đông và đồng hồ thống nhất (**Năm** `120` tick · **Mùa** `10` năm · **Thời Đại** `30` năm) chạy đồng bộ ở mọi tốc độ `0× / 1× / 2× / 5×`.
 - **Thiên Mệnh Định Sẵn Trong Hạt Giống**: Mọi biến số của thế giới đi qua một **bộ sinh ngẫu nhiên riêng cho từng thế giới** — cùng hạt giống, cùng số bước, ắt cùng một lịch sử; hình ảnh và âm thanh chẳng thể làm lệch dòng vận mệnh.
 - **Tam ngữ tao nhã (`VI / EN / IT`)**: Bộ chữ **`Playfair Display`**, **`Be Vietnam Pro`** và **`VT323`** giữ trọn nét mực cổ điển cùng dấu tiếng Việt chuẩn xác cả trên HUD lẫn bản đồ.
@@ -149,7 +150,7 @@ Dẫu chở nặng một thế giới nơi từng cư dân, từng con thú đ�
   - `tools/trainRlMlp.mjs` (huấn luyện MLP bằng Evolution Strategies tất định), `tools/rlSoak.mjs` (đo tử vong theo thời kỳ & chi phí RL).
   - `renderer.js`, `render/` (*atlas nhân vật · sinh vật · công trình · đường sá*), `art/` (họa sư công trình), `title/` (cổng đón điện ảnh), `vfx.js`.
 - **Tối ưu Khung Hình Mượt Như Lụa**:
-  - Địa hình chia thành **mảnh `256 px`** — chỉ vẽ lại mảnh vừa đổi thay.
+  - Địa hình chia thành **mảnh `256 px`** (nướng ở độ phân giải gấp đôi cho họa tiết `32 px`) — chỉ vẽ lại mảnh vừa đổi thay.
   - Biên cương làng được **ghi nhớ thành nét vẽ sẵn (`Path2D`)** và chỉ họa khi nằm trong tầm mắt.
   - Đường sá **vá tại chỗ** từng ô vừa lát thay vì dựng lại cả tấm.
   - Atlas nhân vật **giới hạn số hình dựng mỗi khung** và tải lên từng hàng.
