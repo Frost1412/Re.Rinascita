@@ -37,6 +37,17 @@ export default function register(test) {
         assert.equal(lastRow, 30);
     });
 
+    test('icons: tall people and big creatures fit by nearest resample, not a half-size filter', () => {
+        const extent = (px) => {
+            let y0 = 32, y1 = -1, x0 = 32, x1 = -1;
+            for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) if (px.data[(y * 32 + x) * 4 + 3]) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+            return { h: y1 - y0 + 1, w: x1 - x0 + 1 };
+        };
+        for (const id of ['spawn:elf', 'spawn:orc']) assert.ok(extent(compileIcon(id)).h >= 28, id);
+        const g = extent(compileIcon('spawn:golem'));
+        assert.ok(g.w <= 30 && g.h <= 30);
+    });
+
     test('icons: registerIconRecipe adds an authored icon and getIcon falls back to SVG in Node', () => {
         registerIconRecipe('test:blob', (g) => { g.mat('red', '#ff0000'); g.rect(8, 8, 16, 16, 'red'); });
         assert.ok(ICON_IDS.includes('test:blob'));

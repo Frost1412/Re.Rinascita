@@ -38,8 +38,25 @@ addId('crabzilla');
 
 const swatchOf = (id) => TOOLS.find((t) => t.id === id)?.swatch ?? '#ffd166';
 
+/** Nearest-neighbour resample by factor s (<1); alpha untouched. */
+function resampleNearest(px, s) {
+    const w = Math.max(1, Math.round(px.w * s));
+    const h = Math.max(1, Math.round(px.h * s));
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+        const sy = Math.min(px.h - 1, Math.floor((y + 0.5) / s));
+        for (let x = 0; x < w; x++) {
+            const sx = Math.min(px.w - 1, Math.floor((x + 0.5) / s));
+            const i = (sy * px.w + sx) * 4;
+            data.set(px.data.subarray(i, i + 4), (y * w + x) * 4);
+        }
+    }
+    return { w, h, ax: px.ax * s, ay: px.ay * s, scale: (px.scale ?? 1) / s, data };
+}
+
 function fit(px) {
-    while (px.w > FIT || px.h > FIT) px = downsamplePixels(px);
+    while (Math.max(px.w, px.h) > FIT * 2) px = downsamplePixels(px);
+    if (Math.max(px.w, px.h) > FIT) px = resampleNearest(px, FIT / Math.max(px.w, px.h));
     const out = new Uint8ClampedArray(ICON_SIZE * ICON_SIZE * 4);
     const ox = (ICON_SIZE - px.w) >> 1;
     const oy = BOTTOM_Y + 1 - px.h;
