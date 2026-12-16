@@ -125,6 +125,45 @@ export default function register(test) {
         }
     });
 
+    test('terrain: shoreline sweep — every producible edge mask x seeds 0..3 x deep / shallow keeps foam and water off the land and foam on its edge', () => {
+        // every mask transitionLayers can emit for one land family (diagonals only where both adjacent
+        // orthogonals are clear, so e.g. 255 never occurs)
+        const masks = new Set();
+        for (let bits = 1; bits < 256; bits++) {
+            const nbr = Array.from({ length: 8 }, (_, i) => ((bits >> i) & 1 ? 'sand' : null));
+            for (const l of transitionLayers('shallow', nbr)) masks.add(l.mask);
+        }
+        assert.ok(masks.size >= 40 && !masks.has(255), `${masks.size} masks`);
+        const near = (m, x, y) => (x > 0 && m[y * 32 + x - 1]) || (x < 31 && m[y * 32 + x + 1]) || (y > 0 && m[(y - 1) * 32 + x]) || (y < 31 && m[(y + 1) * 32 + x]);
+        const buf = new Uint8ClampedArray(4096);
+        for (const base of ['deep0', 'shallow0']) {
+            for (let seed = 0; seed < 4; seed++) {
+                const water = colourSet(paintTexture(base, seed));
+                for (const mask of masks) {
+                    const out = composeTile(base, seed, [{ kind: 'sand', mask }], seed, buf);
+                    const cov = edgeMask(mask, seed);
+                    let covered = 0, foam = 0;
+                    for (let y = 0; y < 32; y++) {
+                        for (let x = 0; x < 32; x++) {
+                            const i = y * 32 + x, c = rgb(out, i);
+                            const isFoam = c === 0xf4fcff || c === 0xb8ecff;
+                            if (isFoam) foam++;
+                            let bad = null;
+                            if (cov[i]) {
+                                covered++;
+                                if (isFoam || water.has(c)) bad = 'foam / water on land';
+                            } else if (near(cov, x, y)) {
+                                if (c !== 0xf4fcff) bad = 'shoreline pixel is not outer foam';
+                            } else if (c === 0xf4fcff) bad = 'outer foam off the shoreline';
+                            if (bad) assert.fail(`${bad}: ${base} seed ${seed} mask ${mask.toString(2)} at ${x},${y}`);
+                        }
+                    }
+                    assert.ok(covered > 0 && covered < N && foam > 0, `${base} seed ${seed} mask ${mask.toString(2)}: ${covered} covered, ${foam} foam`);
+                }
+            }
+        }
+    });
+
     test('terrain: composeTile without layers is the base texture; land over land has no foam', () => {
         assert.deepEqual(composeTile('grass_summer', 2, [], 5), paintTexture('grass_summer', 2));
         const out = composeTile('sand', 1, [{ kind: 'grass_summer', mask: 0b1 }], 0);
