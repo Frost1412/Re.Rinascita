@@ -3,7 +3,8 @@
  * Civilisation soak: headless worlds run for N years on several seeds (in parallel child processes),
  * reporting how the realms live — villages / population / kingdoms over time, era progress, deaths per
  * 100 citizen-years by era and cause, campaigns and conquests, diplomacy counts, war<->peace relation
- * flips, the citizens' decision sources and decisions per era (share of each macro-action at decision
+ * flips, kingdom-level wars declared (by the declaring kingdom's race) and peaces made, campaigns by
+ * attacker race and by side (the war's aggressor or its defender), the citizens' decision sources and decisions per era (share of each macro-action at decision
  * time), the village culture tables' non-zero cells at year 100 (or the last year when shorter), and
  * speed (sim-years per second).
  *
@@ -70,7 +71,8 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         seed, years, preset,
         events: {}, eventFirstYear: {},
         deaths: {}, deathsOldAge: {}, citizenYears: {},
-        campaigns: { byAttackerRace: {}, byKind: {}, byRacePair: {}, outcomes: {} },
+        campaigns: { byAttackerRace: {}, byKind: {}, byRacePair: {}, outcomes: {}, byAggressorRace: {} },
+        wars: { declaredByRace: {}, peaces: 0, peacesByRacePair: {} },
         conquests: { annex: {}, province: {} },
         flips: {}, pairYears: 0,
         actions: {}, sources: {}, decisions: {}, culture: null,
@@ -100,6 +102,27 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         }
         return removeEntity(e, i);
     };
+    // ---- kingdom wars and peaces (every kingdom-level relation change goes through _setKingdomRelation;
+    // the first kingdom of a declaration is the one declaring)
+    const pairKey = (kA, kB) => (kA < kB ? `${kA}:${kB}` : `${kB}:${kA}`);
+    const aggressorOf = new Map();
+    const kingdomsAtWar = (kA, kB) => ai.villages.some((va) => va.kingdomId === kA &&
+        ai.villages.some((vb) => vb.kingdomId === kB && va.isAtWarWith(vb.id)));
+    const raceOfKingdom = (k) => (ai.villageMap.get(k)?.kingdomId === k ? ai.villageMap.get(k) : ai.villages.find((v) => v.kingdomId === k))?.race ?? '?';
+    const setKingdomRelation = ai._setKingdomRelation.bind(ai);
+    ai._setKingdomRelation = (kA, kB, status) => {
+        if (kA !== kB) {
+            const was = kingdomsAtWar(kA, kB);
+            if (status === 'war' && !was) {
+                inc(R.wars.declaredByRace, raceOfKingdom(kA));
+                aggressorOf.set(pairKey(kA, kB), kA);
+            } else if (status === 'peace' && was) {
+                R.wars.peaces++;
+                inc(R.wars.peacesByRacePair, [raceOfKingdom(kA), raceOfKingdom(kB)].sort().join('/'));
+            }
+        }
+        return setKingdomRelation(kA, kB, status);
+    };
     // ---- campaigns
     const setCampaign = ai.campaigns.set.bind(ai.campaigns);
     ai.campaigns.set = (id, camp) => {
@@ -110,6 +133,9 @@ export function runSeed({ seed, years, preset = 'continents' }) {
             inc(R.campaigns.byKind, kind);
             inc(R.campaigns.byAttackerRace, a?.race ?? '?');
             inc(R.campaigns.byRacePair, `${a?.race ?? '?'}->${t?.race ?? '?'}`);
+            // Launched by the kingdom that declared this war (aggressor) or by the side defending.
+            const agg = a && t ? aggressorOf.get(pairKey(a.kingdomId, t.kingdomId)) : undefined;
+            if (agg === a?.kingdomId) inc(R.campaigns.byAggressorRace, a.race);
         }
         return setCampaign(id, camp);
     };
@@ -292,7 +318,23 @@ export function mergeRuns(runs) {
         byRacePair: sumObj(runs, (r) => r.campaigns.byRacePair),
         outcomes: sumObj(runs, (r) => r.campaigns.outcomes),
     };
+    S.campaigns.byAggressorRace = sumObj(runs, (r) => r.campaigns.byAggressorRace);
+    // Share of campaigns (raids included, and without them) launched by non-orc villages, and of all
+    // campaigns those launched by a non-orc kingdom that declared the war.
+    const all = Object.values(S.campaigns.byAttackerRace).reduce((n, x) => n + x, 0);
+    const orc = S.campaigns.byAttackerRace.orc || 0;
+    const raids = S.campaigns.byKind.raid || 0;
+    const aggNonOrc = Object.entries(S.campaigns.byAggressorRace).reduce((n, [r, x]) => n + (r === 'orc' ? 0 : x), 0);
+    S.campaigns.nonOrcShare = round((all - orc) / Math.max(1, all), 3);
+    S.campaigns.nonOrcShareNoRaids = round((all - orc) / Math.max(1, all - raids), 3); // raids are orc-only
+    S.campaigns.nonOrcAggressorShare = round(aggNonOrc / Math.max(1, all), 3);
+    S.wars = {
+        declaredByRace: sumObj(runs, (r) => r.wars?.declaredByRace),
+        peaces: runs.reduce((n, r) => n + (r.wars?.peaces ?? 0), 0),
+        peacesByRacePair: sumObj(runs, (r) => r.wars?.peacesByRacePair),
+    };
     S.conquests = { annex: sumObj(runs, (r) => r.conquests.annex), province: sumObj(runs, (r) => r.conquests.province) };
+    S.conquests.victimsT3plus = ['T3', 'T4', 'T5', 'T6'].reduce((n, e) => n + (S.conquests.annex[e] || 0) + (S.conquests.province[e] || 0), 0);
 
     // war<->peace flips: per race pair (summed over seeds, scaled to 100 years — the scratch baseline's
     // unit) and per village pair per 100 years (flips / village-pair-years).
@@ -366,7 +408,9 @@ export function formatSummary(S) {
     L.push(`first era year (median): ${Object.entries(S.firstEraYearMedian).map(([k, v]) => `${k} ${v ?? '-'}`).join('  ')}`);
     L.push(`villages reaching T6 per seed: ${S.villagesReachingT6.join(',')}`);
     L.push(`campaigns by attacker: ${JSON.stringify(S.campaigns.byAttackerRace)}  kinds: ${JSON.stringify(S.campaigns.byKind)}`);
-    L.push(`conquests annex by victim era: ${JSON.stringify(S.conquests.annex)}  province: ${JSON.stringify(S.conquests.province)}`);
+    L.push(`campaign shares: non-orc ${S.campaigns.nonOrcShare} (without raids ${S.campaigns.nonOrcShareNoRaids}), by a non-orc aggressor ${S.campaigns.nonOrcAggressorShare}`);
+    L.push(`kingdom wars declared by race: ${JSON.stringify(S.wars.declaredByRace)}  peaces made: ${S.wars.peaces} ${JSON.stringify(S.wars.peacesByRacePair)}`);
+    L.push(`conquests annex by victim era: ${JSON.stringify(S.conquests.annex)}  province: ${JSON.stringify(S.conquests.province)}  (T3+ victims ${S.conquests.victimsT3plus})`);
     L.push(`diplomacy: ${Object.entries(S.keyEvents).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     L.push(`war<->peace flips: total ${S.flips.total}, ${S.flips.perVillagePairPer100y} per village pair per 100 y; to-war per 100 y by race pair: ${JSON.stringify(S.flips.per100yByRacePair)}`);
     return L.join('\n');

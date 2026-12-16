@@ -24,7 +24,9 @@ export default function register(test) {
             assert.ok(k in S, `summary.${k}`);
         }
         for (const k of ['peace', 'peaceRejected', 'tribute', 'royalMarriage', 'confederation', 'rebellion', 'coup']) assert.ok(k in S.keyEvents, `keyEvents.${k}`);
-        for (const k of ['byAttackerRace', 'byKind', 'outcomes']) assert.ok(k in S.campaigns, `campaigns.${k}`);
+        for (const k of ['byAttackerRace', 'byKind', 'outcomes', 'byAggressorRace', 'nonOrcShare', 'nonOrcShareNoRaids', 'nonOrcAggressorShare']) assert.ok(k in S.campaigns, `campaigns.${k}`);
+        for (const k of ['declaredByRace', 'peaces', 'peacesByRacePair']) assert.ok(k in S.wars, `wars.${k}`);
+        assert.ok('victimsT3plus' in S.conquests);
         for (const k of ['annex', 'province']) assert.ok(k in S.conquests, `conquests.${k}`);
         for (const k of ['T2', 'T3', 'T4', 'T5', 'T6']) assert.ok(k in S.firstEraYear, `firstEraYear.${k}`);
         assert.ok('perVillagePairPer100y' in S.flips && 'per100yByRacePair' in S.flips);
