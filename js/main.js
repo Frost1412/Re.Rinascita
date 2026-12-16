@@ -6,12 +6,12 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=32.0';
+import { Engine } from './engine.js?v=33.0';
 import { SaveManager } from './saveManager.js?v=32.0';
 import { I18n } from './i18n.js?v=32.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon, eventIcon } from './icons.js?v=10.0';
-import { mountTitleScreen } from './title/titleScreen.js?v=27.0';
+import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 
@@ -1528,12 +1528,8 @@ function init() {
         }
     }, 60000);
 
-    // Ensure Canvas Vietnamese labels re-render crisply once web fonts finish loading
-    if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => {
-            engine.world.needsFullRedraw = true;
-        });
-    }
+    // Web fonts need no terrain invalidation: the baked terrain chunks hold no text, and every canvas
+    // label (village names, tags, vessel crews) is drawn each frame with the current font.
 
     engine.start();
     window.reRinascita = engine;
