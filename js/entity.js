@@ -17,8 +17,9 @@ import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_
 import { simRandom, nextSimId } from './simContext.js';
 import {
     MacroAction, profileFor, encodeState, bucketHp, bucketHunger, selectAction, bestAllowedScore, tdUpdate, rewardTotal,
-    createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, RL_FREE_WILL_ERA,
+    createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, RL_FREE_WILL_ERA, buildFeatureVec12,
 } from './rlBrain.js';
+import { mlpWeightsFor, predictMlpLogits } from './rlMlp.js';
 
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
 export const CRITICAL_HUNGER = 85;
@@ -31,6 +32,9 @@ const RL_WINDOW_JITTER = 2;
 const RL_INTERRUPT_HP_DROP = 0.18;
 /** Civic reward counted per window (a busy repair crew would otherwise farm it). */
 const RL_CIVIC_WINDOW_CAP = 3;
+/** Scratch for the MLP prior: filled and consumed within one citizen's decision. */
+const _rlFeat = new Float32Array(12);
+const _rlLogits = new Float32Array(9);
 const RL_WORK_ACTIONS = new Set([MacroAction.FORAGE_SAFE, MacroAction.HUNT_HIGH_REWARD, MacroAction.BUILD_INFRA, MacroAction.SELF_PURSUIT]);
 /** Seconds of trying to move without progress before a citizen's route is re-planned. */
 const NO_PROGRESS_REPLAN = 3;
@@ -1017,7 +1021,7 @@ export class Entity {
                 dHunger: (this.hunger - rl.hungerAtEval) / 100,
                 critical: hpR < 0.25 || this.hunger > 85,
                 civic: Math.min(rl.civic, RL_CIVIC_WINDOW_CAP),
-                intrinsic: this._rlIntrinsic(),
+                intrinsic: (rl.intrinsic = this._rlIntrinsic()),
             }, era);
             tdUpdate(rl.personalQ, village.rlCulture, rl.lastState, rl.lastAction, r, bestAllowedScore(ctx), rl.lastScore, prof, village.rlTransferRate?.(ai.world?.tickCount ?? 0) ?? 0.25);
         }
@@ -1105,6 +1109,29 @@ export class Entity {
             state: 0,
         };
         ctx.state = encodeState({ hp: bucketHp(hpR), hunger: bucketHunger(this.hunger), threat, urgency, decreeFit: ctx.decreeFit });
+        if (prof.wMlp > 0 && mlpWeightsFor(era)) {
+            const pop = Math.max(1, village.population ?? 1);
+            const res = village.resources;
+            buildFeatureVec12({
+                hpRatio: hpR,
+                hunger: this.hunger,
+                threat,
+                nearestThreatDist: foe ? dist(this.x, this.y, foe.x, foe.y) : Infinity,
+                vision: prof.vision,
+                food: res.food,
+                foodTarget: Math.max(20, pop * 6),
+                materials: (res.wood ?? 0) + (res.stone ?? 0),
+                materialTarget: Math.max(40, pop * 8),
+                danger: ai.dangerAt ? ai.dangerAt(this.x, this.y, this.isFireImmune()) : 0,
+                era,
+                personality: this.personality,
+                decreeFit: ctx.decreeFit,
+                betaSelf: prof.betaSelf,
+                mastery: village.rlCulture?.avgMastery ?? 0,
+            }, _rlFeat);
+            predictMlpLogits(_rlFeat, era, _rlLogits);
+            ctx.mlp = _rlLogits;
+        }
         return { ctx, threatId: foe ? foe.id : null };
     }
 
