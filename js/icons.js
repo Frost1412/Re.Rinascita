@@ -364,3 +364,82 @@ export function getIcon(name) {
     if (url) return `<img class="px-icon" src="${url}" alt="" draggable="false">`;
     return ICONS[name] || ICONS.inspect;
 }
+
+/**
+ * Event feed: every 'event.*' i18n key -> the icon id shown beside its popup. Twelve event_* groups
+ * are authored for the feed; the rest reuse the matching tool / HUD / spawn icon.
+ */
+export const EVENT_ICON_GROUPS = Object.freeze({
+    // conflict
+    'event.war': 'event_war',
+    'event.coup': 'event_war',
+    'event.conquest': 'event_war',
+    'event.peaceRejected': 'event_war',
+    'event.mobilize': 'war',
+    'event.tacticLaunch': 'war',
+    'event.defenseDoctrine': 'laws',
+    'event.rebellion': 'event_raid',
+    'event.raidLaunch': 'event_raid',
+    'event.raidHome': 'event_raid',
+    'event.navalAssault': 'event_naval',
+    'event.monsterDefense': 'event_monster',
+    'event.annexed': 'map_realms',
+    // peace & diplomacy
+    'event.peace': 'event_peace',
+    'event.crisisPact': 'event_diplomacy',
+    'event.confederation': 'event_diplomacy',
+    'event.royalMarriage': 'event_diplomacy',
+    'event.aidShipment': 'event_diplomacy',
+    // rulers
+    'event.blessed': 'tab_blessings',
+    'event.succession': 'crown',
+    'event.goldenRuler': 'crown',
+    'event.weakRuler': 'crown',
+    'event.rulerDied': 'event_death',
+    'event.stateFuneral': 'event_death',
+    // trade & economy
+    'event.trade': 'event_trade',
+    'event.caravan': 'event_trade',
+    'event.marketDay': 'event_trade',
+    'event.tribute': 'event_trade',
+    'event.oreVein': 'res:iron',
+    'event.ranchHarvest': 'res:wheat',
+    'event.huntSuccess': 'spawn:deer',
+    'event.breeding': 'spawn:sheep',
+    // people & settlements
+    'event.birth': 'event_birth',
+    'event.marriage': 'event_festival',
+    'event.festival': 'event_festival',
+    'event.village': 'village',
+    'event.colonize': 'village',
+    'event.homeland': 'village',
+    'event.alliedBuild': 'village',
+    'event.exodus': 'event_disaster',
+    'event.ruin': 'event_disaster',
+    // sea
+    'event.boats': 'event_naval',
+    'event.expedition': 'event_naval',
+    'event.shipwreck': 'event_naval',
+    'event.canal': 'event_naval',
+    // knowledge & relics
+    'event.tech': 'event_tech',
+    'event.age': 'event_tech',
+    'event.relic': 'event_relic',
+    'event.relicInherit': 'event_relic',
+    // world & nature
+    'event.seasonCycle': 'map_seasons',
+    'event.groveSinging': 'event_nature',
+    'event.replant': 'event_nature',
+    'event.mountainPass': 'mountain',
+    'event.scoutReport': 'target',
+    // cataclysms & visitors
+    'event.nuke': 'nuke',
+    'event.phoenixRebirth': 'spawn:phoenix',
+    'event.crabzilla': 'crabzilla',
+    'event.ufo': 'ufo',
+});
+
+/** Icon markup for an event-feed entry (unknown keys get the blessings star). */
+export function eventIcon(textKey) {
+    return getIcon(EVENT_ICON_GROUPS[textKey] ?? 'tab_blessings');
+}

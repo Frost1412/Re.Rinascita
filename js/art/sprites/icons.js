@@ -4,7 +4,8 @@
  *
  * Sources: spawn icons are the in-game sprites (creatures: east idle frame; people: south idle),
  * shrunk by box-filter halving until they fit. Everything else is an authored recipe registered
- * through registerIconRecipe(id, (g: PixelGrid) => void), drawn on a 32x32 grid.
+ * through registerIconRecipe(id, (g: PixelGrid) => void), drawn on a 32x32 grid; the built-in set
+ * lives in ./iconRecipes.js (a plain id -> draw table, registered below, so there is no import cycle).
  */
 import { PixelGrid } from '../pixelKit.js';
 import { compileSprite, downsamplePixels } from '../spriteCompiler.js';
@@ -12,6 +13,7 @@ import { compileCreature, CREATURE_IDS } from './creatures.js';
 import { compilePerson, PERSON_RACES } from './people.js';
 import { iconLook } from '../../render/characterSprites.js';
 import { TOOLS } from '../../config.js';
+import { ICON_RECIPES } from './iconRecipes.js';
 
 export const ICON_SIZE = 32;
 const FIT = ICON_SIZE - 2; // content must fit in 30px
@@ -35,6 +37,7 @@ function addId(id) {
 for (const id of CREATURE_IDS) addId(`spawn:${id}`);
 for (const r of PERSON_RACES) addId(`spawn:${r}`);
 addId('crabzilla');
+for (const [id, draw] of Object.entries(ICON_RECIPES)) registerIconRecipe(id, draw);
 
 const swatchOf = (id) => TOOLS.find((t) => t.id === id)?.swatch ?? '#ffd166';
 
