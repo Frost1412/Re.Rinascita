@@ -3253,6 +3253,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./rlBrain.mjs')).default(test);
 (await import('./rlCitizen.mjs')).default(test);
 (await import('./rlCitizen.mjs')).registerTask4(test);
+(await import('./rlCitizen.mjs')).registerTask6(test);
 (await import('./rlSave.mjs')).default(test);
 (await import('./rlTelemetry.mjs')).default(test);
 

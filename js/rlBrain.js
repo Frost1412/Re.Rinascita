@@ -67,6 +67,23 @@ export function encodeState({ hp, hunger, threat, urgency, decreeFit }) {
     return (((hp * 3 + hunger) * 4 + threat) * 3 + urgency) * 2 + decreeFit;
 }
 
+/** Era from which a citizen may refuse a decree that clashes with its personality (spec §4, T5–T6). */
+export const RL_FREE_WILL_ERA = 5;
+/** Decrees each personality finds unbearable (decreeFit 0 from RL_FREE_WILL_ERA). */
+const DECREE_CLASH = Object.freeze({
+    pacifist: Object.freeze(['total_war', 'prepare_war']),
+    lazy: Object.freeze(['expand_realm', 'golden_renaissance']),
+    coward: Object.freeze(['total_war', 'crisis_defense']),
+    explorer: Object.freeze(['survive_famine']),
+    greedy: Object.freeze(['survive_famine']),
+});
+
+/** 1 when the decree sits fine with the personality, 0 when it clashes — always 1 before T5. */
+export function decreeFitFor(personality, decree, era) {
+    if (era < RL_FREE_WILL_ERA) return 1;
+    return DECREE_CLASH[personality]?.includes(decree) ? 0 : 1;
+}
+
 const PERSONALITY_DRIVE = Object.freeze({
     berserker: 1, brave: 0.8, cruel: 0.7, explorer: 0.6, ambitious: 0.5, greedy: 0.4, paranoid: 0.2, diligent: 0.1,
     scholar: 0, mystic: 0, charismatic: -0.1, guardian: -0.2, lazy: -0.3, coward: -0.6, kind: -0.6, pacifist: -0.9,
@@ -135,6 +152,10 @@ export function computeBiologicalBias(c, a) {
             break;
         case MacroAction.ENGAGE_COMBAT:
             b = threat === 1 ? 0.4 : 0;
+            break;
+        case MacroAction.SELF_PURSUIT:
+            // An unbearable decree tempts a free-willed citizen to go its own way.
+            b = c.era >= RL_FREE_WILL_ERA && c.decreeFit === 0 ? 0.3 : 0;
             break;
         default:
             b = 0;
@@ -316,7 +337,7 @@ export function createEntityBrain() {
     return {
         personalQ: new Map(), lastState: -1, lastAction: -1, lastScore: 0, evalTimer: 0, action: -1,
         lastSource: 'instinct', insightFlash: 0, insightType: null, cultureShare: -1,
-        hpAtEval: 1, hungerAtEval: 0, prevHpRatio: 1, civic: 0, intrinsic: 0, kills: 0, studied: false, provoked: false, decisions: 0,
+        hpAtEval: 1, hungerAtEval: 0, prevHpRatio: 1, civic: 0, intrinsic: 0, kills: 0, studied: false, provoked: false, decisions: 0, defying: false,
     };
 }
 

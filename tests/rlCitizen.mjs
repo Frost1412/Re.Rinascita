@@ -10,7 +10,7 @@ import { RaceId } from '../js/race.js';
 import { Village } from '../js/village.js';
 import { Building, BuildingType, occupyFootprint } from '../js/building.js';
 import { setSimRandomOverride } from '../js/simContext.js';
-import { MacroAction, createCulturalBrain, createEntityBrain, inheritCulture } from '../js/rlBrain.js';
+import { MacroAction, createCulturalBrain, createEntityBrain, decreeFitFor, inheritCulture } from '../js/rlBrain.js';
 
 function flatWorld(size = 50) {
     const w = new World(size, size, 16);
@@ -280,5 +280,61 @@ export function registerTask4(test) {
             assert.equal(v.rlCulture.lessonsLearned, 0, `era ${era} oldAge ${oldAge}`);
             assert.equal(v.rlCulture.qTable.some((x) => x !== 0), false);
         }
+    });
+}
+
+// ---- Task 6: free will at T5–T6 ----
+export function registerTask6(test) {
+    test('RL free will: decreeFit is 0 only when the decree clashes with personality, and only from T5', () => {
+        assert.equal(decreeFitFor('pacifist', 'total_war', 6), 0);
+        assert.equal(decreeFitFor('pacifist', 'prepare_war', 5), 0);
+        assert.equal(decreeFitFor('pacifist', 'prepare_war', 4), 1, 'T4 obeys');
+        assert.equal(decreeFitFor('pacifist', 'expand_realm', 6), 1);
+        assert.equal(decreeFitFor('lazy', 'expand_realm', 6), 0);
+        assert.equal(decreeFitFor('lazy', 'golden_renaissance', 6), 0);
+        assert.equal(decreeFitFor('coward', 'total_war', 6), 0);
+        assert.equal(decreeFitFor('coward', 'crisis_defense', 6), 0);
+        assert.equal(decreeFitFor('explorer', 'survive_famine', 6), 0);
+        assert.equal(decreeFitFor('greedy', 'survive_famine', 6), 0);
+        assert.equal(decreeFitFor('brave', 'total_war', 6), 1);
+        assert.equal(decreeFitFor(null, 'total_war', 6), 1);
+    });
+
+    /** A citizen whose own experience strongly favours SELF_PURSUIT, under `decree`, until it decides. */
+    const selfWiller = (era, decree, underAttack = false) => withRandom(() => {
+        const { w, ai } = flatWorld();
+        const v = addVillage(ai, new Village(RaceId.HUMAN, 20, 20, w), era);
+        v.activeDecree = decree;
+        v.blackboard.underAttack = underAttack;
+        const e = citizen(ai, 22, 23, v, 'farmer');
+        e.personality = 'pacifist';
+        for (let s = 0; s < 216; s++) e.rl.personalQ.set(s * 9 + MacroAction.SELF_PURSUIT, 40);
+        v.taskBoard = [{ id: 1, kind: 'farm', x: 24, y: 26, priority: 30, assigneeId: null, resourceType: 'food' }];
+        run(ai, [e], 12, () => {
+            v.activeDecree = decree;
+            v.blackboard.underAttack = underAttack;
+        });
+        return { e, v };
+    }, lcg(11));
+
+    test('RL free will: a T6 pacifist under total war defies the task board; a T4 one does not', () => {
+        const t6 = selfWiller(6, 'total_war');
+        assert.equal(t6.e.rl.action, MacroAction.SELF_PURSUIT);
+        assert.ok(t6.v.rlCulture.defianceCount >= 1, `defiance ${t6.v.rlCulture.defianceCount}`);
+        assert.equal(t6.e.rl.defying, true);
+        assert.equal(t6.e.rl.insightType, 'self');
+        assert.notEqual(t6.v.taskBoard[0].assigneeId, t6.e.id, 'a defiant citizen takes no board job');
+
+        const t4 = selfWiller(4, 'total_war');
+        assert.equal(t4.v.rlCulture.defianceCount, 0, 'T4 never defies');
+        assert.equal(t4.e.rl.defying, false);
+        const t6ok = selfWiller(6, 'expand_realm');
+        assert.equal(t6ok.v.rlCulture.defianceCount, 0, 'no clash, no defiance');
+    });
+
+    test('RL free will: SELF_PURSUIT is masked while the village is under attack', () => {
+        const { e, v } = selfWiller(6, 'total_war', true);
+        assert.notEqual(e.rl.action, MacroAction.SELF_PURSUIT);
+        assert.equal(v.rlCulture.defianceCount, 0);
     });
 }

@@ -17,7 +17,7 @@ import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_
 import { simRandom, nextSimId } from './simContext.js';
 import {
     MacroAction, profileFor, encodeState, bucketHp, bucketHunger, selectAction, bestAllowedScore, tdUpdate, rewardTotal,
-    createEntityBrain, INTENT_JOB_KINDS,
+    createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, RL_FREE_WILL_ERA,
 } from './rlBrain.js';
 
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
@@ -833,6 +833,21 @@ export class Entity {
     }
 
     /** v23.0 Personal Free-Will Autonomy: lets citizens stroll, date spouses, hunt, visit culture sites or walk frontiers! */
+    /** T4 SELF_PURSUIT: a stroll to the market, tavern or harbor to trade gossip and goods. */
+    _rlTradeStroll(ai, village) {
+        const w = ai.world;
+        const spots = village.buildings.filter((b) =>
+            b.constructed && !b.ruined && (b.type === BuildingType.MARKET || b.type === BuildingType.TAVERN || b.type === BuildingType.HARBOR));
+        if (spots.length === 0) return false;
+        const pick = spots[Math.floor(simRandom() * spots.length)];
+        const ring = buildingRingPoint(pick, (this.id * 1.61803) % (Math.PI * 2), 0.9);
+        if (!isTileWalkable(w, Math.floor(ring.x), Math.floor(ring.y), this.isFireImmune(), false) || !this._walkTo(ai, ring.x, ring.y)) return false;
+        this.memory.intent = 'trade_stroll';
+        this.memory.intentReason = `Trading at ${pick.type}`;
+        this.stateTimer = 3.2 + simRandom() * 2.0;
+        return true;
+    }
+
     _chooseFreeWillActivity(ai, village) {
         const w = ai.world;
         const urbanR = village.getUrbanRadius ? village.getUrbanRadius() : 14;
@@ -1013,6 +1028,12 @@ export class Entity {
         rl.lastSource = pick.source;
         rl.action = pick.action;
         rl.decisions++;
+        // T5–T6 controlled defiance: chasing its own goal under a decree it cannot bear.
+        rl.defying = pick.action === MacroAction.SELF_PURSUIT && era >= RL_FREE_WILL_ERA && ctx.decreeFit === 0;
+        if (rl.defying) {
+            village.rlCulture.defianceCount++;
+            if (rl.insightFlash <= 0) rl.insightType = 'self';
+        }
         // Provoked: hurt during the window that just closed (an engage then is self-defence).
         rl.provoked = rl.lastState >= 0 && hpR < rl.hpAtEval - 0.02;
         rl.hpAtEval = hpR;
@@ -1069,7 +1090,7 @@ export class Entity {
             hunger: this.hunger,
             threat,
             urgency,
-            decreeFit: 1,
+            decreeFit: decreeFitFor(this.personality, village.activeDecree, era),
             crisis,
             taskBoardEmpty: !openJobs,
             hasConstruction: workSite || Boolean(village.getPendingBlueprint?.()),
@@ -1927,7 +1948,9 @@ export class Entity {
         // revo_v29 SELF_PURSUIT: the citizen's own goal first (scholars / mystics to their books).
         const rlAction = this.rl ? this.rl.action : -1;
         if (rlAction === MacroAction.SELF_PURSUIT && village.activeDecree !== 'crisis_defense' && !village.blackboard?.underAttack) {
-            if (this.personality === 'scholar' || this.personality === 'mystic') {
+            const freeWill = (village.techLevel ?? 1) >= RL_FREE_WILL_ERA;
+            // T4 opens only study and a stroll to trade; T5–T6 the full personal agenda.
+            if (!freeWill || this.personality === 'scholar' || this.personality === 'mystic') {
                 const study = village.claimJob?.(this, [], ['study']);
                 if (study?.kind === 'study') {
                     this._startSession(dt, ai, village, study);
@@ -1935,7 +1958,18 @@ export class Entity {
                 }
                 if (study) study.assigneeId = null;
             }
-            if (this._chooseFreeWillActivity(ai, village)) return;
+            if (!freeWill) {
+                if (this._rlTradeStroll(ai, village)) return;
+            } else {
+                if (this._chooseFreeWillActivity(ai, village)) return;
+                if (this.rl.defying) {
+                    // Refuses the task board for this window: loiters rather than serve the decree.
+                    this.memory.intent = 'defy';
+                    this.memory.intentReason = 'Refusing the decree';
+                    this.stateTimer = 1.5 + simRandom() * 1.5;
+                    return;
+                }
+            }
         }
 
         // v23.0 Personal Free-Will Autonomy (~35% leisure chance when not in crisis/war so citizens roam freely!)
