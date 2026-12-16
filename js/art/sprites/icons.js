@@ -11,7 +11,7 @@ import { PixelGrid } from '../pixelKit.js';
 import { compileSprite, downsamplePixels } from '../spriteCompiler.js';
 import { compileCreature, CREATURE_IDS } from './creatures.js';
 import { compilePerson, PERSON_RACES } from './people.js';
-import { iconLook } from '../../render/characterSprites.js';
+import { resolvePalette } from '../palettes.js';
 import { TOOLS } from '../../config.js';
 import { ICON_RECIPES } from './iconRecipes.js';
 
@@ -40,6 +40,14 @@ addId('crabzilla');
 for (const [id, draw] of Object.entries(ICON_RECIPES)) registerIconRecipe(id, draw);
 
 const swatchOf = (id) => TOOLS.find((t) => t.id === id)?.swatch ?? '#ffd166';
+
+/** Kingdom ramps resolvePalette knows; other people races borrow the human one (as in-game). */
+const PALETTE_RACES = ['human', 'elf', 'dwarf', 'orc'];
+
+/** Look of a spawn icon: an adult tribal worker of `race` in village colour `color`. */
+function iconLook(race, color) {
+    return { race, era: 'tribal', color, role: 'worker', outfit: 'laborer', age: 'adult', variant: 0, gender: 'm', weapon: null, militia: false };
+}
 
 /** Nearest-neighbour resample by factor s (<1); alpha untouched. */
 function resampleNearest(px, s) {
@@ -89,7 +97,8 @@ function source(id) {
     if (!name) return null;
     if (PERSON_RACES.includes(name)) {
         const look = iconLook(name, swatchOf(id));
-        return compilePerson(look, { anim: 'idle', frame: 0, dir: 's' }, look.base);
+        const base = resolvePalette(PALETTE_RACES.includes(name) ? name : 'human', look.era, look.color);
+        return compilePerson(look, { anim: 'idle', frame: 0, dir: 's' }, base);
     }
     return CREATURE_IDS.includes(name) ? compileCreature(name, 'e', 'idle', 0) : null;
 }
