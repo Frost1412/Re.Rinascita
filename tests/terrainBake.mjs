@@ -2,7 +2,8 @@
 // Registered from runTests.mjs.
 import assert from 'node:assert/strict';
 import { terrainRedrawSet, BakeQueue, tileLayers, BLEND_SHADE } from '../js/render/terrainBake.js';
-import { kindRank, composeTile, paintTexture } from '../js/art/terrainPainter.js';
+import { kindRank, composeTile, paintTexture, edgeMask, shoreDistance } from '../js/art/terrainPainter.js';
+import { waterGlints, surfOffset, surfRing, GLINT_H, lavaCrackPixels } from '../js/render/waterAnim.js';
 
 /** Minimal world: w x h grid of { x, y, kind } tiles with a bounds-checked getTile. */
 function fakeWorld(w, h, kindAt = () => 'grass_summer') {
@@ -110,5 +111,80 @@ export default function register(test) {
         const northRow = (i) => i === 7 || i <= 1;
         const noNorth = tileLayers(w, w.getTile(1, 1), (t) => t.kind, (i) => northRow(i));
         assert.deepEqual(noNorth.map((l) => [l.kind, l.mask]), [['mountain0', 1 << 2]], 'only the east band is left');
+    });
+
+    test('waterAnim: waterGlints is deterministic for the same (x, y, t)', () => {
+        let seen = 0;
+        for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) for (const t of [0, 0.34, 1.01, 2.5, 7.9, 123.4]) {
+            const a = waterGlints(x, y, t), b = waterGlints(x, y, t);
+            assert.deepEqual(a, b, `${x},${y},${t}`);
+            assert.ok(a.length <= 2, '0-2 glints');
+            seen += a.length;
+            // same frame (floor(t*3) % 8) -> same glints
+            assert.deepEqual(waterGlints(x, y, t + 8 / 3), a, 'frame repeats every 8/3 s');
+        }
+        assert.ok(seen > 0, 'some tiles glint');
+    });
+
+    test('waterAnim: every glint lies inside [0, 16) both ways, half-unit rects', () => {
+        for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) for (let f = 0; f < 8; f++) {
+            for (const g of waterGlints(x, y, f / 3 + 0.01)) {
+                assert.ok(g.dx >= 0 && g.dx + g.w <= 16, `x ${JSON.stringify(g)}`);
+                assert.ok(g.dy >= 0 && g.dy + GLINT_H <= 16, `y ${JSON.stringify(g)}`);
+                assert.ok(g.w > 0);
+                for (const v of [g.dx, g.dy, g.w]) assert.equal(v * 2, Math.round(v * 2), 'half-unit grid');
+            }
+        }
+        assert.equal(GLINT_H, 0.5);
+    });
+
+    test('waterAnim: surfOffset is in [0, 2.5] in 0.5 steps and reaches both ends', () => {
+        const seen = new Set();
+        for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) for (let k = 0; k < 60; k++) {
+            const o = surfOffset(x, y, k * 0.137);
+            assert.ok(o >= 0 && o <= 2.5, `${o}`);
+            assert.equal(o * 2, Math.round(o * 2), `${o} is a multiple of 0.5`);
+            seen.add(o);
+        }
+        assert.ok(seen.has(0) && seen.has(2.5));
+    });
+
+    test('waterAnim: shore surf follows the land coverage, never on a covered pixel, inside the tile', () => {
+        const combos = [[1], [4], [1 << 2], [1 | 4], [1 << 1], [1 << 3, 1 << 7], [0b10101], [1, 1 << 2], [255], [0b1010]];
+        for (let m = 1; m < 256; m += 17) combos.push([m]);
+        for (const masks of combos) for (let seed = 0; seed < 4; seed++) {
+            const cover = new Uint8Array(1024);
+            for (const m of masks) { const e = edgeMask(m, seed); for (let i = 0; i < 1024; i++) if (e[i]) cover[i] = 1; }
+            const dist = shoreDistance(masks, seed);
+            assert.equal(dist.length, 1024);
+            let any = 0;
+            for (let o = 0; o <= 2.5; o += 0.5) {
+                const ring = surfRing(dist, o);
+                for (const i of ring) {
+                    assert.ok(i >= 0 && i < 1024, 'inside the 32x32 tile');
+                    assert.equal(cover[i], 0, `masks ${masks} seed ${seed} offset ${o}: pixel ${i} is land`);
+                    assert.equal(dist[i], o * 2 + 1, 'ring sits offset*2+1 texels from the shoreline');
+                    // 4-neighbour of the ring one texel nearer the shore exists (the ring hugs the mask)
+                    const x = i & 31, y = i >> 5;
+                    const nb = [x > 0 && dist[i - 1], x < 31 && dist[i + 1], y > 0 && dist[i - 32], y < 31 && dist[i + 32]];
+                    assert.ok(nb.some((d) => d !== false && d === o * 2), 'adjacent to the previous ring');
+                }
+                any += ring.length;
+            }
+            if (!masks.includes(255)) assert.ok(any > 0, `masks ${masks} seed ${seed}: some surf`);
+        }
+        assert.equal(surfRing(shoreDistance([], 0), 0).length, 0, 'no land, no surf');
+    });
+
+    test('waterAnim: lava crack pulse lights only the texture\'s molten seams', () => {
+        for (let v = 0; v < 4; v++) {
+            const tex = paintTexture('lava', v);
+            const { core, hot } = lavaCrackPixels(tex);
+            assert.ok(core.length > 20 && hot.length > 20, `variant ${v}: cracks found`);
+            assert.ok(core.length + hot.length < 1024 / 2, 'seams, not plates');
+            for (const i of core) assert.deepEqual([tex[i * 4], tex[i * 4 + 1], tex[i * 4 + 2]], [0xff, 0xe0, 0x66]);
+            for (const i of hot) assert.deepEqual([tex[i * 4], tex[i * 4 + 1], tex[i * 4 + 2]], [0xff, 0xa3, 0x1a]);
+        }
+        assert.equal(lavaCrackPixels(paintTexture('sand', 0)).core.length, 0);
     });
 }

@@ -15,7 +15,8 @@ import { worldAtlas, drawAtlasSprite } from './art/spriteAtlas.js';
 import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
 import { BuildingSprites } from './render/buildingSprites.js';
 import { RoadLayer, roadTileCanvas, roadStyle } from './render/roads.js';
-import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace, decoSprite } from './art/terrainPainter.js';
+import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace, decoSprite, familyOf, shoreDistance, paintTexture } from './art/terrainPainter.js';
+import { waterGlints, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels } from './render/waterAnim.js';
 import { toCanvas } from './art/spriteCompiler.js';
 import { terrainRedrawSet, tileLayers, BakeQueue } from './render/terrainBake.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
@@ -35,6 +36,14 @@ const bakeClock = () => performance.now();
 
 /** Below this effective zoom, creature / vessel sprites (32px art at 0.5) use the half-size LOD. */
 const CREATURE_LOD_ZOOM = 1;
+/**
+ * Effective zoom (zoom x dpr) from which water glints and shore surf animate: below it a half-unit
+ * stroke is under 0.75 device px (a faint smear) while the pass would touch most of the world.
+ */
+const WATER_DETAIL_ZOOM = 1.5;
+/** Surf strip cell (px): a 32x32 frame plus a transparent 1-px border, so smoothed sampling never bleeds frames. */
+const SURF_CELL = TEX + 2;
+const isWaterKind = (k) => { const f = familyOf(k); return f === 'deep' || f === 'shallow'; };
 
 export class Renderer {
     /**
@@ -148,6 +157,10 @@ export class Renderer {
         this._decoCanvases = new Map();
         this._cliffCanvases = new Map();
         this._kindOf = (t) => kindForTile(t, this.world.getEffectiveSeason(t));
+        // Shore surf: per tile, the surf strip of its land coverage (null = no land overlay / not water),
+        // set at bake time; strips are shared by (land masks, seed)
+        this._surfOf = new Array(w.width * w.height).fill(null);
+        this._surfStrips = new Map();
         this.bakeQueue = new BakeQueue((i) => this._chunkDistance(i));
     }
 
@@ -283,12 +296,74 @@ export class Renderer {
         // onto this tile, or from below into this tile's own face)
         const selfCliff = this._cliffHeight(tile) > 0;
         const ignore = (i, n) => (i === 7 || i <= 1 ? this._cliffHeight(n) > 0 : i >= 3 && i <= 5 && selfCliff);
-        composeTile(this._kindOf(tile), variant, tileLayers(this.world, tile, this._kindOf, ignore), seed, this._tilePx);
+        const kind = this._kindOf(tile);
+        const layers = tileLayers(this.world, tile, this._kindOf, ignore);
+        composeTile(kind, variant, layers, seed, this._tilePx);
+        this._surfOf[tile.y * this.world.width + tile.x] = isWaterKind(kind) ? this._surfStrip(layers, seed) : null;
         const src = this._tilePx32, dst = this._stage32, SW = this._stage.width;
         let d = ly * TEX * SW + lx * TEX;
         for (let s = 0; s < TEX * TEX; s += TEX, d += SW) {
             for (let k = 0; k < TEX; k++) dst[d + k] = src[s + k];
         }
+    }
+
+    /**
+     * Surf strip of a water tile's land coverage: SURF_FRAMES 32x32 frames side by side, frame k = the
+     * 1-texel surf line k texels out from the land composeTile painted (surfRing over shoreDistance).
+     * Shared by every tile with the same land masks and seed; null when the tile has no land layer.
+     */
+    _surfStrip(layers, seed) {
+        let masks = null;
+        for (let l = 0; l < layers.length; l++) {
+            if (isWaterKind(layers[l].kind)) continue;
+            (masks || (masks = [])).push(layers[l].mask);
+        }
+        if (!masks) return null;
+        masks.sort((a, b) => a - b);
+        const key = `${seed & 3}:${masks.join(',')}`;
+        let strip = this._surfStrips.get(key);
+        if (strip !== undefined) return strip;
+        const dist = shoreDistance(masks, seed);
+        const canvas = document.createElement('canvas');
+        canvas.width = SURF_FRAMES * SURF_CELL;
+        canvas.height = SURF_CELL;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+            const img = ctx.createImageData(canvas.width, canvas.height);
+            for (let k = 0; k < SURF_FRAMES; k++) {
+                const ring = surfRing(dist, k * 0.5);
+                const a = Math.round(SURF_ALPHA[k] * 255);
+                for (let n = 0; n < ring.length; n++) {
+                    const i = ring[n];
+                    const o = (((i >> 5) + 1) * canvas.width + k * SURF_CELL + 1 + (i & 31)) * 4;
+                    img.data[o] = 232; img.data[o + 1] = 249; img.data[o + 2] = 255; img.data[o + 3] = a;
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+        }
+        strip = ctx ? canvas : null;
+        this._surfStrips.set(key, strip);
+        return strip;
+    }
+
+    /** Crack-pulse sprite of a lava texture variant: its core / hot seam pixels in white-hot / gold, else clear. */
+    _lavaGlow(variant) {
+        const cache = this._lavaGlows || (this._lavaGlows = []);
+        let c = cache[variant];
+        if (c) return c;
+        c = document.createElement('canvas');
+        c.width = c.height = TEX;
+        const g = c.getContext('2d');
+        if (g) {
+            const img = g.createImageData(TEX, TEX);
+            const { core, hot } = lavaCrackPixels(paintTexture('lava', variant));
+            const put = (idx, r, gr, b) => { for (const i of idx) img.data.set([r, gr, b, 255], i * 4); };
+            put(hot, 0xff, 0xe0, 0x66);
+            put(core, 0xff, 0xfb, 0xe6);
+            g.putImageData(img, 0, 0);
+        }
+        cache[variant] = c;
+        return c;
     }
 
     /**
@@ -742,85 +817,119 @@ export class Renderer {
         }
     }
 
+    /**
+     * Per-frame water / lava / fire animation over the baked terrain, visible tiles only, no per-tile
+     * allocation: crest glints (frame tables), shore surf (cached strips that follow the
+     * organic shoreline the bake drew), lava crust cracks + ember bubbles, fire, on the 0.5-unit grid.
+     */
     _drawAnimatedOverlays(ctx, elapsedTime) {
-        const ts = this.world.tileSize;
+        const world = this.world;
+        const ts = world.tileSize;
+        const W = world.width;
         const bounds = this.camera.getVisibleBounds();
         const startX = Math.max(0, Math.floor(bounds.left / ts));
-        const endX = Math.min(this.world.width - 1, Math.ceil(bounds.right / ts));
+        const endX = Math.min(W - 1, Math.ceil(bounds.right / ts));
         const startY = Math.max(0, Math.floor(bounds.top / ts));
-        const endY = Math.min(this.world.height - 1, Math.ceil(bounds.bottom / ts));
+        const endY = Math.min(world.height - 1, Math.ceil(bounds.bottom / ts));
+        const blood = world.laws.bloodEffects;
+        // half-unit strokes and 1-texel surf fade to sub-pixel smears when zoomed out: skip them there,
+        // the baked foam still marks every shore
+        const zd = this.camera.zoom * (this.dpr || 1);
+        const detail = zd >= WATER_DETAIL_ZOOM;
+        const surfOf = this._surfOf;
+        if (detail) {
+            // surf strips are 2 texels per world unit, like the terrain chunks: smooth when minified
+            ctx.imageSmoothingEnabled = zd < TERRAIN_RES;
+        }
+        const GLINT = 'rgba(220, 248, 255, 0.38)';
+        ctx.fillStyle = GLINT;
 
-        const shimmerStep = Math.floor(elapsedTime * 2.2);
-        ctx.fillStyle = 'rgba(220, 248, 255, 0.34)';
         for (let y = startY; y <= endY; y++) {
+            const row = world.tiles[y];
             for (let x = startX; x <= endX; x++) {
-                const tile = this.world.tiles[y][x];
-                if (tile.blood > 0 && this.world.laws.bloodEffects) {
+                const tile = row[x];
+                if (tile.blood > 0 && blood) {
                     ctx.fillStyle = tile.blood >= 3 ? 'rgba(110, 12, 22, 0.72)' : tile.blood === 2 ? 'rgba(145, 20, 30, 0.56)' : 'rgba(165, 28, 38, 0.38)';
                     ctx.fillRect(x * ts + 4, y * ts + 8, 4 + tile.blood * 2, 2 + (tile.blood >= 2 ? 2 : 0));
-                    ctx.fillStyle = 'rgba(220, 248, 255, 0.34)';
+                    ctx.fillStyle = GLINT;
                 }
                 if (tile.type === TileType.DEEP_WATER || tile.type === TileType.SHALLOW_WATER) {
-                    if ((x * 7 + y * 13 + shimmerStep) % 19 === 0) {
-                        ctx.fillStyle = 'rgba(220, 248, 255, 0.38)';
-                        ctx.fillRect(x * ts + 3, y * ts + 6, 5, 2);
-                    }
-                    // Breathing animated coastal surf wave lapping against land
-                    if (tile.type === TileType.SHALLOW_WATER) {
-                        const waveShift = Math.round((Math.sin(elapsedTime * 2.6 + x * 0.7 + y * 0.5) + 1) * 1.4);
-                        ctx.fillStyle = 'rgba(232, 249, 255, 0.52)';
-                        if (this.world.getTile(x, y - 1)?.isLand()) ctx.fillRect(x * ts + 1, y * ts + waveShift, ts - 2, 1);
-                        if (this.world.getTile(x, y + 1)?.isLand()) ctx.fillRect(x * ts + 1, y * ts + ts - 1 - waveShift, ts - 2, 1);
-                        if (this.world.getTile(x - 1, y)?.isLand()) ctx.fillRect(x * ts + waveShift, y * ts + 1, 1, ts - 2);
-                        if (this.world.getTile(x + 1, y)?.isLand()) ctx.fillRect(x * ts + ts - 1 - waveShift, y * ts + 1, 1, ts - 2);
+                    if (!detail) continue;
+                    const px = x * ts, py = y * ts;
+                    const strip = surfOf[y * W + x];
+                    if (strip) {
+                        // shore tile: the breathing surf line, never over its land pixels; no glints
+                        const k = surfOffset(x, y, elapsedTime) * 2;
+                        ctx.drawImage(strip, k * SURF_CELL + 1, 1, TEX, TEX, px, py, ts, ts);
+                    } else {
+                        const g = waterGlints(x, y, elapsedTime);
+                        for (let n = 0; n < g.length; n++) ctx.fillRect(px + g[n].dx, py + g[n].dy, g[n].w, GLINT_H);
                     }
                 } else if (tile.type === TileType.ASH && (x * 11 + y * 5) % 9 === 0) {
                     // Subtle drifting wisp of smoke off charred ash ground
                     const rise = (elapsedTime * 8 + x * 3 + y * 7) % 12;
-                    ctx.fillStyle = `rgba(180, 180, 190, ${(0.22 * (1 - rise / 12)).toFixed(2)})`;
+                    ctx.fillStyle = 'rgb(180, 180, 190)';
+                    ctx.globalAlpha = 0.22 * (1 - rise / 12);
                     ctx.fillRect(x * ts + 7 + Math.round(Math.sin(rise * 0.6)), y * ts + 8 - rise, 2, 2);
+                    ctx.globalAlpha = 1;
+                    ctx.fillStyle = GLINT;
                 }
             }
         }
+        if (detail) ctx.imageSmoothingEnabled = false;
 
-        if (this.world.lavaTiles.size > 0) {
-            const pulse = Math.floor(elapsedTime * 5);
-            const glowAlpha = (0.14 + 0.08 * Math.sin(elapsedTime * 3.2)).toFixed(2);
-            for (const tile of this.world.lavaTiles) {
+        if (world.lavaTiles.size > 0) {
+            ctx.imageSmoothingEnabled = zd < TERRAIN_RES;
+            const glowAlpha = 0.14 + 0.08 * Math.sin(elapsedTime * 3.2);
+            for (const tile of world.lavaTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;
                 const px = tile.x * ts;
                 const py = tile.y * ts;
                 // Warm thermal halo pulsing onto adjacent edges
-                ctx.fillStyle = `rgba(255, 110, 20, ${glowAlpha})`;
+                ctx.globalAlpha = glowAlpha;
+                ctx.fillStyle = 'rgb(255, 110, 20)';
                 ctx.fillRect(px - 2, py - 2, ts + 4, ts + 4);
-                const offset = (tile.x * 5 + tile.y * 7 + pulse) % 4;
-                ctx.fillStyle = offset < 2 ? '#fff3b0' : '#ff9f1c';
-                ctx.fillRect(px + 3 + offset, py + 5 + (offset % 2) * 3, 4, 3);
-                // Occasional rising glowing ember bubble
+                // Crust cracks: the texture's own molten seams brighten in a pulse rippling across the flow
+                ctx.globalAlpha = 0.55 * (0.5 + 0.5 * Math.sin(elapsedTime * 3.2 + tile.x * 0.9 + tile.y * 1.3));
+                ctx.drawImage(this._lavaGlow(Math.floor(SeededRandom.hash2D(tile.x, tile.y, 17) * TEXTURE_VARIANTS)), px, py, ts, ts);
+                // Occasional rising ember bubble: a 1-unit glow with a half-unit hot core
                 if ((tile.x * 3 + tile.y * 11) % 3 === 0) {
                     const lift = (elapsedTime * 10 + tile.x * 5 + tile.y) % 10;
-                    ctx.fillStyle = `rgba(255, 224, 102, ${(0.85 * (1 - lift / 10)).toFixed(2)})`;
-                    ctx.fillRect(px + 6 + Math.round(Math.sin(lift)), py + 6 - lift, 2, 2);
+                    const bx = px + 6.5 + Math.round(Math.sin(lift) * 2) * 0.5;
+                    const by = py + 6 - Math.round(lift * 2) * 0.5;
+                    ctx.globalAlpha = 0.85 * (1 - lift / 10);
+                    ctx.fillStyle = '#ffe066';
+                    ctx.fillRect(bx, by, 1, 1);
+                    ctx.fillStyle = '#fff8dc';
+                    ctx.fillRect(bx, by, 0.5, 0.5);
                 }
             }
+            ctx.globalAlpha = 1;
+            ctx.imageSmoothingEnabled = false;
         }
 
-        if (this.world.burningTiles.size > 0) {
+        if (world.burningTiles.size > 0) {
             const flicker = Math.floor(elapsedTime * 12);
-            for (const tile of this.world.burningTiles) {
+            for (const tile of world.burningTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;
                 const px = tile.x * ts;
                 const py = tile.y * ts;
-                const j = ((tile.x * 3 + tile.y * 5 + flicker) % 3) - 1;
+                const f = tile.x * 3 + tile.y * 5 + flicker;
+                const j = ((f % 5) - 2) * 0.5; // -1..1 in half units
 
                 ctx.fillStyle = PALETTE.SCORCHED;
                 ctx.fillRect(px + 2, py + 10, 12, 5);
                 ctx.fillStyle = PALETTE.FIRE_OUTER;
                 ctx.fillRect(px + 3, py + 4 + j, 10, 9 - j);
+                // flickering half-unit tongue tips above the outer flame
+                ctx.fillRect(px + 4.5 + (f % 2) * 0.5, py + 2.5 + j, 0.5, 1.5);
+                ctx.fillRect(px + 10.5 - (f % 3) * 0.5, py + 3 + j, 0.5, 1);
                 ctx.fillStyle = PALETTE.FIRE_MID;
                 ctx.fillRect(px + 5, py + 5 + j, 6, 7 - j);
+                ctx.fillRect(px + 7.5, py + 4 + j, 1, 1);
                 ctx.fillStyle = PALETTE.FIRE_CORE;
                 ctx.fillRect(px + 6, py + 8, 4, 4);
+                ctx.fillRect(px + 7 + (f % 2) * 0.5, py + 7.5, 1.5, 0.5);
             }
         }
     }

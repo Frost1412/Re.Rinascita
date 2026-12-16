@@ -711,6 +711,36 @@ function foamRing(mask, seed) {
     return r;
 }
 
+/** Farthest shore distance (texels) shoreDistance resolves; beyond it a pixel reads SHORE_FAR. */
+export const SHORE_REACH = 8;
+export const SHORE_FAR = 255;
+
+/**
+ * 4-neighbour distance (texels) from the land a water tile's overlays cover: the union of
+ * edgeMask(mask, seed) over its land layers, exactly the pixels composeTile paints as land.
+ * 0 = covered, 1..SHORE_REACH = water that far from the shoreline, SHORE_FAR = farther or no land.
+ * Only the tile's own pixels count (the seam contract keeps coverage continuous across edges).
+ * @param {number[]} masks - 8-bit neighbour masks of the tile's land layers
+ * @param {number} seed - mask wobble seed (seed & 3)
+ * @returns {Uint8Array} 32*32 distances
+ */
+export function shoreDistance(masks, seed = 0) {
+    const d = new Uint8Array(NPX).fill(SHORE_FAR);
+    for (const mask of masks) {
+        const m = edgeMask(mask, seed);
+        for (let i = 0; i < NPX; i++) if (m[i]) d[i] = 0;
+    }
+    for (let k = 1; k <= SHORE_REACH; k++) {
+        for (let y = 0; y < TEX; y++) for (let x = 0; x < TEX; x++) {
+            const i = y * TEX + x;
+            if (d[i] !== SHORE_FAR) continue;
+            const p = k - 1;
+            if ((x > 0 && d[i - 1] === p) || (x < TEX - 1 && d[i + 1] === p) || (y > 0 && d[i - TEX] === p) || (y < TEX - 1 && d[i + TEX] === p)) d[i] = k;
+        }
+    }
+    return d;
+}
+
 const cover = new Uint8Array(NPX);
 const foamBest = new Uint8Array(NPX);
 
