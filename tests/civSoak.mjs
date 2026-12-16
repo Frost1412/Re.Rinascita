@@ -23,7 +23,14 @@ export default function register(test) {
             'decisionShare', 'forageSafeShareT6', 'followDecreeShareT5', 'cultureCells']) {
             assert.ok(k in S, `summary.${k}`);
         }
-        for (const k of ['peace', 'peaceRejected', 'tribute', 'royalMarriage', 'confederation', 'rebellion', 'coup']) assert.ok(k in S.keyEvents, `keyEvents.${k}`);
+        for (const k of ['peace', 'peaceRejected', 'tribute', 'royalMarriage', 'confederation', 'rebellion', 'coup', 'uprising', 'reform']) assert.ok(k in S.keyEvents, `keyEvents.${k}`);
+        // Internal politics: rebellions + coups + uprisings, government reforms, the fewest villages a
+        // seed ever had, and the population plateau (mean over the run's second half).
+        assert.equal(S.internalStrife, S.keyEvents.rebellion + S.keyEvents.coup + S.keyEvents.uprising);
+        assert.equal(S.reforms, S.keyEvents.reform);
+        assert.equal(S.minVillages.length, 1);
+        assert.ok(S.minVillages[0] > 0 && S.minVillages[0] <= S.timeline[0].villages + 1e-9);
+        assert.ok(S.popPlateau > 0, 'population plateau');
         for (const k of ['byAttackerRace', 'byKind', 'outcomes', 'byAggressorRace', 'nonOrcShare', 'nonOrcShareNoRaids', 'nonOrcAggressorShare']) assert.ok(k in S.campaigns, `campaigns.${k}`);
         for (const k of ['declaredByRace', 'peaces', 'peacesByRacePair']) assert.ok(k in S.wars, `wars.${k}`);
         assert.ok('victimsT3plus' in S.conquests);

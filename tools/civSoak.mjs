@@ -5,8 +5,9 @@
  * 100 citizen-years by era and cause, campaigns and conquests, diplomacy counts, war<->peace relation
  * flips, kingdom-level wars declared (by the declaring kingdom's race) and peaces made, campaigns by
  * attacker race and by side (the war's aggressor or its defender), the citizens' decision sources and decisions per era (share of each macro-action at decision
- * time), the village culture tables' non-zero cells at year 100 (or the last year when shorter), and
- * speed (sim-years per second).
+ * time), the village culture tables' non-zero cells at year 100 (or the last year when shorter), internal
+ * strife (rebellions, coups, uprisings), government reforms, the fewest villages per seed, the population
+ * plateau (mean over the second half) and speed (sim-years per second).
  *
  *   node tools/civSoak.mjs --seeds 11-22 --years 200 [--preset continents] [--jobs N] [--out file.json]
  *
@@ -35,7 +36,8 @@ export const CULTURE_CELLS_YEAR = 100;
 /** Diplomacy / internal-politics events the summary lists explicitly (all events are counted anyway). */
 export const KEY_EVENTS = Object.freeze([
     'event.war', 'event.mobilize', 'event.peace', 'event.peaceRejected', 'event.tribute', 'event.royalMarriage',
-    'event.confederation', 'event.crisisPact', 'event.rebellion', 'event.coup', 'event.conquest', 'event.annexed',
+    'event.confederation', 'event.crisisPact', 'event.rebellion', 'event.coup', 'event.uprising', 'event.reform',
+    'event.conquest', 'event.annexed',
 ]);
 
 const inc = (o, k, n = 1) => {
@@ -307,6 +309,17 @@ export function mergeRuns(runs) {
     S.firstEraYearMedian = Object.fromEntries(Object.entries(S.firstEraYear).map(([k, xs]) => [k, median(xs)]));
     S.villagesReachingT6 = runs.map((r) => Object.values(r.villages).filter((L) => L.t6Year != null).length);
     S.villagesEver = runs.map((r) => Object.keys(r.villages).length);
+    // Internal politics and the realms' resilience: rebellions + coups + uprisings, government reforms,
+    // the fewest villages each seed had in any year, and the population plateau (mean world population
+    // over the second half of the run, averaged over seeds).
+    S.internalStrife = S.keyEvents.rebellion + S.keyEvents.coup + S.keyEvents.uprising;
+    S.reforms = S.keyEvents.reform;
+    S.minVillages = runs.map((r) => Math.min(...r.perYear.map((p) => p.villages)));
+    const plateau = runs.map((r) => {
+        const rows = r.perYear.filter((p) => p.y > r.years / 2);
+        return rows.reduce((n, p) => n + p.pop, 0) / Math.max(1, rows.length);
+    });
+    S.popPlateau = round(plateau.reduce((n, x) => n + x, 0) / Math.max(1, plateau.length), 1);
     S.finalVillages = runs.map((r) => r.finalVillages);
     S.raceExtinct = runs.map((r) => r.raceExtinct.map((x) => `${x.race}@${x.year}`));
 
@@ -420,6 +433,7 @@ export function formatSummary(S) {
     L.push('');
     L.push(`first era year (median): ${Object.entries(S.firstEraYearMedian).map(([k, v]) => `${k} ${v ?? '-'}`).join('  ')}`);
     L.push(`villages reaching T6 per seed: ${S.villagesReachingT6.join(',')}`);
+    L.push(`internal strife (rebellion + coup + uprising): ${S.internalStrife}  reforms: ${S.reforms}  min villages per seed: ${S.minVillages.join(',')}  population plateau: ${S.popPlateau}`);
     L.push(`campaigns by attacker: ${JSON.stringify(S.campaigns.byAttackerRace)}  kinds: ${JSON.stringify(S.campaigns.byKind)}`);
     L.push(`campaign shares: non-orc ${S.campaigns.nonOrcShare} (without raids ${S.campaigns.nonOrcShareNoRaids}), by a non-orc aggressor ${S.campaigns.nonOrcAggressorShare}`);
     L.push(`kingdom wars declared by race: ${JSON.stringify(S.wars.declaredByRace)}  peaces made: ${S.wars.peaces} ${JSON.stringify(S.wars.peacesByRacePair)}`);
