@@ -4,6 +4,9 @@
  * designed specifically for our sunlit fantasy god simulator palette.
  */
 
+import { compileIcon } from './art/sprites/icons.js';
+import { toCanvas } from './art/spriteCompiler.js';
+
 const svg = (body) =>
     `<svg class="px-icon" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">${body}</svg>`;
 
@@ -344,6 +347,20 @@ export const ICONS = Object.freeze({
     target: svg(`<rect x="4" y="3" width="8" height="2" fill="#ffd166"/><rect x="4" y="11" width="8" height="2" fill="#ffd166"/><rect x="3" y="4" width="2" height="8" fill="#ffd166"/><rect x="11" y="4" width="2" height="8" fill="#ffd166"/><rect x="7" y="1" width="2" height="3" fill="#f25f6a"/><rect x="7" y="12" width="2" height="3" fill="#f25f6a"/><rect x="1" y="7" width="3" height="2" fill="#f25f6a"/><rect x="12" y="7" width="3" height="2" fill="#f25f6a"/><rect x="7" y="7" width="2" height="2" fill="#ffffff"/>`),
 });
 
+const urls = new Map();
+
+/** Data URL of the 32px icon (browser only), cached per id; null without a DOM or a compiled icon. */
+export function iconDataUrl(id) {
+    if (typeof document === 'undefined') return null;
+    if (urls.has(id)) return urls.get(id);
+    const px = compileIcon(id);
+    const url = px ? toCanvas(px).toDataURL() : null;
+    urls.set(id, url);
+    return url;
+}
+
 export function getIcon(name) {
+    const url = iconDataUrl(name);
+    if (url) return `<img class="px-icon" src="${url}" alt="" draggable="false">`;
     return ICONS[name] || ICONS.inspect;
 }

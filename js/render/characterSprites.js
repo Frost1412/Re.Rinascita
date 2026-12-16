@@ -161,6 +161,11 @@ function internLook(l) {
     return hit;
 }
 
+/** Look for a toolbar icon: an adult tribal worker of `race` in village colour `color`. */
+export function iconLook(race, color) {
+    return internLook({ race, era: 'tribal', color, role: 'worker', outfit: 'laborer', age: 'adult', variant: 0, gender: 'm', weapon: null, militia: false });
+}
+
 /** Appearance of an entity (cached on the entity, refreshed every ~32 frames). */
 export function lookForEntity(e, ai) {
     const v = e.villageId !== null && e.villageId !== undefined ? ai?.getVillage?.(e.villageId) : null;

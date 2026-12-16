@@ -1167,8 +1167,16 @@ kbd,
 }
 
 .tool-icon .px-icon {
-    width: 24px;
-    height: 24px;
+    width: 32px;
+    height: 32px;
+    image-rendering: pixelated;
+}
+
+/* Small slots show the 32px art scaled down: smooth, not nearest-neighbour. */
+.dock-tab img.px-icon,
+.mode-btn img.px-icon,
+.mini-stat img.px-icon {
+    image-rendering: auto;
 }
 
 /* Brush sizes: labelled buttons, [ / ] step through them */
