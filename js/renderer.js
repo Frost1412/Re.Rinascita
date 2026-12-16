@@ -776,7 +776,7 @@ export class Renderer {
 
     /**
      * Collects the handcrafted pixel landmarks across ALL biomes into the world pass
-     * (atlas sprites from js/art/sprites/nature.js, pixel-exact ports of the old fillRect props):
+     * (atlas sprites from js/art/sprites/nature.js, 32px PixelGrid recipes at scale 0.5):
      * - Forest: Pine, Broad Oak, Cypress, seasonal Cherry / Maple / Snow Pine, Berry Bushes, logs
      * - Sand: Coastal Palm Trees & Saguaro cacti
      * - Grass: Reeds, Willows, flowering Shrubs & ancient ruin pillars
@@ -795,8 +795,8 @@ export class Renderer {
         const windBase = elapsedTime * 1.9;
         const cache = this.natureSprites;
         const N = NATURE_ID;
-        // 16px sprites: switch to the half-scale LOD once a sprite pixel is under half a screen pixel
-        const lod = this.camera.zoom < 0.5;
+        // 32px art (scale 0.5): same half-size LOD threshold as creatures
+        const lod = this.camera.zoom < CREATURE_LOD_ZOOM;
         const bset = this._buildingTiles;
         const W = world.width;
         const area = W * world.height;
@@ -837,7 +837,7 @@ export class Renderer {
                 // Depth key: the tile's centre row (an entity standing on this tile, at its centre,
                 // draws in front of the prop; one standing behind it is covered by the canopy)
                 const baseY = y * ts + 8;
-                // Gentle wind sway on canopy (trunk stays anchored!)
+                // Gentle wind sway on canopy, -1/0/+1 sprite px (trunk stays anchored!)
                 const sway = Math.round(Math.sin(windBase + x * 0.45 + y * 0.3) * 0.9);
 
                 if (type === TileType.FOREST) {
