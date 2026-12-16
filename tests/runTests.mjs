@@ -3257,6 +3257,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./rlSave.mjs')).default(test);
 (await import('./rlTelemetry.mjs')).default(test);
 (await import('./rlMlp.mjs')).default(test);
+(await import('./rlSoak.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
