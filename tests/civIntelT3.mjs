@@ -13,7 +13,7 @@ import { SaveManager } from '../js/saveManager.js';
 import { setSimRandomOverride } from '../js/simContext.js';
 import {
     scoutIntel, POWER_GUESS_PER_HEAD, INTEL_STALE_TICKS, TRUCE_TICKS_BY_ERA, FEUD_HEAL_TICKS, TICKS_PER_YEAR,
-    YEARLY_TRIBUTE_SHARE,
+    YEARLY_TRIBUTE_SHARE, DOMINANT_WAR_MARGIN,
 } from '../js/diplomacy.js';
 
 function flatWorld(size = 120) {
@@ -496,6 +496,46 @@ export default function register(test) {
         assert.ok(ai._hasTruce(W.kingdomId, L.kingdomId));
         const keys = eventKeys(w);
         assert.ok(keys.includes('event.peaceCession') && !keys.includes('event.conquest'));
+        assert.deepEqual(ai.checkInvariants(), []);
+    });
+
+    test('T3 peace terms: from T3 a winner with a dominant war score takes a border town before gold', () => {
+        const { w, ai } = flatWorld();
+        ai.aiTick = 5000;
+        const W = addVillage(ai, new Village('dwarf', 20, 20, w), 25);
+        const L = addVillage(ai, new Village('human', 100, 100, w), 14);
+        const border = colonyOf(ai, L, 20, 80, w, 9);
+        W.doctrine = 'expansionist';
+        L.doctrine = 'expansionist';
+        W.techLevel = 3;
+        L.techLevel = 3;
+        border.techLevel = 3;
+        Object.assign(L.resources, { gold: 2000, iron: 0, stone: 0 });
+        atWar(ai, W, L);
+        // Offer level: gold would do for a modest lead; a dominant one wants land.
+        assert.equal(ai._peaceOffer(L, W, 0.3, DOMINANT_WAR_MARGIN - 0.1).kind, 'yearly', 'not dominant: gold');
+        const dominant = ai._peaceOffer(L, W, 0.3, DOMINANT_WAR_MARGIN);
+        assert.equal(dominant.kind, 'cession', 'dominant: a border town first');
+        assert.equal(dominant.town, border);
+        assert.equal(ai._peaceOffer(L, W, 0, DOMINANT_WAR_MARGIN).kind, 'white', 'nothing asked, nothing taken');
+        W.techLevel = 2;
+        assert.notEqual(ai._peaceOffer(L, W, 0.3, 1).kind, 'cession', 'not before T3');
+        W.techLevel = 3;
+        // Through the peace evaluation: a war won on the field ends with the border town ceded.
+        soldiers(ai, W, 8);
+        soldiers(ai, L, 5);
+        const war = ai._warLedger(W.kingdomId, L.kingdomId);
+        war.since = ai.aiTick - 1000;
+        const sW = W.kingdomId < L.kingdomId ? 0 : 1;
+        war.deaths[sW] = 1;
+        war.deaths[1 - sW] = 12;
+        war.score = sW === 0 ? 11 : -11;
+        const goldL = L.resources.gold;
+        withRandom(() => ai._evaluatePeace(), 0.5);
+        assert.equal(W.isAtWarWith(L.id), false, 'peace');
+        assert.equal(border.kingdomId, W.kingdomId, 'the border town is ceded');
+        assert.equal(L.resources.gold, goldL, 'no gold asked');
+        assert.ok(eventKeys(w).includes('event.peaceCession'));
         assert.deepEqual(ai.checkInvariants(), []);
     });
 

@@ -75,6 +75,8 @@ export const LAND_HUNGRY_GOLD_WORTH = 0.6;
 export const YEARLY_TRIBUTE_SHARE = 0.5;
 /** A ceded town lies at most this many tiles further from the winner than the loser's closest town. */
 export const CESSION_BORDER_SLACK = 15;
+/** War margin (_warMargin, -1..1) at which a T3+ winner dominates: it takes a border town before gold. */
+export const DOMINANT_WAR_MARGIN = 0.5;
 /** Truce length by the more advanced side's era (index = era). */
 export const TRUCE_TICKS_BY_ERA = Object.freeze([2000, 1600, 2000, 2400, 2800, 3200, 3600]);
 /** A blood feud ends once a truce between the two kingdoms has held this long. */
@@ -455,7 +457,8 @@ export const DiplomacyMethods = {
      * Peace evaluation (diplomacy cadence), once per war in the ledger. The side behind on war score
      * and strength is the loser; once its exhaustion reaches PEACE_OFFER_EXHAUSTION (a proud blood
      * hegemon that is not collapsing needs PROUD_EXTRA more) it offers the cheapest terms the winner
-     * would take: white peace, a tribute, a yearly tribute for N years, or a border town. The winner's
+     * would take: white peace, a tribute, a yearly tribute for N years, or a border town (first, for a
+     * T3+ winner with a dominant war score). The winner's
      * demand grows with its lead and doctrine and a blood feud, and shrinks with its own exhaustion;
      * nobody makes peace while the winner is taking one of the loser's towns, nor when a winner that
      * is not worn out itself is CRUSHING_BALANCE stronger (it takes everything). Proud winners (blood
@@ -491,7 +494,8 @@ export const DiplomacyMethods = {
             const feud = W.bloodFeuds?.has(L.kingdomId) || L.bloodFeuds?.has(W.kingdomId);
             const docAdj = W.doctrine === 'blood_hegemon' ? 0.1 : W.doctrine === 'diplomatic' ? -0.1 : 0.05;
             const demand = clamp(0.15 + 0.6 * Math.abs(standingA) + docAdj + (feud ? 0.15 : 0) - 0.5 * eW, 0, 1);
-            const offer = this._peaceOffer(L, W, demand);
+            const marginW = this._warMargin(w, W.kingdomId, L.kingdomId);
+            const offer = this._peaceOffer(L, W, demand, marginW);
             const strong = popL >= PROUD_MIN_POP && popW >= PROUD_MIN_POP;
             let refused = !offer;
             if (offer && strong && (feud || W.doctrine === 'blood_hegemon' || L.doctrine === 'blood_hegemon') && offer.kind !== 'cession') {
@@ -513,10 +517,16 @@ export const DiplomacyMethods = {
     /**
      * The cheapest terms loser L can give that meet winner W's demand: { kind, value, ... } or null.
      * Kinds in order: white, tribute (once, the full price), yearly (N payments of
-     * YEARLY_TRIBUTE_SHARE of the price), cession (a border town, when L has more than one).
+     * YEARLY_TRIBUTE_SHARE of the price), cession (a border town, when L has more than one). From
+     * T3 a winner whose war margin (`marginW`, see _warMargin) reaches DOMINANT_WAR_MARGIN wants a
+     * border town before any gold.
      */
-    _peaceOffer(L, W, demand) {
+    _peaceOffer(L, W, demand, marginW = 0) {
         if (demand <= TERM_VALUE.white) return { kind: 'white', value: 0 };
+        if (eraOf(W) >= 3 && marginW >= DOMINANT_WAR_MARGIN) {
+            const town = this._cessionCandidate(L, W);
+            if (town) return { kind: 'cession', value: TERM_VALUE.cession, ...town };
+        }
         // From the third era a conquering realm (hegemon, expansionist) or one whose borders are full
         // wants land: gold is worth less to it.
         const landHungry = eraOf(W) >= 3 && (W.doctrine !== 'diplomatic' || W.isBorderSaturated(this.world));
@@ -567,7 +577,7 @@ export const DiplomacyMethods = {
 
     /**
      * Ends the war between loser L's and winner W's kingdoms on `offer`'s terms, signs a truce (its
-     * length grows with era; a tribute truce carries its terms so it can be renewed and paid yearly)
+     * length grows with era; a tribute truce carries its terms so yearly instalments can be paid)
      * and logs the peace.
      */
     _concludePeace(L, W, offer) {
