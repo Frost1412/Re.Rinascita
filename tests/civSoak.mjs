@@ -3,7 +3,17 @@
 import assert from 'node:assert/strict';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
-import { runSeed, mergeRuns, formatSummary, hookConquests } from '../tools/civSoak.mjs';
+import { runSeed, mergeRuns, formatSummary, hookConquests, hookTreaties } from '../tools/civSoak.mjs';
+
+/** A minimal raw run for mergeRuns. */
+const fakeRun = () => ({
+    seed: 1, years: 1, preset: 'continents', simYearsPerSec: 1, events: {}, eventFirstYear: {}, deaths: {}, deathsOldAge: {}, citizenYears: {},
+    campaigns: { byAttackerRace: {}, byKind: {}, byRacePair: {}, outcomes: {}, byAggressorRace: {} },
+    wars: { declaredByRace: {}, peaces: 0, peacesByRacePair: {} }, conquests: { annex: {}, province: {} }, cessions: {},
+    flips: {}, pairYears: 0, actions: {}, sources: {}, decisions: {}, culture: null,
+    perYear: [{ y: 1, villages: 2, kingdoms: 2, pop: 10, citizens: 10, maxEra: 1, eraCnt: [2, 0, 0, 0, 0, 0], atWar: 0, campaigns: 0 }],
+    villages: {}, raceExtinct: [], finalVillages: 2,
+});
 
 export default function register(test) {
     test('civSoak: 1 seed x 2 years yields a summary with every key counter and restores its hooks', () => {
@@ -45,6 +55,36 @@ export default function register(test) {
         assert.equal(S.cultureCells.year, 2, 'a 2-year run counts the culture at its last year');
         assert.ok(Number.isInteger(S.cultureCells.bySeed[0]), 'culture cells counted');
         assert.match(formatSummary(S), /flips/);
+        // Treaties (civ-intel T5): formed / ended by type and reason, call to arms, betrayals, and the
+        // seeds where each type was ever formed.
+        for (const k of ['formed', 'ended', 'broken', 'expired', 'renewed', 'callToArms', 'betrayals', 'betrayalRate', 'seedsWith', 'seedsWithAll']) {
+            assert.ok(k in S.treaties, `treaties.${k}`);
+        }
+        assert.match(formatSummary(S), /treaties/);
+    });
+
+    test('civSoak: the treaty hooks count formations, renewals, ends by reason and betrayals', () => {
+        const ai = { treaties: new Map(), _endTreaty(key) { this.treaties.delete(key); } };
+        const R = { treaties: null };
+        hookTreaties(ai, R);
+        ai.treaties.set('1:2', { type: 'truce' });
+        ai.treaties.set('1:2', { type: 'truce' }); // same key again: an extension, not a new treaty
+        ai.treaties.set('1:2:nap', { type: 'nap' });
+        ai.treaties.set('1:3:alliance', { type: 'alliance' });
+        ai._endTreaty('1:2:nap', 'betrayal');
+        ai._endTreaty('1:3:alliance', 'expired');
+        ai._endTreaty('1:2', 'default');
+        assert.deepEqual(R.treaties.formed, { truce: 1, nap: 1, alliance: 1 });
+        assert.deepEqual(R.treaties.ended, { nap: { betrayal: 1 }, alliance: { expired: 1 }, truce: { default: 1 } });
+        assert.equal(ai.treaties.size, 0, 'the real _endTreaty still runs');
+        const S = mergeRuns([{ ...fakeRun(), treaties: R.treaties }, { ...fakeRun(), treaties: { formed: { vassal: 1, nap: 2 }, ended: {} } }]);
+        assert.deepEqual(S.treaties.formed, { truce: 1, nap: 3, alliance: 1, vassal: 1 });
+        assert.equal(S.treaties.betrayals, 1);
+        assert.equal(S.treaties.betrayalRate, 0.2, 'betrayals per non-truce treaty formed (1 / 5)');
+        assert.deepEqual(S.treaties.seedsWith, { nap: 2, alliance: 1, marriage: 0, vassal: 1 });
+        assert.equal(S.treaties.seedsWithAll, 0, 'no seed had a NAP, an alliance and a vassalage');
+        assert.deepEqual(S.treaties.broken, { nap: 1, truce: 1 });
+        assert.deepEqual(S.treaties.expired, { alliance: 1 });
     });
 
     test('civSoak: the conquest hook forwards every argument and counts treaty cessions apart', () => {

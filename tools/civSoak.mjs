@@ -7,7 +7,8 @@
  * attacker race and by side (the war's aggressor or its defender), the citizens' decision sources and decisions per era (share of each macro-action at decision
  * time), the village culture tables' non-zero cells at year 100 (or the last year when shorter), internal
  * strife (rebellions, coups, uprisings), government reforms, the fewest villages per seed, the population
- * plateau (mean over the second half) and speed (sim-years per second).
+ * plateau (mean over the second half), treaties (formed / renewed / broken / expired by type, calls to
+ * arms, betrayals, seeds with each type) and speed (sim-years per second).
  *
  *   node tools/civSoak.mjs --seeds 11-22 --years 200 [--preset continents] [--jobs N] [--out file.json]
  *
@@ -73,6 +74,43 @@ export function hookConquests(ai, R) {
         }
         return conquer(v, captor, members, opts);
     };
+}
+
+/** Treaty types a seed's presence is reported for (truces are everywhere). */
+export const TREATY_TYPES_TRACKED = Object.freeze(['nap', 'alliance', 'marriage', 'vassal']);
+/** Ways a treaty can end that count as broken (anything else — expiry, a realm gone — is not). */
+const BROKEN_REASONS = new Set(['betrayal', 'independence', 'lapsed', 'default']);
+
+/**
+ * Counts `ai`'s treaties into R.treaties: { formed: {type: n}, renewed: {type: n}, ended: {type:
+ * {reason: n}} }. A treaty is formed when its key first enters ai.treaties (a later set on the same
+ * key is an extension); it ends through ai._endTreaty(key, reason) (missing before civ-intel T5: then
+ * only formations are counted); ai._renewTreaty(key) counts a renewal.
+ */
+export function hookTreaties(ai, R) {
+    const T = (R.treaties = { formed: {}, renewed: {}, ended: {} });
+    const store = ai.treaties;
+    const set = store.set.bind(store);
+    store.set = (key, t) => {
+        if (!store.has(key)) inc(T.formed, t?.type ?? '?');
+        return set(key, t);
+    };
+    if (typeof ai._endTreaty === 'function') {
+        const end = ai._endTreaty.bind(ai);
+        ai._endTreaty = (key, reason, ...rest) => {
+            const t = store.get(key);
+            if (t) inc2(T.ended, t.type, reason ?? 'other');
+            return end(key, reason, ...rest);
+        };
+    }
+    if (typeof ai._renewTreaty === 'function') {
+        const renew = ai._renewTreaty.bind(ai);
+        ai._renewTreaty = (key, ...rest) => {
+            const t = store.get(key);
+            if (t) inc(T.renewed, t.type);
+            return renew(key, ...rest);
+        };
+    }
 }
 
 /**
@@ -175,6 +213,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         return setRelation.call(this, otherId, status);
     };
     hookConquests(ai, R);
+    hookTreaties(ai, R);
     // ---- decisions: the macro-action each citizen picks, counted when it is picked
     const rlTick = Entity.prototype._rlTick;
     Entity.prototype._rlTick = function soakRlTick(dt, aiSys, village, ...rest) {
@@ -362,6 +401,32 @@ export function mergeRuns(runs) {
     S.cessions = sumObj(runs, (r) => r.cessions);
     S.cessionsT3plus = ['T3', 'T4', 'T5', 'T6'].reduce((n, e) => n + (S.cessions[e] || 0), 0);
 
+    // Treaties: formed / renewed / ended (by type and reason; broken = betrayal, independence, a lapsed
+    // alliance or an unpaid tribute; expired = ran out), calls to arms, betrayals per non-truce treaty
+    // formed, and the seeds where each type was formed at least once (and all of NAP, alliance, vassalage).
+    const ended = sumObj2(runs, (r) => r.treaties?.ended);
+    const broken = {};
+    const expired = {};
+    let betrayals = 0;
+    for (const [type, reasons] of Object.entries(ended)) {
+        for (const [reason, n] of Object.entries(reasons)) {
+            if (reason === 'betrayal') betrayals += n;
+            if (BROKEN_REASONS.has(reason)) inc(broken, type, n);
+            else if (reason === 'expired') inc(expired, type, n);
+        }
+    }
+    const formed = sumObj(runs, (r) => r.treaties?.formed);
+    const formedNonTruce = Object.entries(formed).reduce((n, [type, x]) => n + (type === 'truce' ? 0 : x), 0);
+    const has = (r, type) => (r.treaties?.formed?.[type] ?? 0) > 0;
+    S.treaties = {
+        formed, renewed: sumObj(runs, (r) => r.treaties?.renewed), ended, broken, expired,
+        callToArms: S.events['event.callToArms'] || 0,
+        betrayals,
+        betrayalRate: round(betrayals / Math.max(1, formedNonTruce), 3),
+        seedsWith: Object.fromEntries(TREATY_TYPES_TRACKED.map((type) => [type, runs.filter((r) => has(r, type)).length])),
+        seedsWithAll: runs.filter((r) => ['nap', 'alliance', 'vassal'].every((type) => has(r, type))).length,
+    };
+
     // war<->peace flips: per race pair (summed over seeds, scaled to 100 years — the scratch baseline's
     // unit) and per village pair per 100 years (flips / village-pair-years).
     const flips = sumObj2(runs, (r) => r.flips);
@@ -440,6 +505,9 @@ export function formatSummary(S) {
     L.push(`conquests annex by victim era: ${JSON.stringify(S.conquests.annex)}  province: ${JSON.stringify(S.conquests.province)}  (T3+ victims ${S.conquests.victimsT3plus})`);
     L.push(`towns ceded by treaty by era: ${JSON.stringify(S.cessions)}  (T3+ ${S.cessionsT3plus}; T3+ conquests + cessions ${S.conquests.victimsT3plus + S.cessionsT3plus})`);
     L.push(`diplomacy: ${Object.entries(S.keyEvents).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    const T = S.treaties;
+    L.push(`treaties formed: ${JSON.stringify(T.formed)}  renewed: ${JSON.stringify(T.renewed)}  broken: ${JSON.stringify(T.broken)}  expired: ${JSON.stringify(T.expired)}`);
+    L.push(`treaties: calls to arms ${T.callToArms}, betrayals ${T.betrayals} (${(T.betrayalRate * 100).toFixed(1)}% of non-truce treaties), seeds with ${Object.entries(T.seedsWith).map(([k, v]) => `${k} ${v}`).join(', ')}, with NAP+alliance+vassal ${T.seedsWithAll}`);
     L.push(`war<->peace flips: total ${S.flips.total}, ${S.flips.perVillagePairPer100y} per village pair per 100 y; to-war per 100 y by race pair: ${JSON.stringify(S.flips.per100yByRacePair)}`);
     return L.join('\n');
 }
