@@ -15,6 +15,7 @@ import { Village } from './village.js';
 import { Building, BUILDING_DEFS, BuildingType, getFootprint, syncBuildingTiles } from './building.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
+import { N_STATES, N_ACTIONS, RL_SOURCES as RL_SOURCE_LIST, packSparseInt16, unpackSparseInt16 } from './rlBrain.js';
 import { IdCounters, createSimRng, withSimIds, withSimRng, windAngleForSeed } from './simContext.js';
 
 const STORAGE_KEY = 'worldbox_mini_save_v1';
@@ -26,9 +27,18 @@ const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
  * v5 and older saves (1-tile buildings packed side by side) still load: a building whose new
  * footprint does not fit gets `legacy1x1` and keeps its single tile until destroyed and rebuilt.
  */
-export const SAVE_VERSION = 6;
+/**
+ * v7 (revo_v29): villages carry `rl` (culture Q-table + lessons/defiance/mastery) and citizens carry
+ * `rl` (personal Q + culture share + last decision source), Q values sparse-packed as Int16 (q·256).
+ * Older saves, or a missing/unknown `rl`, load blank brains.
+ */
+export const SAVE_VERSION = 7;
 /** First save version whose building positions are footprint anchors. */
 const FOOTPRINT_SAVE_VERSION = 6;
+/** First save version that stores RL brains. */
+const RL_SAVE_VERSION = 7;
+const RL_BLOCK_VERSION = 1;
+const RL_SOURCES = new Set(RL_SOURCE_LIST);
 
 // Compact integer mapping to keep save files small & fast
 const TYPE_LIST = Object.values(TileType);
@@ -134,6 +144,40 @@ function sanitizeEvents(list, ctx, cap) {
 }
 
 const round2 = (n) => Number((n ?? 0).toFixed(2));
+const nonNegInt = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
+
+/** Valid sparse [idx, q·256, ...] pairs only: in-range integer index, finite Int16 value. */
+function cleanSparse(q, size) {
+    if (!Array.isArray(q)) return [];
+    const out = [];
+    for (let i = 0; i + 1 < q.length; i += 2) {
+        const k = q[i];
+        const v = q[i + 1];
+        if (Number.isInteger(k) && k >= 0 && k < size && Number.isInteger(v) && v >= -32767 && v <= 32767 && v !== 0) out.push(k, v);
+    }
+    return out;
+}
+
+function restoreVillageRl(v, sv, version) {
+    const rl = sv.rl;
+    const c = v.rlCulture;
+    if (!c || version < RL_SAVE_VERSION || !isObj(rl) || rl.v !== RL_BLOCK_VERSION) return;
+    unpackSparseInt16(cleanSparse(rl.q, N_STATES * N_ACTIONS), c.qTable);
+    let visited = 0;
+    for (let i = 0; i < c.qTable.length; i++) if (c.qTable[i] !== 0) visited++;
+    c.visited = visited;
+    c.lessonsLearned = nonNegInt(rl.lessons);
+    c.defianceCount = nonNegInt(rl.defiance);
+    c.avgMastery = isFiniteNum(rl.mastery) ? Math.max(0, Math.min(1, rl.mastery)) : visited / (N_STATES * N_ACTIONS);
+}
+
+function restoreEntityRl(e, se, version) {
+    const rl = se.rl;
+    if (!e.rl || version < RL_SAVE_VERSION || !isObj(rl) || rl.v !== RL_BLOCK_VERSION) return;
+    unpackSparseInt16(cleanSparse(rl.q, N_STATES * N_ACTIONS), e.rl.personalQ);
+    if (isFiniteNum(rl.share) && rl.share >= 0 && rl.share <= 1) e.rl.cultureShare = rl.share;
+    if (RL_SOURCES.has(rl.lastSource)) e.rl.lastSource = rl.lastSource;
+}
 
 export class SaveManager {
     /** Serializes the full engine state (world grid, villages, entities, vessels) to a plain object. */
@@ -232,6 +276,15 @@ export class SaveManager {
                 ...(b.legacy1x1 ? { legacy1x1: true } : {}),
                 ...(b.styleRace ? { styleRace: b.styleRace } : {}),
             })),
+            ...(v.rlCulture ? {
+                rl: {
+                    v: RL_BLOCK_VERSION,
+                    q: packSparseInt16(v.rlCulture.qTable),
+                    lessons: v.rlCulture.lessonsLearned,
+                    defiance: v.rlCulture.defianceCount,
+                    mastery: v.rlCulture.avgMastery,
+                },
+            } : {}),
         }));
 
         const entities = ai.entities.map((e) => ({
@@ -289,6 +342,7 @@ export class SaveManager {
             restReason: e.state === EntityState.REST ? (e.memory?.restReason ?? null) : null,
             fatigue: round2(e.memory?.fatigue),
             morale: round2(e.memory?.morale ?? 70),
+            ...(e.rl ? { rl: { v: RL_BLOCK_VERSION, q: packSparseInt16(e.rl.personalQ), share: e.rl.cultureShare, lastSource: e.rl.lastSource } } : {}),
         }));
 
         const vessels = (ai.vessels || []).filter((s) => liveVillageIds.has(s.villageId)).map((s) => ({
@@ -618,6 +672,7 @@ export class SaveManager {
             v.techPoints = num(sv, 'techPoints', ctx, 0);
             v.hasBoats = Boolean(sv.hasBoats);
             v.dynastyName = str(sv, 'dynastyName', ctx, v.dynastyName);
+            restoreVillageRl(v, sv, version);
             v.kingdomName = str(sv, 'kingdomName', ctx, v.kingdomName);
             if (typeof sv.isCapital === 'boolean') v.isCapital = sv.isCapital;
             v.stability = num(sv, 'stability', ctx, v.stability);
@@ -762,6 +817,7 @@ export class SaveManager {
                 e.state = EntityState.REST;
                 e.memory.restReason = REST_REASONS.has(se.restReason) ? se.restReason : null;
             }
+            restoreEntityRl(e, se, version);
             rawLinks.push({ e, spouse: se.spouseId, parents: Array.isArray(se.parentIds) ? se.parentIds : [] });
             entities.push(e);
         }

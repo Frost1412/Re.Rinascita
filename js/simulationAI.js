@@ -28,6 +28,7 @@ import {
     routeCrossesDeepWater,
 } from './warfare.js';
 import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simContext.js';
+import { applyBloodLesson, inheritCulture, RL_INSIGHT_SECONDS, RL_LESSON_RADIUS } from './rlBrain.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
@@ -209,6 +210,25 @@ export class AISystem {
      * @param {Entity} entity
      * @param {number} [index] - Known position in this.entities (skips the lookup)
      */
+    /**
+     * revo_v29 blood lesson: a citizen killed (not by old age) after a decision teaches its village
+     * to fear that (state, action); villagers within RL_LESSON_RADIUS see the insight flash.
+     */
+    _rlBloodLesson(e) {
+        const v = this.villageMap.get(e.villageId);
+        // Only a death inside (or just after) the decision window teaches: older choices are not to blame.
+        if (!v || e.rl.evalTimer < -2 || !applyBloodLesson(v.rlCulture, e.rl.lastState, e.rl.lastAction, v.techLevel ?? 1)) return;
+        const r2 = RL_LESSON_RADIUS * RL_LESSON_RADIUS;
+        for (const o of this.entities) {
+            if (o === e || !o.rl || o.villageId !== v.id || !o.isAlive()) continue;
+            const dx = o.x - e.x;
+            const dy = o.y - e.y;
+            if (dx * dx + dy * dy > r2) continue;
+            o.rl.insightFlash = RL_INSIGHT_SECONDS;
+            o.rl.insightType = 'lesson';
+        }
+    }
+
     _removeEntity(entity, index = -1) {
         const i = index >= 0 && this.entities[index] === entity ? index : this.entities.indexOf(entity);
         if (i >= 0) this.entities.splice(i, 1);
@@ -1031,6 +1051,7 @@ export class AISystem {
                         v.leaderId = null;
                     }
                 }
+                if (e.rl && e.villageId !== null && e.age < e.maxAge) this._rlBloodLesson(e);
                 if (e.infected && e.race !== RaceId.ZOMBIE && e.race !== RaceId.DEMON) {
                     newZombies.push({ x: e.x, y: e.y });
                 }
@@ -2531,6 +2552,7 @@ export class AISystem {
                         const inherited = parentTraits[Math.floor(simRandom() * parentTraits.length)];
                         if (!child.traits.includes(inherited)) child.traits.push(inherited);
                     }
+                    inheritCulture(child.rl, v.rlCulture, v.techLevel);
                     if (simRandom() < 0.5 && coupleA.personality) {
                         child.personality = simRandom() < 0.5 ? coupleA.personality : (coupleB.personality || coupleA.personality);
                     }

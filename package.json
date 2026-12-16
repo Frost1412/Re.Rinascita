@@ -5,6 +5,8 @@
   "type": "module",
   "description": "RE.Rinascita — Zero-dependency Pixel-Art God Simulator",
   "scripts": {
-    "test": "node tests/runTests.mjs"
+    "test": "node tests/runTests.mjs",
+    "train:rl": "node tools/trainRlMlp.mjs --eras=3,4,5,6 --generations=120 --seed=2901",
+    "train:rl:quick": "node tools/trainRlMlp.mjs --eras=3,4,5,6 --generations=16 --pairs=8 --years=25 --seed=2901"
   }
 }
