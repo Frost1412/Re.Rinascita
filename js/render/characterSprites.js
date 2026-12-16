@@ -195,7 +195,7 @@ class PeopleAtlas extends SpriteAtlas {
         }
         if (!page.stage) {
             page.stage = new ImageData(this.pageSize, this.pageSize);
-            page.dx0 = Infinity; page.dy0 = Infinity; page.dx1 = -1; page.dy1 = -1;
+            page.rows = new Map();
         }
         const S = this.pageSize;
         const dst = page.stage.data;
@@ -203,8 +203,18 @@ class PeopleAtlas extends SpriteAtlas {
         for (let j = 0; j < px.h; j++) {
             dst.set(src.subarray(j * px.w * 4, (j + 1) * px.w * 4), ((y + j) * S + x) * 4);
         }
-        page.dx0 = Math.min(page.dx0, x); page.dy0 = Math.min(page.dy0, y);
-        page.dx1 = Math.max(page.dx1, x + px.w); page.dy1 = Math.max(page.dy1, y + px.h);
+        // Dirty area per shelf row (sprites packed side by side share a top edge): uploading one
+        // tight box per row instead of the union keeps a wrap to the next shelf from re-sending a
+        // full page-wide strip to the GPU.
+        const rows = page.rows || (page.rows = new Map());
+        const r = rows.get(y);
+        if (r) {
+            if (x < r[0]) r[0] = x;
+            if (x + px.w > r[1]) r[1] = x + px.w;
+            if (y + px.h > r[2]) r[2] = y + px.h;
+        } else {
+            rows.set(y, [x, x + px.w, y + px.h]);
+        }
         this._dirty.add(page);
     }
     /** Uploads the pixels written since the last flush (call before drawing). */
@@ -212,10 +222,10 @@ class PeopleAtlas extends SpriteAtlas {
         if (!this._dirty.size) return;
         for (const page of this._dirty) {
             if (!page.ctx) page.ctx = page.canvas.getContext('2d');
-            if (page.ctx && page.dx1 > page.dx0) {
-                page.ctx.putImageData(page.stage, 0, 0, page.dx0, page.dy0, page.dx1 - page.dx0, page.dy1 - page.dy0);
+            if (page.ctx && page.rows) {
+                for (const [y0, r] of page.rows) page.ctx.putImageData(page.stage, 0, 0, r[0], y0, r[1] - r[0], r[2] - y0);
             }
-            page.dx0 = Infinity; page.dy0 = Infinity; page.dx1 = -1; page.dy1 = -1;
+            if (page.rows) page.rows.clear();
         }
         this._dirty.clear();
     }
@@ -226,12 +236,17 @@ class PeopleAtlas extends SpriteAtlas {
 }
 
 const CORPSE_LIFE = 1.4;
+/** New sprite builds per frame before people fall back to their previous frame (~0.1 ms each). */
+const BUILD_BUDGET = 32;
+/** Above this, people with no sprite yet are skipped for a frame (first view of a crowded area). */
+const BUILD_HARD_CAP = 120;
 
 export class PeopleRenderer {
     constructor() {
         this.atlas = new PeopleAtlas({ pageSize: 1024, maxPages: 8 });
         this.corpses = [];
         this.frameNo = 0;
+        this.builds = 0;
         this.icons = new Map();
         this.lod = false;
     }
@@ -239,6 +254,7 @@ export class PeopleRenderer {
     /** Called once per frame before entities are collected. */
     beginFrame(r, pass, prevRecs, prevCount, t) {
         this.frameNo++;
+        this.builds = 0;
         this.lod = r.camera.zoom < 1;
         this.showIcons = r.camera.zoom >= 1;
         // Deaths since last frame: entities drawn last frame that are no longer alive.
@@ -318,6 +334,16 @@ export class PeopleRenderer {
     _entryCached(e, look, anim, frame, dir, kind, carry, attack) {
         const code = poseCode(anim, frame, dir, kind, carry, attack) * 2 + (this.lod ? 1 : 0);
         if (e._rcode === code && e._rlookUsed === look && e._rgen === this.atlas.generation && e._rent !== undefined) return e._rent;
+        // Spread sprite compilation over frames: a burst of new poses (first view of a town, or the
+        // atlas refilling after an eviction) would otherwise land in one long frame. Over budget, keep
+        // drawing the previous sprite (its page canvas stays valid even after an eviction) and retry
+        // next frame without caching the stale result.
+        const atlasKey = look.key + '#' + code + (this.lod ? '#lod' : '');
+        if (!this.atlas.has(atlasKey)) {
+            if (this.builds >= BUILD_BUDGET && e._rent) return e._rent;
+            if (this.builds >= BUILD_HARD_CAP) return null;
+            this.builds++;
+        }
         const entry = this._entry(look, anim, frame, dir, kind, carry, attack, code);
         e._rcode = code;
         e._rlookUsed = look;
