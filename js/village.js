@@ -63,6 +63,25 @@ const RING_OFFSETS = (() => {
     return Object.freeze(out);
 })();
 
+/** Key of the treaty between two kingdoms (order-independent), e.g. '3:7' (AISystem.treaties). */
+export function treatyKey(kA, kB) {
+    return kA < kB ? `${kA}:${kB}` : `${kB}:${kA}`;
+}
+
+/** The two kingdom ids of a treaty key. */
+export function treatyKingdoms(key) {
+    return key.split(':').map(Number);
+}
+
+/** 5-tier diplomatic standing for a trust score in [-100, 100]. */
+export function trustTier(tr) {
+    if (tr >= 65) return 'allied';
+    if (tr >= 25) return 'trade_pact';
+    if (tr <= -60) return 'war';
+    if (tr <= -25) return 'rival';
+    return 'neutral';
+}
+
 export class Village {
     /**
      * @param {string} raceId
@@ -1315,12 +1334,7 @@ export class Village {
 
     getRelationTier(otherKingdomId) {
         if (otherKingdomId === this.kingdomId) return 'allied';
-        const tr = this.getTrust(otherKingdomId);
-        if (tr >= 65) return 'allied';
-        if (tr >= 25) return 'trade_pact';
-        if (tr <= -60) return 'war';
-        if (tr <= -25) return 'rival';
-        return 'neutral';
+        return trustTier(this.getTrust(otherKingdomId));
     }
 
     /** Checks if any bridge or stilt tile already exists near a proposed crossing span (prevents parallel lake spam!). */

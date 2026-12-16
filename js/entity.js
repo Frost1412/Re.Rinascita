@@ -2795,8 +2795,8 @@ export class Entity {
                 ai.audio?.playBuildingDone();
                 if (isAlliedBuild && targetVillage.id !== village.id) {
                     if (village.kingdomId !== targetVillage.kingdomId) {
-                        village.adjustTrust(targetVillage.kingdomId, 6);
-                        targetVillage.adjustTrust(village.kingdomId, 6);
+                        ai._adjustKingdomTrust(village.kingdomId, targetVillage.kingdomId, 6);
+                        ai._adjustKingdomTrust(targetVillage.kingdomId, village.kingdomId, 6);
                     }
                     const bc = buildingCenter(blueprint);
                     ai.vfx?.spawnBurst?.(bc.x * ai.world.tileSize, bc.y * ai.world.tileSize - 4, 4, { color: '#72efdd', minSpeed: 6, maxSpeed: 18, size: 1.5, life: 0.65, gravity: -16 });

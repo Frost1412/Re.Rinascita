@@ -655,6 +655,18 @@ function init() {
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
                     <div class="insp-row"><span>${t('insp.decree')}</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)} · ${t('insp.tax')}: ${t(`tax.${village.taxRate || 'normal'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.doctrine')}</span><strong>${t(`doctrine.${village.doctrine || 'expansionist'}`)}</strong></div>
+                    ${(() => {
+                        // Truces of this village's kingdom (💰 = bought with tribute), years left.
+                        const ai = engine.ai;
+                        const rows = [];
+                        for (const [key, tr] of ai.treaties ?? []) {
+                            const ks = key.split(':').map(Number);
+                            if (tr.until <= ai.aiTick || !ks.includes(village.kingdomId)) continue;
+                            const other = ai._kingdomLead(ks[0] === village.kingdomId ? ks[1] : ks[0]);
+                            if (other) rows.push(`${other.kingdomName}${tr.terms ? ' 💰' : ''} (${Math.ceil((tr.until - ai.aiTick) / 120)} ${t('insp.yearsLeft')})`);
+                        }
+                        return rows.length ? `<div class="insp-row"><span>${t('insp.truces')}</span><strong>${rows.join(', ')}</strong></div>` : '';
+                    })()}
                     ${village.activeTactic ? `<div class="insp-row"><span>${t('insp.tactic')}</span><strong style="color:#ff9f1c">⚔ ${t(`tactic.${village.activeTactic}`)}</strong></div>` : ''}
                     ${village.activeDefense ? `<div class="insp-row"><span>${t('insp.defense')}</span><strong style="color:#72efdd">🛡 ${t(`defense.${village.activeDefense}`)}</strong></div>` : ''}
                     ${(village.captureProgress || 0) > 1 ? `<div class="insp-row"><span>${t('insp.capture')}</span><strong style="color:#ff595e">${Math.round(village.captureProgress)}%</strong></div>` : ''}
