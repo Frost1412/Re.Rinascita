@@ -41,6 +41,9 @@ const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
  * Also v8 (optional, default none): treaty terms record how a peace was made (kind, tribute and its
  * yearly instalments, next one as ticks from now), and the war ledger `wars` (per warring kingdom
  * pair: age, deaths and towns lost each side, war score).
+ * Also v8 (civ-intel T5, optional): treaty types nap / alliance / marriage (terms.spouses: [{ id, from }],
+ * the nobles exchanged) / vassal (terms: overlord, vassal, next tribute as ticks from now, paid), and a
+ * war's `callFor` (the kingdom an ally was called to arms for). Older saves have none of them.
  */
 export const SAVE_VERSION = 8;
 /** First save version whose building positions are footprint anchors. */
@@ -49,15 +52,10 @@ const FOOTPRINT_SAVE_VERSION = 6;
 const RL_SAVE_VERSION = 7;
 const RL_BLOCK_VERSION = 1;
 const RL_SOURCES = new Set(RL_SOURCE_LIST);
-const TREATY_TYPES = new Set(['truce']);
+const TREATY_TYPES = new Set(['truce', 'nap', 'alliance', 'marriage', 'vassal']);
 const TREATY_TERM_KINDS = new Set(['white', 'tribute', 'cession']);
 
-/**
- * Validates a saved treaty's terms (`ctx`): kind among TREATY_TERM_KINDS when given, tribute payer and
- * payee both or neither, each one of the treaty's two kingdoms and different, non-negative finite
- * price multipliers, a whole non-negative number of instalments left and a non-negative delay.
- */
-/** Treaty terms as saved: the next yearly instalment as ticks from now. */
+/** Treaty terms as saved: the next yearly instalment (tribute or vassal tribute) as ticks from now. */
 function saveTerms(t, now) {
     const out = { ...t };
     delete out.nextPayment;
@@ -65,8 +63,26 @@ function saveTerms(t, now) {
     return out;
 }
 
-function validateTreatyTerms(terms, kingdoms, ctx) {
+/**
+ * Validates a saved treaty's terms (`ctx`) for a treaty of `type`: kind among TREATY_TERM_KINDS when
+ * given, tribute payer and payee both or neither, each one of the treaty's two kingdoms and different,
+ * non-negative finite price multipliers, a whole non-negative number of instalments left and a
+ * non-negative delay. A marriage names its spouses ([{ id, from }], ids integers, `from` one of the two
+ * kingdoms); a vassalage its overlord and vassal (the two kingdoms) and a non-negative tribute paid.
+ */
+function validateTreatyTerms(terms, kingdoms, ctx, type = 'truce') {
     if (!isObj(terms)) fail(`${ctx} must be an object`);
+    if (type === 'marriage') {
+        if (!Array.isArray(terms.spouses) || terms.spouses.length > 2) fail(`${ctx}.spouses must be an array of at most two`);
+        for (const sp of terms.spouses) {
+            if (!isObj(sp) || !Number.isInteger(sp.id) || !kingdoms.includes(sp.from)) fail(`${ctx}.spouses has a malformed spouse`);
+        }
+    }
+    if (type === 'vassal') {
+        const { overlord, vassal } = terms;
+        if (!kingdoms.includes(overlord) || !kingdoms.includes(vassal) || overlord === vassal) fail(`${ctx}.overlord/vassal must be the treaty's two kingdoms`);
+        if (num(terms, 'paid', ctx, 0) < 0) fail(`${ctx}.paid is negative`);
+    }
     if (!absent(terms.kind) && !TREATY_TERM_KINDS.has(terms.kind)) fail(`${ctx}.kind "${terms.kind}" is unknown`);
     const from = terms.tributeFrom;
     const to = terms.tributeTo;
@@ -473,6 +489,7 @@ export class SaveManager {
                 deaths: [...wr.deaths],
                 lost: [...wr.lost],
                 score: wr.score,
+                ...(wr.callFor != null ? { callFor: wr.callFor } : {}),
             })),
         };
     }
@@ -748,7 +765,8 @@ export class SaveManager {
             if (!TREATY_TYPES.has(st.type)) fail(`${ctx}.type "${st.type}" is unknown`);
             num(st, 'left', ctx, 0);
             num(st, 'age', ctx, 0);
-            if (!absent(st.terms)) validateTreatyTerms(st.terms, st.kingdoms, `${ctx}.terms`);
+            if (st.type === 'marriage' || st.type === 'vassal') validateTreatyTerms(st.terms, st.kingdoms, `${ctx}.terms`, st.type);
+            else if (!absent(st.terms)) validateTreatyTerms(st.terms, st.kingdoms, `${ctx}.terms`, st.type);
         }
         const savedWars = arr(data, 'wars', 'save');
         for (let i = 0; i < savedWars.length; i++) {
@@ -761,6 +779,7 @@ export class SaveManager {
             }
             if (num(sw, 'age', ctx, 0) < 0) fail(`${ctx}.age is negative`);
             num(sw, 'score', ctx, 0);
+            if (!absent(sw.callFor) && !Number.isInteger(sw.callFor)) fail(`${ctx}.callFor is not a kingdom id`);
         }
 
         // ================== Build (validation passed; construct fresh objects) ==================
@@ -919,6 +938,14 @@ export class SaveManager {
                 if (!absent(tt.yearlyMult)) terms.yearlyMult = tt.yearlyMult;
                 if (!absent(tt.paymentsLeft)) terms.paymentsLeft = tt.paymentsLeft;
                 if (!absent(tt.nextPaymentIn)) terms.nextPaymentIn = tt.nextPaymentIn;
+                if (st.type === 'vassal') {
+                    terms.overlord = mapKingdom(tt.overlord);
+                    terms.vassal = mapKingdom(tt.vassal);
+                    terms.paid = num(tt, 'paid', 'treaty.terms', 0);
+                    if (terms.overlord === null || terms.vassal === null) continue;
+                }
+                // Spouses keep their saved entity ids until the entities are built (see below).
+                if (st.type === 'marriage') terms.spouses = tt.spouses.map((sp) => ({ oldId: sp.id, from: mapKingdom(sp.from) })).filter((sp) => sp.from !== null);
             }
             treaties.push({ kingdoms: [kA, kB], type: st.type, left: Math.max(0, num(st, 'left', 'treaty', 0)), age: Math.max(0, num(st, 'age', 'treaty', 0)), terms });
         }
@@ -929,7 +956,8 @@ export class SaveManager {
             if (kA === null || kB === null || kA === kB) continue;
             const flip = (kA < kB) !== (sw.kingdoms[0] < sw.kingdoms[1]);
             const pair = (x) => (flip ? [x[1], x[0]] : [x[0], x[1]]);
-            wars.push({ kingdoms: [kA, kB].sort((a, b) => a - b), age: num(sw, 'age', 'war', 0), deaths: pair(sw.deaths), lost: pair(sw.lost), score: (flip ? -1 : 1) * num(sw, 'score', 'war', 0) });
+            const callFor = absent(sw.callFor) ? null : mapKingdom(sw.callFor);
+            wars.push({ kingdoms: [kA, kB].sort((a, b) => a - b), age: num(sw, 'age', 'war', 0), deaths: pair(sw.deaths), lost: pair(sw.lost), score: (flip ? -1 : 1) * num(sw, 'score', 'war', 0), callFor });
         }
 
         // ---- Entities ----
@@ -1008,6 +1036,10 @@ export class SaveManager {
         for (const { e, spouse, parents } of rawLinks) {
             e.spouseId = mapEntity(spouse);
             e.parentIds = parents.map(mapEntity).filter((x) => x !== null);
+        }
+        // Married-in nobles: a spouse gone from the save is dropped from the marriage.
+        for (const t of treaties) {
+            if (t.terms?.spouses) t.terms.spouses = t.terms.spouses.map((sp) => ({ id: mapEntity(sp.oldId), from: sp.from })).filter((sp) => sp.id !== null);
         }
         for (let i = 0; i < savedVillages.length; i++) {
             villages[i].leaderId = mapEntity(savedVillages[i].leaderId);
@@ -1164,10 +1196,12 @@ export class SaveManager {
                 terms = { ...terms, nextPayment: ai.aiTick + terms.nextPaymentIn };
                 delete terms.nextPaymentIn;
             }
-            ai.treaties.set(treatyKey(t.kingdoms[0], t.kingdoms[1]), { type: t.type, since: ai.aiTick - t.age, until: ai.aiTick + t.left, terms });
+            ai.treaties.set(treatyKey(t.kingdoms[0], t.kingdoms[1], t.type), { type: t.type, since: ai.aiTick - t.age, until: ai.aiTick + t.left, terms });
         }
         for (const wr of state.wars ?? []) {
-            ai.wars?.set(treatyKey(wr.kingdoms[0], wr.kingdoms[1]), { since: ai.aiTick - wr.age, deaths: wr.deaths, lost: wr.lost, score: wr.score, rejectedAt: -Infinity });
+            const ledger = { since: ai.aiTick - wr.age, deaths: wr.deaths, lost: wr.lost, score: wr.score, rejectedAt: -Infinity };
+            if (wr.callFor != null) ledger.callFor = wr.callFor;
+            ai.wars?.set(treatyKey(wr.kingdoms[0], wr.kingdoms[1]), ledger);
         }
         for (const e of state.entities) {
             ai.entities.push(e);

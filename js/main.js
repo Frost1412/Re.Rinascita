@@ -107,6 +107,8 @@ function init() {
             textKey === 'event.coup' ||
             textKey === 'event.rebellion' ||
             textKey === 'event.uprising' ||
+            textKey === 'event.betrayal' ||
+            textKey === 'event.independenceWar' ||
             textKey === 'event.conquest' ||
             textKey === 'event.rulerDied' ||
             textKey === 'event.weakRuler' ||
@@ -668,16 +670,21 @@ function init() {
                     <div class="insp-row"><span>${t('insp.decree')}</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)} · ${t('insp.tax')}: ${t(`tax.${village.taxRate || 'normal'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.doctrine')}</span><strong>${t(`doctrine.${village.doctrine || 'expansionist'}`)}</strong></div>
                     ${(() => {
-                        // Truces of this village's kingdom (💰 = bought with tribute), years left.
+                        // Treaties of this village's kingdom: ☮ truce (💰 = with tribute), 🕊 NAP, 🛡 alliance,
+                        // 💍 royal marriage, 👑 vassalage (which side is the vassal); years left.
                         const ai = engine.ai;
+                        const marks = { truce: '☮', nap: '🕊', alliance: '🛡', marriage: '💍', vassal: '👑' };
                         const rows = [];
-                        for (const [key, tr] of ai.treaties ?? []) {
-                            const ks = key.split(':').map(Number);
-                            if (tr.until <= ai.aiTick || !ks.includes(village.kingdomId)) continue;
-                            const other = ai._kingdomLead(ks[0] === village.kingdomId ? ks[1] : ks[0]);
-                            if (other) rows.push(`${other.kingdomName}${tr.terms?.tributeFrom != null ? ' 💰' : ''} (${Math.ceil((tr.until - ai.aiTick) / 120)} ${t('insp.yearsLeft')})`);
+                        for (const { t: tr, other: k } of ai._treatiesOf?.(village.kingdomId) ?? []) {
+                            const other = ai._kingdomLead(k);
+                            if (!other) continue;
+                            const left = `${Math.ceil((tr.until - ai.aiTick) / 120)} ${t('insp.yearsLeft')}`;
+                            const isVassal = tr.type === 'vassal' && tr.terms?.vassal === village.kingdomId;
+                            const role = isVassal ? `${t('insp.vassalOf')} ` : '';
+                            const tag = tr.type === 'vassal' && !isVassal ? ` (${t('insp.vassals')})` : '';
+                            rows.push(`<span title="${t(`treaty.${tr.type}`)}">${marks[tr.type] ?? ''} ${role}${other.kingdomName}${tag}${tr.terms?.tributeFrom != null ? ' 💰' : ''} (${left})</span>`);
                         }
-                        return rows.length ? `<div class="insp-row"><span>${t('insp.truces')}</span><strong>${rows.join(', ')}</strong></div>` : '';
+                        return rows.length ? `<div class="insp-row"><span>${t('insp.treaties')}</span><strong>${rows.join(', ')}</strong></div>` : '';
                     })()}
                     ${(() => {
                         // Wars of this village's kingdom from the war ledger: dead and towns lost, ours / theirs.

@@ -64,14 +64,19 @@ const RING_OFFSETS = (() => {
     return Object.freeze(out);
 })();
 
-/** Key of the treaty between two kingdoms (order-independent), e.g. '3:7' (AISystem.treaties). */
-export function treatyKey(kA, kB) {
-    return kA < kB ? `${kA}:${kB}` : `${kB}:${kA}`;
+/**
+ * Key of the treaty of `type` between two kingdoms (order-independent; AISystem.treaties): a truce, and
+ * the war ledger, keep the bare pair ('3:7'), every other type adds itself ('3:7:nap').
+ */
+export function treatyKey(kA, kB, type = 'truce') {
+    const pair = kA < kB ? `${kA}:${kB}` : `${kB}:${kA}`;
+    return type === 'truce' ? pair : `${pair}:${type}`;
 }
 
 /** The two kingdom ids of a treaty key. */
 export function treatyKingdoms(key) {
-    return key.split(':').map(Number);
+    const parts = key.split(':');
+    return [Number(parts[0]), Number(parts[1])];
 }
 
 /** 5-tier diplomatic standing for a trust score in [-100, 100]. */
@@ -1802,8 +1807,10 @@ export class Village {
      * @param {import('./entity.js').Entity[]} members - Alive citizens of this village
      * @param {import('./world.js').World} world
      * @param {boolean} [isSuccession=false] - True when replacing a fallen/assassinated leader
+     * @param {Map<number, {bonus: number}>|null} [claims=null] - Dynastic claims of married-in nobles
+     *   (entity id -> bonus added to their succession score; see treaties.js)
      */
-    electNewLeader(members, world, isSuccession = false) {
+    electNewLeader(members, world, isSuccession = false, claims = null) {
         if (!members || members.length === 0) {
             this.leaderId = null;
         this.lastLeaderId = null;
@@ -1813,7 +1820,7 @@ export class Village {
         const prevLeaderId = this.leaderId;
         if (prevLeaderId !== null) this.lastLeaderId = prevLeaderId;
         // The government's succession law ranks the heirs (a chiefdom follows its race's custom).
-        const scoreFn = (m) => successionScore(this.government, this.race, m, this.lastLeaderId);
+        const scoreFn = (m) => successionScore(this.government, this.race, m, this.lastLeaderId) + (claims?.get(m.id)?.bonus ?? 0);
         // Only adults can rule: children are ranked last and never crowned. A village of only
         // children is left without a ruler until one of them comes of age.
         const isKid = (m) => (m.isChild?.() ? 1 : 0);

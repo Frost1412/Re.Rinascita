@@ -16,6 +16,7 @@ import { dist } from './pathfinding.js';
 import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
 import { STAB_WAR_DEATH } from './statecraft.js';
+import { BETRAYAL_ODDS } from './treaties.js';
 
 export const TICKS_PER_YEAR = 120;
 
@@ -282,19 +283,25 @@ export const DiplomacyMethods = {
     },
 
     /**
-     * The best war target for village `v` among foreign villages with no truce, not allied (nor trade
-     * partners, unless v is a blood hegemon): { target, score, gain, winP, reason } or null.
+     * The best war target for village `v` among foreign villages with no truce nor any other treaty
+     * that bars war (treaties.js), not allied (nor trade partners, unless v is a blood hegemon):
+     * { target, score, gain, winP, reason } or null. With `out`, the best target bound to v by a
+     * treaty other than a truce (one v could only march on by betraying it) goes to out.bound.
      */
-    _pickWarTarget(v, saturated) {
+    _pickWarTarget(v, saturated, out = null) {
         const ownPower = this._kingdomPower(v.kingdomId);
         const ctx = { ownPower, saturated };
         let best = null;
         for (const o of this.villages) {
-            if (o.kingdomId === v.kingdomId || this._hasTruce(v.kingdomId, o.kingdomId)) continue;
+            if (o.kingdomId === v.kingdomId) continue;
+            const bond = this._bindingTreaty(v.kingdomId, o.kingdomId);
+            if (bond && (bond.type === 'truce' || !out)) continue;
             const tier = this._kingdomTier(v.kingdomId, o.kingdomId);
             if (tier === 'allied' || (tier === 'trade_pact' && v.doctrine !== 'blood_hegemon')) continue;
             const s = this._scoreWarTarget(v, o, ctx);
-            if (!best || s.score > best.score) best = { target: o, ...s };
+            if (bond) {
+                if (!out.bound || s.score > out.bound.score) out.bound = { target: o, ...s };
+            } else if (!best || s.score > best.score) best = { target: o, ...s };
         }
         return best;
     },
@@ -303,10 +310,17 @@ export const DiplomacyMethods = {
      * Does village `v` declare war on its best target this pass? Its doctrine's appetite
      * (WAR_APPETITE: win odds and gain it needs, base odds) times the race's aggression, a pacifist
      * ruler's warChanceMult and, below the fifth era (when the estimate does not see coalitions yet),
-     * alliance deterrence. Returns the pick when war is declared, else null.
+     * alliance deterrence. A vassal declares no war. A treaty partner tempting enough (better than any
+     * free target) is the pick when betraying it is worth it (_betrayalScore > 0, then BETRAYAL_ODDS):
+     * the pick then carries `betray: true`. Returns the pick when war is declared, else null.
      */
     _considerWar(v, saturated) {
-        const pick = this._pickWarTarget(v, saturated);
+        if (this._overlordOf(v.kingdomId) != null) return null;
+        const out = {};
+        let pick = this._pickWarTarget(v, saturated, out);
+        if (out.bound && (!pick || out.bound.score > pick.score) && this._betrayalScore(v, out.bound) > 0 && simRandom() < BETRAYAL_ODDS) {
+            pick = { ...out.bound, betray: true };
+        }
         if (!pick) return null;
         const appetite = WAR_APPETITE[v.doctrine] ?? WAR_APPETITE.expansionist;
         // Trade-first realms look for allies before war: they want better odds.
@@ -626,7 +640,7 @@ export const DiplomacyMethods = {
             const bill = this._tributeBill(payer, (terms.priceMult ?? 1) * (terms.yearlyMult ?? YEARLY_TRIBUTE_SHARE));
             if (!bill) {
                 this.world.logEvent('war', 'event.tributeDefault', `${payer.kingdomName} ✕ ${payee.kingdomName}`, payer.centerX, payer.centerY);
-                this.treaties.delete(key);
+                this._endTreaty(key, 'default');
                 return;
             }
             this._payTribute(payer, payee, bill);

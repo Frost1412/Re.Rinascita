@@ -32,6 +32,7 @@ import { applyBloodLesson, inheritCulture, inheritVillageCulture, RL_INSIGHT_SEC
 import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
 import { DiplomacyMethods, WAR_REASON_EVENTS } from './diplomacy.js';
 import { StatecraftMethods, governmentOf, STAB_FESTIVAL, STAB_TOWN_LOST, STAB_TOWN_CEDED } from './statecraft.js';
+import { TreatyMethods } from './treaties.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
@@ -144,14 +145,17 @@ export class AISystem {
         /** @type {Map<number, ArmyGroup>} Active coordinated war campaigns */
         this.campaigns = new Map();
         /**
-         * Treaties between kingdoms, keyed by the kingdom pair (treatyKey in village.js):
-         * { type: 'truce', since, until (aiTick), terms } — terms of a bought truce name its tribute.
+         * Treaties between kingdoms, keyed by the kingdom pair and type (treatyKey in village.js):
+         * { type, since, until (aiTick), terms }. Types: truce (terms of a bought truce name its tribute),
+         * nap, alliance, marriage (terms.spouses), vassal (terms.overlord / vassal / nextPayment / paid)
+         * — see treaties.js.
          * @type {Map<string, {type: string, since: number, until: number, terms: object|null}>}
          */
         this.treaties = new Map();
         /**
-         * War ledger, keyed like treaties: { since (aiTick), deaths: [a, b], lost: [a, b] (towns),
-         * score (positive: the lower kingdom id is winning), rejectedAt } — see diplomacy.js.
+         * War ledger, keyed like truces: { since (aiTick), deaths: [a, b], lost: [a, b] (towns),
+         * score (positive: the lower kingdom id is winning), rejectedAt, callFor? (the kingdom an ally
+         * joined this war for: it ends with that kingdom's peace) } — see diplomacy.js, treaties.js.
          * @type {Map<string, {since: number, deaths: number[], lost: number[], score: number, rejectedAt: number}>}
          */
         this.wars = new Map();
@@ -1207,7 +1211,7 @@ export class AISystem {
             }
             const curLeader = members.find((m) => m.role === 'leader') || null;
             if (!curLeader && members.length > 0) {
-                v.electNewLeader(members, this.world, v.leaderName !== '');
+                this._electWithClaims(v, members, v.leaderName !== '');
             } else if (curLeader) {
                 v.leaderId = curLeader.id;
                 v.leaderName = curLeader.name;
@@ -1733,6 +1737,7 @@ export class AISystem {
             this.diplomacyTimer = 0;
             this._updateTreaties();
             this._updateDiplomacy();
+            this._updateTreatyProposals();
             this._updateImperialGeopolitics();
         }
         this.familyTimer += dt;
@@ -3150,6 +3155,8 @@ export class AISystem {
             const pick = this._considerWar(v, saturated);
             if (pick) {
                 const target = pick.target;
+                // A realm that marches on a treaty partner breaks its word first (treaties.js).
+                if (pick.betray) this._breakTreaties(v.kingdomId, target.kingdomId);
                 v.warTargetVillageId = target.id;
                 target.warTargetVillageId = v.id;
                 this._adjustKingdomTrust(v.kingdomId, target.kingdomId, -50);
@@ -3161,6 +3168,8 @@ export class AISystem {
                 this._setKingdomRelation(v.kingdomId, target.kingdomId, 'war');
                 this.audio?.playWarHorn?.();
                 this.world.logEvent('war', WAR_REASON_EVENTS[pick.reason] ?? 'event.mobilize', `${v.kingdomName} → ${target.name} (${target.kingdomName})`, target.centerX, target.centerY);
+                // The target's defensive allies and overlord answer the call to arms.
+                this._callToArms(target.kingdomId, v.kingdomId);
                 return;
             }
         }
@@ -3173,8 +3182,12 @@ export class AISystem {
         return n;
     }
 
-    /** True when `o` stands with `v` against an aggressor: allied, or trade partners where either is a trade-first realm. */
+    /**
+     * True when `o` stands with `v` against an aggressor: a defensive alliance or v's overlord (treaties.js),
+     * allied trust, or trade partners where either is a trade-first realm.
+     */
     _isCoalitionPartner(v, o) {
+        if (this._treaty(v.kingdomId, o.kingdomId, 'alliance') || this._overlordOf(v.kingdomId) === o.kingdomId) return true;
         const tier = this._kingdomTier(v.kingdomId, o.kingdomId);
         if (tier === 'allied') return true;
         return tier === 'trade_pact' && Boolean(raceCulture(v.race)?.tradeFirst || raceCulture(o.race)?.tradeFirst);
@@ -3293,6 +3306,8 @@ export class AISystem {
             const tgt = a.warTargetVillageId != null ? this.villageMap.get(a.warTargetVillageId) : null;
             if (tgt && tgt.kingdomId === foe) a.warTargetVillageId = null;
         }
+        // Allies called to arms for either side make peace with the other too.
+        this._endAlliedWars(kA, kB);
     }
 
     /**
@@ -3302,10 +3317,16 @@ export class AISystem {
      * is renewed instead while the payer can still afford the same tribute and the payee still
      * outnumbers it: the tributary keeps paying, so its overlord has no cause to march the moment the
      * truce runs out. Peace-treaty tribute (_concludePeace: terms with a `kind`) is one-off or yearly
-     * for N years as agreed, and ends with its truce.
+     * for N years as agreed, and ends with its truce. Every other treaty type is kept by _treatyUpkeep
+     * (treaties.js).
      */
     _updateTreaties() {
         for (const [key, t] of Array.from(this.treaties.entries())) {
+            if (!this.treaties.has(key)) continue;
+            if (t.type !== 'truce') {
+                this._treatyUpkeep(key, t);
+                continue;
+            }
             const [kA, kB] = treatyKingdoms(key);
             if (t.until > this.aiTick) {
                 this._payYearlyTribute(key, t);
@@ -3325,7 +3346,7 @@ export class AISystem {
                     continue;
                 }
             }
-            this.treaties.delete(key);
+            this._endTreaty(key, 'expired');
         }
     }
 
@@ -3454,29 +3475,34 @@ export class AISystem {
                         this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
                     } else if (tier === 'trade_pact' && prevTier === 'trade_pact' && simRandom() < 0.28) {
-                        // Royal Marriage cements a trade pact into a deep bloodline alliance!
+                        // Envoys exchange gifts: a trade pact deepens toward friendship. (Royal marriages
+                        // are real treaties from the fourth era: treaties.js.)
                         this._adjustKingdomTrust(a.kingdomId, b.kingdomId, 25);
                         this._adjustKingdomTrust(b.kingdomId, a.kingdomId, 25);
-                        this.audio?.playPeaceTreaty?.();
-                        this.world.logEvent('👑', 'event.royalMarriage', `${a.kingdomName} ♥ ${b.kingdomName}`);
                     } else if (tier === 'trade_pact' || tier === 'allied') {
                         this._executeSpecialtyBarter(a, b);
                     }
                 } else {
-                    // Pacifist rulers let grievances slide (warChanceMult).
-                    const drop = -Math.round((12 + Math.floor(simRandom() * 16)) * (this._warChanceMult(a) + this._warChanceMult(b)) * 0.5);
+                    // Pacifist rulers let grievances slide (warChanceMult); allies and in-laws by half.
+                    const bonded = this._treaty(a.kingdomId, b.kingdomId, 'alliance') || this._treaty(a.kingdomId, b.kingdomId, 'marriage');
+                    const drop = -Math.round((12 + Math.floor(simRandom() * 16)) * (this._warChanceMult(a) + this._warChanceMult(b)) * 0.5 * (bonded ? 0.5 : 1));
                     this._adjustKingdomTrust(a.kingdomId, b.kingdomId, drop);
                     this._adjustKingdomTrust(b.kingdomId, a.kingdomId, drop);
                     const tier = this._kingdomTier(a.kingdomId, b.kingdomId);
-                    const truce = this._hasTruce(a.kingdomId, b.kingdomId);
+                    // A truce or any treaty that bars war holds; a vassal declares no war.
+                    const barred = Boolean(this._bindingTreaty(a.kingdomId, b.kingdomId)) ||
+                        this._overlordOf(a.kingdomId) != null || this._overlordOf(b.kingdomId) != null;
                     // A coalition behind the weaker side keeps a feud cold (ALLIANCE_DETERRENCE odds of war).
                     // From the fifth era a realm already at war does not open a second front.
                     const secondFront = (a.techLevel >= 5 && a.isAtWar()) || (b.techLevel >= 5 && b.isAtWar());
-                    if (tier === 'war' && prevTier !== 'war' && !truce && !secondFront &&
+                    if (tier === 'war' && prevTier !== 'war' && !barred && !secondFront &&
                         simRandom() < Math.min(this._allianceDeterrence(a, b), this._allianceDeterrence(b, a))) {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
                         this.audio?.playWarHorn?.();
                         this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
+                        // A falling-out: the weaker realm is the one defending, and calls its allies.
+                        const aWeaker = this._kingdomPower(a.kingdomId) < this._kingdomPower(b.kingdomId);
+                        this._callToArms(aWeaker ? a.kingdomId : b.kingdomId, aWeaker ? b.kingdomId : a.kingdomId);
                     }
                 }
             }
@@ -4510,3 +4536,4 @@ export class AISystem {
 
 Object.assign(AISystem.prototype, DiplomacyMethods);
 Object.assign(AISystem.prototype, StatecraftMethods);
+Object.assign(AISystem.prototype, TreatyMethods);

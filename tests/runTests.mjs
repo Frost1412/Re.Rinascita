@@ -3276,6 +3276,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./civIntelT2.mjs')).default(test);
 (await import('./civIntelT3.mjs')).default(test);
 (await import('./civIntelT4.mjs')).default(test);
+(await import('./civIntelT5.mjs')).default(test);
 (await import('./civSoak.mjs')).default(test);
 (await import('./pixelIcons.mjs')).default(test);
 (await import('./terrainPainter.mjs')).default(test);
