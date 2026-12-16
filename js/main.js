@@ -6,12 +6,12 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=32.0';
+import { Engine } from './engine.js?v=33.0';
 import { SaveManager } from './saveManager.js?v=32.0';
 import { I18n } from './i18n.js?v=32.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
-import { getIcon } from './icons.js?v=9.0';
-import { mountTitleScreen } from './title/titleScreen.js?v=27.0';
+import { getIcon, eventIcon } from './icons.js?v=10.0';
+import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 
@@ -100,21 +100,6 @@ function init() {
     // Live Right-Side Event Feed Popup queue
     let lastEventCount = 0;
     let lastEventTopKey = '';
-    const eventIconFor = (textKey) => {
-        if (textKey === 'event.war' || textKey === 'event.coup' || textKey === 'event.rebellion' || textKey === 'event.conquest') return getIcon('event_war');
-        if (textKey === 'event.peace') return getIcon('event_peace');
-        if (textKey === 'event.village' || textKey === 'event.boats' || textKey === 'event.trade') return getIcon('village');
-        if (textKey === 'event.crabzilla') return getIcon('crabzilla');
-        if (textKey === 'event.ufo') return getIcon('ufo');
-        if (textKey === 'event.blessed' || textKey === 'event.succession' || textKey === 'event.goldenRuler') return getIcon('crown');
-        if (textKey === 'event.rulerDied' || textKey === 'event.weakRuler') return getIcon('skeleton');
-        if (textKey === 'event.nuke' || textKey === 'event.phoenixRebirth') return getIcon('nuke');
-        if (textKey === 'event.tech' || textKey === 'event.age') return getIcon('inspire');
-        if (textKey === 'event.festival' || textKey === 'event.seasonCycle' || textKey === 'event.groveSinging' || textKey === 'event.replant' || textKey === 'event.breeding') return getIcon('tab_flora');
-        if (textKey === 'event.oreVein') return getIcon('tab_terrain');
-        if (textKey === 'event.scoutReport') return getIcon('target');
-        return getIcon('tab_blessings');
-    };
     const eventVariantFor = (textKey) => {
         if (
             textKey === 'event.war' ||
@@ -788,7 +773,7 @@ function init() {
                         for (let i = freshCount - 1; i >= 0; i--) {
                             const ev = stats.events[i];
                             const detail = ev.textKey === 'event.age' ? t(`age.${ev.payload}`) : ev.payload;
-                            pushEventPopup(eventIconFor(ev.textKey), ev.year, t(ev.textKey), detail, eventVariantFor(ev.textKey));
+                            pushEventPopup(eventIcon(ev.textKey), ev.year, t(ev.textKey), detail, eventVariantFor(ev.textKey));
                         }
                     }
                     lastEventTopKey = topKey;
@@ -1543,12 +1528,8 @@ function init() {
         }
     }, 60000);
 
-    // Ensure Canvas Vietnamese labels re-render crisply once web fonts finish loading
-    if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => {
-            engine.world.needsFullRedraw = true;
-        });
-    }
+    // Web fonts need no terrain invalidation: the baked terrain chunks hold no text, and every canvas
+    // label (village names, tags, vessel crews) is drawn each frame with the current font.
 
     engine.start();
     window.reRinascita = engine;

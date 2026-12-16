@@ -2993,27 +2993,39 @@ test('Sprite helpers: stacking layers, direction fallback, palettes & era bands'
     assert.notEqual(resolvePalette('human', 'modern').G, resolvePalette('human', 'tribal').G);
 });
 
-test('Ported sprites compile for every variant & sway frame and match the legacy recipes', () => {
+test('Nature props compile at 32px for every variant and sway frame', () => {
     for (const name of Object.keys(NATURE_SPRITES)) {
         const nv = (NATURE_VARIANTS[name] || [{}]).length;
+        assert.ok(nv <= 4, `${name}: NatureSpriteCache slots hold at most 4 variants`);
         for (let v = 0; v < nv; v++) for (const sw of [-1, 0, 1]) {
             const p = compileNature(name, v, sw);
-            assert.ok(p.w > 0 && p.h > 0 && p.data.length === p.w * p.h * 4, `${name}/${v}/${sw}`);
+            assert.equal(p.scale, 0.5, `${name}/${v}/${sw} scale`);
+            assert.ok(p.w >= 8 && p.h >= 5 && p.data.length === p.w * p.h * 4, `${name}/${v}/${sw} size ${p.w}x${p.h}`);
         }
     }
-    // Pine: legacy fillRect('#7de0a8', cx - 1, cy - 14, 2, 2) and trunk '#5c3d28' at (cx - 2, cy + 1) (rows above it are covered by foliage)
-    const pine = compileNature('pine');
-    assert.deepEqual(px(pine, pine.ax - 1, pine.ay - 14), [0x7d, 0xe0, 0xa8, 255]);
-    assert.deepEqual(px(pine, pine.ax - 2, pine.ay + 1), [0x5c, 0x3d, 0x28, 255]);
+    const oak = compileNature('oak');
+    assert.ok(oak.ay >= 28, `oak is ${oak.ay}px tall above its anchor`);
     // Cherry canopy sways, trunk does not
     const c0 = compileNature('cherry', 0, 0), c1 = compileNature('cherry', 0, 1);
-    assert.deepEqual(px(c1, c1.ax - 1, c1.ay), px(c0, c0.ax - 1, c0.ay), 'trunk anchored');
-    assert.deepEqual(px(c1, c1.ax + 1 - 5, c1.ay - 11), [0xff, 0xf0, 0xf5, 255], 'canopy highlight shifted by +1');
+    const trunk = px(c0, c0.ax, c0.ay - 1);
+    assert.equal(trunk[3], 255, 'trunk pixel just above the anchor');
+    assert.deepEqual(px(c1, c1.ax, c1.ay - 1), trunk, 'trunk anchored');
+    let swayed = false;
+    for (let y = 0; y < c0.ay - 12 && !swayed; y++) {
+        for (let x = -12; x <= 12; x++) {
+            if (px(c0, c0.ax + x, y).join() !== px(c1, c1.ax + x, y).join()) { swayed = true; break; }
+        }
+    }
+    assert.ok(swayed, 'canopy shifts with sway');
     // Season swap on the bush; berries only outside winter
     const summer = compileNature('bush', 1), winter = compileNature('bush', 3);
-    assert.notDeepEqual(px(summer, summer.ax, summer.ay), px(winter, winter.ax, winter.ay));
-    assert.deepEqual(px(summer, summer.ax - 2, summer.ay - 1), [0xe6, 0x39, 0x46, 255]);
-    assert.notDeepEqual(px(winter, winter.ax - 2, winter.ay - 1), [0xe6, 0x39, 0x46, 255]);
+    const mid = (p) => px(p, p.ax, Math.floor(p.ay / 2));
+    assert.equal(summer.w, winter.w);
+    assert.notDeepEqual(mid(summer), mid(winter), 'canopy centre recoloured per season');
+    const berry = [0xe6, 0x39, 0x46, 255].join();
+    const hasBerry = (p) => { for (let i = 0; i < p.data.length; i += 4) if (Array.from(p.data.slice(i, i + 4)).join() === berry) return true; return false; };
+    assert.ok(hasBerry(summer), 'summer bush has berries');
+    assert.ok(!hasBerry(winter), 'winter bush has no berries');
     const dw = compileSkiff('dwarf', 1);
     assert.deepEqual(px(dw, dw.ax + 1, dw.ay - 8), [...parseColor(VESSEL_SPECS.dwarf.sail)], 'race sail swap');
 });
@@ -3259,6 +3271,9 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./rlMlp.mjs')).default(test);
 (await import('./rlSoak.mjs')).default(test);
 (await import('./beastPressure.mjs')).default(test);
+(await import('./pixelIcons.mjs')).default(test);
+(await import('./terrainPainter.mjs')).default(test);
+(await import('./terrainBake.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

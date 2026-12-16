@@ -15,17 +15,48 @@ import { worldAtlas, drawAtlasSprite } from './art/spriteAtlas.js';
 import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
 import { BuildingSprites } from './render/buildingSprites.js';
 import { RoadLayer, roadTileCanvas, roadStyle } from './render/roads.js';
-
-/** Terrain cache chunk size in tiles (16 tiles = 256 px canvases). */
-const TERRAIN_CHUNK_TILES = 16;
+import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace, decoSprite, familyOf, shoreDistance, shoreOverhang, OVERHANG_DEPTH } from './art/terrainPainter.js';
+import { waterGlints, coarseGlint, coarseStroke, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels, lavaGlowAlpha } from './render/waterAnim.js';
+import { toCanvas } from './art/spriteCompiler.js';
+import { terrainRedrawSet, tileLayers, BakeQueue } from './render/terrainBake.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
 import { PeopleRenderer } from './render/characterSprites.js';
 import { CreatureSprites, vesselHalfLength } from './render/creatureSprites.js';
 
+/** Terrain cache chunk size in tiles (16 tiles = 512 px canvases at TERRAIN_RES). */
+const TERRAIN_CHUNK_TILES = 16;
+/** Terrain chunk canvases hold 2 px per world unit: one 32px terrain texel per canvas pixel. */
+const TERRAIN_RES = 2;
+/** Per-frame time budget (ms) for draining queued off-screen chunk bakes after a full redraw. */
+const BAKE_BUDGET_MS = 4;
+/** Max ground-decoration shift from its centred spot, in texels. */
+const DECO_JITTER = 6;
+const WILDFLOWER_KINDS = DECO_NAMES.filter((n) => n.startsWith('flower_')).length;
+const bakeClock = () => performance.now();
+
 /** Below this effective zoom, creature / vessel sprites (32px art at 0.5) use the half-size LOD. */
 const CREATURE_LOD_ZOOM = 1;
-
-const WILDFLOWER_COLORS = ['#ffe066', '#fff8e1', '#ff99ac', '#a8dadc', '#f4a261'];
+/**
+ * Effective zoom (zoom x dpr) from which the detailed water animation (half-unit glints) runs: below it
+ * a half-unit stroke is under 0.75 device px (a faint smear) while the pass would touch most of the
+ * world, so zoomed-out water gets the coarse pass instead (sparse device-pixel glints + the surf strips).
+ */
+const WATER_DETAIL_ZOOM = 1.5;
+/** Surf strip cell (px): a 32x32 frame plus a transparent 1-px border, so smoothed sampling never bleeds frames. */
+const SURF_CELL = TEX + 2;
+const isWaterKind = (k) => { const f = familyOf(k); return f === 'deep' || f === 'shallow'; };
+/** Packs r, g, b into a Uint32 RGBA pixel in platform byte order. */
+const packRGB = (() => {
+    const b = new Uint8ClampedArray(4);
+    const u = new Uint32Array(b.buffer);
+    return (r, g, bl) => { b[0] = r; b[1] = g; b[2] = bl; b[3] = 255; return u[0]; };
+})();
+/** Earth bank under a south-facing shore, by land family (sand, snow, anything else). */
+const BANK_RGB = { sand: [0x9e, 0x74, 0x30], snow: [0x7c, 0x96, 0xad], other: [0x3a, 0x4a, 0x2c] };
+/** The bank's lowest texel: bank colour under a rgba(15, 18, 24, 0.26) shadow. */
+const BANK_SHADOW = [15, 18, 24, 0.26];
+/** Lava glow colour (the thermal halo) and crack-pulse colours (hot seam, molten core). */
+const LAVA_GLOW_RGB = [255, 110, 20];
 
 export class Renderer {
     /**
@@ -109,52 +140,103 @@ export class Renderer {
         const w = this.world;
         const ts = w.tileSize;
         const C = TERRAIN_CHUNK_TILES;
+        const R = TERRAIN_RES;
         this.chunkCols = Math.ceil(w.width / C);
         this.chunkRows = Math.ceil(w.height / C);
         this.terrainChunks = [];
         for (let cy = 0; cy < this.chunkRows; cy++) {
             for (let cx = 0; cx < this.chunkCols; cx++) {
                 const tx0 = cx * C, ty0 = cy * C;
+                const tw = Math.min(C, w.width - tx0), th = Math.min(C, w.height - ty0);
+                const px = tx0 * ts, py = ty0 * ts;
                 const canvas = document.createElement('canvas');
-                canvas.width = Math.min(C, w.width - tx0) * ts;
-                canvas.height = Math.min(C, w.height - ty0) * ts;
+                canvas.width = tw * ts * R;
+                canvas.height = th * ts * R;
                 const ctx = canvas.getContext('2d', { alpha: false });
                 if (ctx) {
                     ctx.imageSmoothingEnabled = false;
-                    // World-pixel coordinates: tile painters draw at absolute positions.
-                    ctx.setTransform(1, 0, 0, 1, -tx0 * ts, -ty0 * ts);
+                    // World-unit coordinates at 2x: tile layers draw at absolute world positions.
+                    ctx.setTransform(R, 0, 0, R, -px * R, -py * R);
                 }
-                this.terrainChunks.push({ canvas, ctx, px: tx0 * ts, py: ty0 * ts });
+                this.terrainChunks.push({ canvas, ctx, px, py, tx0, ty0, tw, th });
             }
         }
+        // composeTile output (one tile, reused) and the chunk staging image: composed pixels are
+        // staged here and flushed with one putImageData per chunk per frame
+        this._tilePx = new Uint8ClampedArray(TEX * TEX * 4);
+        this._tilePx32 = new Uint32Array(this._tilePx.buffer);
+        this._stage = new ImageData(C * TEX, C * TEX);
+        this._stage32 = new Uint32Array(this._stage.data.buffer);
+        this._decoCanvases = new Map();
+        this._cliffCanvases = new Map();
+        this._kindOf = (t) => kindForTile(t, this.world.getEffectiveSeason(t));
+        // Shore surf: per tile, the surf strip of its land coverage (null = no land overlay / not water),
+        // set at bake time; strips are shared by (land masks, seed)
+        this._surfOf = new Array(w.width * w.height).fill(null);
+        this._surfStrips = new Map();
+        // Land-over-water bank pixels per (land layers, seed), baked into water tiles under the shoreline
+        this._overhangs = new Map();
+        // Lava: per tile, its glow + crack-pulse strip (lava tiles and tiles a lava overlay reaches), by
+        // (variant, seed, lava mask)
+        this._lavaOf = new Array(w.width * w.height).fill(null);
+        this._lavaStrips = new Map();
+        this.bakeQueue = new BakeQueue((i) => this._chunkDistance(i));
     }
 
-    _chunkAt(tx, ty) {
-        const C = TERRAIN_CHUNK_TILES;
-        return this.terrainChunks[Math.floor(ty / C) * this.chunkCols + Math.floor(tx / C)];
+    /** Squared distance from the camera centre to a chunk's centre (bake priority). */
+    _chunkDistance(i) {
+        const ch = this.terrainChunks[i];
+        const ts = this.world.tileSize;
+        const dx = ch.px + (ch.tw * ts) / 2 - this.camera.x;
+        const dy = ch.py + (ch.th * ts) / 2 - this.camera.y;
+        return dx * dx + dy * dy;
     }
 
-    /** Draws the visible terrain chunks (world-space transform already applied). */
-    _drawTerrainChunks(ctx) {
+    /** Chunk column / row range overlapping the camera view. */
+    _visibleChunkRange() {
         const b = this.camera.getVisibleBounds();
         const span = TERRAIN_CHUNK_TILES * this.world.tileSize;
-        const c0 = Math.max(0, Math.floor(b.left / span)), c1 = Math.min(this.chunkCols - 1, Math.floor(b.right / span));
-        const r0 = Math.max(0, Math.floor(b.top / span)), r1 = Math.min(this.chunkRows - 1, Math.floor(b.bottom / span));
+        return {
+            c0: Math.max(0, Math.floor(b.left / span)), c1: Math.min(this.chunkCols - 1, Math.floor(b.right / span)),
+            r0: Math.max(0, Math.floor(b.top / span)), r1: Math.min(this.chunkRows - 1, Math.floor(b.bottom / span)),
+        };
+    }
+
+    /** Draws the visible terrain chunks (world-space transform already applied); bakes any still queued. */
+    _drawTerrainChunks(ctx) {
+        const { c0, c1, r0, r1 } = this._visibleChunkRange();
+        // chunks hold TERRAIN_RES texels per world unit: minified whenever zoom x dpr < TERRAIN_RES
+        const smooth = this.camera.zoom * (this.dpr || 1) < TERRAIN_RES;
+        ctx.imageSmoothingEnabled = smooth;
+        if (smooth) ctx.imageSmoothingQuality = 'medium';
+        // at fractional device positions a chunk's edge pixels are only partly covered (geometry
+        // antialiasing, smoothing on or off): stretch each chunk one device pixel right / down so the
+        // next chunk's edge lands on opaque terrain instead of letting a seam line show through
+        const ov = 1 / (this.camera.zoom * (this.dpr || 1));
         for (let r = r0; r <= r1; r++) {
             for (let c = c0; c <= c1; c++) {
-                const ch = this.terrainChunks[r * this.chunkCols + c];
-                ctx.drawImage(ch.canvas, ch.px, ch.py);
+                const i = r * this.chunkCols + c;
+                if (this.bakeQueue.delete(i)) this._bakeChunk(i);
+                const ch = this.terrainChunks[i];
+                ctx.drawImage(ch.canvas, ch.px, ch.py, ch.canvas.width / TERRAIN_RES + ov, ch.canvas.height / TERRAIN_RES + ov);
             }
         }
+        ctx.imageSmoothingEnabled = false;
     }
 
     _syncTerrainBuffer() {
         const w = this.world;
 
         if (w.needsFullRedraw) {
-            for (let y = 0; y < w.height; y++) {
-                for (let x = 0; x < w.width; x++) {
-                    this._drawBaseTile(w.tiles[y][x]);
+            // Visible chunks now; the rest are queued and drained nearest-first a few ms per frame
+            const { c0, c1, r0, r1 } = this._visibleChunkRange();
+            for (let i = 0; i < this.terrainChunks.length; i++) {
+                const c = i % this.chunkCols, r = (i - c) / this.chunkCols;
+                if (c >= c0 && c <= c1 && r >= r0 && r <= r1) {
+                    this.bakeQueue.delete(i);
+                    this._bakeChunk(i);
+                } else {
+                    this.bakeQueue.push(i);
                 }
             }
             w.clearDirty();
@@ -163,524 +245,341 @@ export class Renderer {
         }
 
         if (w.dirtyTiles.size > 0) {
-            for (const tile of w.dirtyTiles) {
-                this._drawBaseTile(tile);
-                this.roads.markTile(tile.x, tile.y);
-                const n = w.getTile(tile.x, tile.y - 1);
-                const s = w.getTile(tile.x, tile.y + 1);
-                const l = w.getTile(tile.x - 1, tile.y);
-                const r = w.getTile(tile.x + 1, tile.y);
-                if (n && !w.dirtyTiles.has(n)) this._drawBaseTile(n);
-                if (s && !w.dirtyTiles.has(s)) this._drawBaseTile(s);
-                if (l && !w.dirtyTiles.has(l)) this._drawBaseTile(l);
-                if (r && !w.dirtyTiles.has(r)) this._drawBaseTile(r);
-            }
+            for (const tile of w.dirtyTiles) this.roads.markTile(tile.x, tile.y);
+            this._redrawTiles(terrainRedrawSet(w, w.dirtyTiles));
             w.clearDirty();
+        }
+        this.bakeQueue.drain(BAKE_BUDGET_MS, bakeClock, (i) => this._bakeChunk(i));
+    }
+
+    _bakeChunk(i) {
+        const ch = this.terrainChunks[i];
+        this._bakeRegion(ch, ch.tx0, ch.ty0, ch.tx0 + ch.tw - 1, ch.ty0 + ch.th - 1);
+    }
+
+    /**
+     * Re-bakes a set of tiles. Per on-screen chunk, every tile in the bounding box of the chunk's tiles
+     * is re-composed and its layers redrawn: the single putImageData of that box overwrites them all.
+     * Off-screen chunks are queued for a budgeted full bake instead; chunks already queued are skipped
+     * (they read the current tiles when baked).
+     */
+    _redrawTiles(tiles) {
+        const C = TERRAIN_CHUNK_TILES;
+        const boxes = new Map();
+        for (const t of tiles) {
+            const i = Math.floor(t.y / C) * this.chunkCols + Math.floor(t.x / C);
+            if (this.bakeQueue.has(i)) continue;
+            const b = boxes.get(i);
+            if (!b) boxes.set(i, [t.x, t.y, t.x, t.y]);
+            else {
+                if (t.x < b[0]) b[0] = t.x;
+                if (t.y < b[1]) b[1] = t.y;
+                if (t.x > b[2]) b[2] = t.x;
+                if (t.y > b[3]) b[3] = t.y;
+            }
+        }
+        if (boxes.size === 0) return;
+        const { c0, c1, r0, r1 } = this._visibleChunkRange();
+        for (const [i, b] of boxes) {
+            const c = i % this.chunkCols, r = (i - c) / this.chunkCols;
+            if (c >= c0 && c <= c1 && r >= r0 && r <= r1) this._bakeRegion(this.terrainChunks[i], b[0], b[1], b[2], b[3]);
+            else this.bakeQueue.push(i);
         }
     }
 
     /**
-     * Richly shaded, sunlit storybook pixel-art terrain base with:
-     * - Smooth multi-band depth gradients
-     * - Layered coastal surf & wet-sand rims
-     * - Warm meadow sweeps, mossy clearings & wildflower patches
-     * - Stratified mountain cliffs with vertical rock faces & ore veins
+     * Bakes tiles [x0..x1] x [y0..y1] (all inside one chunk): composes each into the staging image,
+     * puts the box once, then draws every tile's ctx layers. putImageData overwrites whatever is
+     * under it, so all pixels go in before any layer; layers stay inside their own tile.
      */
-    _drawBaseTile(tile) {
-        const ctx = this._chunkAt(tile.x, tile.y)?.ctx;
+    _bakeRegion(ch, x0, y0, x1, y1) {
+        const ctx = ch.ctx;
         if (!ctx) return;
-        const ts = this.world.tileSize;
+        const tiles = this.world.tiles;
+        for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) this._stageTile(tiles[y][x], x - ch.tx0, y - ch.ty0);
+        }
+        const lx = (x0 - ch.tx0) * TEX, ly = (y0 - ch.ty0) * TEX;
+        ctx.putImageData(this._stage, 0, 0, lx, ly, (x1 - x0 + 1) * TEX, (y1 - y0 + 1) * TEX);
+        for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) this._drawTileLayers(ctx, tiles[y][x]);
+        }
+    }
+
+    /** Composes a tile (texture + transition overlays + foam) into the staging image at local (lx, ly). */
+    _stageTile(tile, lx, ly) {
+        const variant = Math.floor(SeededRandom.hash2D(tile.x, tile.y, 17) * TEXTURE_VARIANTS);
+        // composeTile reads seed & 3: the 0..1 hash scaled to the four mask wobbles
+        const seed = Math.floor(SeededRandom.hash2D(tile.x, tile.y, 91) * 4);
+        // a cliff face is a straight ledge: no overlay band crosses it (from the plateau tile above
+        // onto this tile, or from below into this tile's own face)
+        const selfCliff = this._cliffHeight(tile) > 0;
+        const ignore = (i, n) => (i === 7 || i <= 1 ? this._cliffHeight(n) > 0 : i >= 3 && i <= 5 && selfCliff);
+        const kind = this._kindOf(tile);
+        const layers = tileLayers(this.world, tile, this._kindOf, ignore);
+        composeTile(kind, variant, layers, seed, this._tilePx);
+        const ti = tile.y * this.world.width + tile.x;
+        this._lavaOf[ti] = this._lavaStrip(kind, layers, variant, seed);
+        if (isWaterKind(kind)) {
+            this._surfOf[ti] = this._surfStrip(layers, seed);
+            this._applyOverhang(layers, seed);
+        } else {
+            this._surfOf[ti] = null;
+        }
+        const src = this._tilePx32, dst = this._stage32, SW = this._stage.width;
+        let d = ly * TEX * SW + lx * TEX;
+        for (let s = 0; s < TEX * TEX; s += TEX, d += SW) {
+            for (let k = 0; k < TEX; k++) dst[d + k] = src[s + k];
+        }
+    }
+
+    /**
+     * Surf strip of a water tile's land coverage: SURF_FRAMES 32x32 frames side by side, frame k = the
+     * 1-texel surf line k texels out from the land composeTile painted (surfRing over shoreDistance).
+     * Shared by every tile with the same land masks and seed; null when the tile has no land layer.
+     */
+    _surfStrip(layers, seed) {
+        let masks = null;
+        for (let l = 0; l < layers.length; l++) {
+            if (isWaterKind(layers[l].kind)) continue;
+            (masks || (masks = [])).push(layers[l].mask);
+        }
+        if (!masks) return null;
+        masks.sort((a, b) => a - b);
+        const key = `${seed & 3}:${masks.join(',')}`;
+        let strip = this._surfStrips.get(key);
+        if (strip !== undefined) return strip;
+        // the baked bank under south-facing shores counts as land: surf runs out from below it
+        const bank = shoreOverhang(masks.map((mask) => ({ kind: 'sand', mask })), seed).idx;
+        const dist = shoreDistance(masks, seed, bank);
+        const canvas = document.createElement('canvas');
+        canvas.width = SURF_FRAMES * SURF_CELL;
+        canvas.height = SURF_CELL;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+            const img = ctx.createImageData(canvas.width, canvas.height);
+            for (let k = 0; k < SURF_FRAMES; k++) {
+                const ring = surfRing(dist, k * 0.5);
+                const a = Math.round(SURF_ALPHA[k] * 255);
+                for (let n = 0; n < ring.length; n++) {
+                    const i = ring[n];
+                    const o = (((i >> 5) + 1) * canvas.width + k * SURF_CELL + 1 + (i & 31)) * 4;
+                    img.data[o] = 232; img.data[o + 1] = 249; img.data[o + 2] = 255; img.data[o + 3] = a;
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+        }
+        strip = ctx ? canvas : null;
+        this._surfStrips.set(key, strip);
+        return strip;
+    }
+
+    /**
+     * Land-over-water overhang: paints the earth bank (shoreOverhang) into the composed water tile in
+     * this._tilePx, under every south-facing stretch of its organic shoreline. Bank colour follows the
+     * land layer above (sand / snow / other); the lowest texel is shadowed.
+     */
+    _applyOverhang(layers, seed) {
+        let land = null;
+        for (let l = 0; l < layers.length; l++) if (!isWaterKind(layers[l].kind)) (land || (land = [])).push(layers[l]);
+        if (!land) return;
+        const key = `${seed & 3}:${land.map((L) => `${L.kind}/${L.mask}`).join(',')}`;
+        let o = this._overhangs.get(key);
+        if (!o) {
+            const { idx, k, src } = shoreOverhang(land, seed);
+            const col = new Uint32Array(idx.length);
+            for (let n = 0; n < idx.length; n++) {
+                const f = familyOf(land[src[n]].kind);
+                const c = BANK_RGB[f === 'sand' || f === 'snow' ? f : 'other'];
+                const t = k[n] === OVERHANG_DEPTH ? BANK_SHADOW[3] : 0;
+                col[n] = packRGB(c[0] + (BANK_SHADOW[0] - c[0]) * t, c[1] + (BANK_SHADOW[1] - c[1]) * t, c[2] + (BANK_SHADOW[2] - c[2]) * t);
+            }
+            o = { idx, col };
+            this._overhangs.set(key, o);
+        }
+        const px = this._tilePx32;
+        for (let n = 0; n < o.idx.length; n++) px[o.idx[n]] = o.col[n];
+    }
+
+    /**
+     * Lava glow + crack-pulse strip of a tile (two 32x32 cells, 1-px borders), or null without lava:
+     * cell 0 = the thermal glow over the lava coverage, fading out over 3 texels past its organic edge;
+     * cell 1 = the composed tile's molten seams, on lava-covered pixels only. Reads this._tilePx (the
+     * just-composed tile), whose lava pixels depend only on (variant, seed, lava mask): the cache key.
+     */
+    _lavaStrip(kind, layers, variant, seed) {
+        let mask = -1;
+        if (kind !== 'lava') {
+            for (let l = 0; l < layers.length; l++) if (layers[l].kind === 'lava') mask = layers[l].mask;
+            if (mask < 0) return null;
+        }
+        const key = `${variant}:${seed & 3}:${mask}`;
+        let strip = this._lavaStrips.get(key);
+        if (strip !== undefined) return strip;
+        const dist = mask < 0 ? new Uint8Array(TEX * TEX) : shoreDistance([mask], seed);
+        const glow = lavaGlowAlpha(dist);
+        const { core, hot } = lavaCrackPixels(this._tilePx, dist);
+        const canvas = document.createElement('canvas');
+        canvas.width = 2 * SURF_CELL;
+        canvas.height = SURF_CELL;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+            const img = ctx.createImageData(canvas.width, canvas.height);
+            const d = img.data;
+            const at = (cell, i) => (((i >> 5) + 1) * canvas.width + cell * SURF_CELL + 1 + (i & 31)) * 4;
+            for (let i = 0; i < TEX * TEX; i++) {
+                if (!glow[i]) continue;
+                const o = at(0, i);
+                d[o] = LAVA_GLOW_RGB[0]; d[o + 1] = LAVA_GLOW_RGB[1]; d[o + 2] = LAVA_GLOW_RGB[2]; d[o + 3] = glow[i];
+            }
+            for (const i of hot) { const o = at(1, i); d[o] = 0xff; d[o + 1] = 0xe0; d[o + 2] = 0x66; d[o + 3] = 255; }
+            for (const i of core) { const o = at(1, i); d[o] = 0xff; d[o + 1] = 0xfb; d[o + 2] = 0xe6; d[o + 3] = 255; }
+            ctx.putImageData(img, 0, 0);
+        }
+        strip = ctx ? canvas : null;
+        this._lavaStrips.set(key, strip);
+        return strip;
+    }
+
+    /**
+     * A tile's ctx-drawn layers over its composed pixels, all inside its own 16x16 world box:
+     * relief, paved road, ground decoration, resource, stilts, zone tint.
+     */
+    _drawTileLayers(ctx, tile) {
+        const w = this.world;
+        const ts = w.tileSize;
         const px = tile.x * ts;
         const py = tile.y * ts;
-        const h1 = SeededRandom.hash2D(tile.x, tile.y, 17);
-        const h2 = SeededRandom.hash2D(tile.x, tile.y, 91);
-        const h3 = SeededRandom.hash2D(tile.x, tile.y, 211);
-        const h4 = SeededRandom.hash2D(tile.x, tile.y, 389);
 
-        const up = this.world.getTile(tile.x, tile.y - 1);
-        const down = this.world.getTile(tile.x, tile.y + 1);
-        const left = this.world.getTile(tile.x - 1, tile.y);
-        const right = this.world.getTile(tile.x + 1, tile.y);
-
-        // Low-frequency smooth patch noise for sweeping natural variation
-        const patch = Math.sin(tile.x * 0.24 + tile.y * 0.19) * Math.cos(tile.y * 0.28 - tile.x * 0.11);
-
-        switch (tile.type) {
-            case TileType.DEEP_WATER: {
-                // Crisp stepped Renaissance lapis-blue ocean bathymetry (WorldBox-inspired clarity)
-                ctx.fillStyle = tile.elevation < 0.15 ? '#0f3057' : tile.elevation < 0.22 ? '#164478' : '#1f5a99';
-                ctx.fillRect(px, py, ts, ts);
-                // Subtle sunlit underwater caustics near shallow drop-off
-                if (tile.elevation > 0.23 && h1 > 0.58) {
-                    ctx.fillStyle = 'rgba(92, 188, 232, 0.26)';
-                    ctx.fillRect(px + 2, py + Math.floor(h2 * 10), 8, 2);
-                } else if (h1 > 0.87) {
-                    ctx.fillStyle = 'rgba(165, 224, 250, 0.20)';
-                    ctx.fillRect(px + 2, py + 7, 7, 2);
-                }
-                break;
-            }
-
-            case TileType.SHALLOW_WATER: {
-                // Vivid sunlit turquoise coastal shelf
-                ctx.fillStyle = tile.elevation < 0.295 ? '#2694c9' : '#3cb9ec';
-                ctx.fillRect(px, py, ts, ts);
-                // Subtle underwater kelp / coral shadow blotches
-                if (h2 > 0.82 && tile.elevation < 0.31) {
-                    ctx.fillStyle = 'rgba(16, 102, 128, 0.32)';
-                    ctx.fillRect(px + 3, py + 5, 5, 5);
-                    ctx.fillRect(px + 6, py + 3, 4, 4);
-                } else if (h3 > 0.86) {
-                    // Sparkling sunlit shallow glint
-                    ctx.fillStyle = 'rgba(210, 246, 255, 0.32)';
-                    ctx.fillRect(px + 4, py + 6, 5, 2);
-                }
-                // Crisp dual-layer coastal surf foam
-                const foamOuter = '#b8ecff';
-                const foamInner = '#f4fcff';
-                if (up && up.isLand()) {
-                    ctx.fillStyle = foamOuter;
-                    ctx.fillRect(px, py, ts, 3);
-                    ctx.fillStyle = foamInner;
-                    ctx.fillRect(px, py, ts, 2);
-                }
-                if (down && down.isLand()) {
-                    ctx.fillStyle = foamOuter;
-                    ctx.fillRect(px, py + ts - 3, ts, 3);
-                    ctx.fillStyle = foamInner;
-                    ctx.fillRect(px, py + ts - 1, ts, 1);
-                }
-                if (left && left.isLand()) {
-                    ctx.fillStyle = foamOuter;
-                    ctx.fillRect(px, py, 3, ts);
-                    ctx.fillStyle = foamInner;
-                    ctx.fillRect(px, py, 2, ts);
-                }
-                if (right && right.isLand()) {
-                    ctx.fillStyle = foamOuter;
-                    ctx.fillRect(px + ts - 3, py, 3, ts);
-                    ctx.fillStyle = foamInner;
-                    ctx.fillRect(px + ts - 1, py, 1, ts);
-                }
-                break;
-            }
-
-            case TileType.SAND: {
-                // Warm sunlit beach with gentle golden sweeps
-                ctx.fillStyle = patch > 0.25 ? '#f2d985' : h1 > 0.55 ? '#eccb6e' : '#e3be5c';
-                ctx.fillRect(px, py, ts, ts);
-                // Wet sand edge touching water
-                ctx.fillStyle = '#c49642';
-                if (up && up.isWater()) ctx.fillRect(px, py, ts, 2);
-                if (down && down.isWater()) ctx.fillRect(px, py + ts - 3, ts, 3);
-                if (left && left.isWater()) ctx.fillRect(px, py, 2, ts);
-                if (right && right.isWater()) ctx.fillRect(px + ts - 2, py, 2, ts);
-                // Starfish, coral shell, or dune pebble accents
-                if (h4 > 0.96) {
-                    ctx.fillStyle = '#ff6b6b'; // tiny pink starfish
-                    ctx.fillRect(px + 6, py + 7, 3, 2);
-                    ctx.fillRect(px + 7, py + 6, 1, 4);
-                } else if (h3 > 0.91) {
-                    ctx.fillStyle = '#fff5db'; // pale seashell
-                    ctx.fillRect(px + 5, py + 9, 3, 2);
-                } else if (h2 > 0.85) {
-                    ctx.fillStyle = '#b98d3c';
-                    ctx.fillRect(px + Math.floor(h1 * 11), py + Math.floor(h2 * 11), 2, 2);
-                }
-                break;
-            }
-
-            case TileType.GRASS: {
-                // Regional rotating Season meadow palettes
-                const sn = this.world.getEffectiveSeason(tile);
-                if (sn === 'autumn') {
-                    ctx.fillStyle = patch > 0.25 ? '#9eb04d' : patch > -0.25 ? '#8aa145' : '#768c3e';
-                } else if (sn === 'winter') {
-                    ctx.fillStyle = patch > 0.3 ? '#d8e6ef' : patch > -0.15 ? '#c4d9e6' : '#adc6d6';
-                } else if (sn === 'spring') {
-                    ctx.fillStyle = patch > 0.3 ? '#6ed488' : patch > -0.15 ? '#58c27b' : '#48ad6f';
-                } else {
-                    // Summer (Top-Left start): radiant golden-emerald sunlit grass
-                    ctx.fillStyle = patch > 0.3 ? '#68c46a' : patch > -0.15 ? '#54b365' : '#449e60';
-                }
-                ctx.fillRect(px, py, ts, ts);
-
-                // Subtle sunlit highlight edge where grass faces water/sand on top/left
-                ctx.fillStyle = '#7ad482';
-                if (up && (up.type === TileType.SAND || up.isWater())) ctx.fillRect(px, py, ts, 2);
-                if (left && (left.type === TileType.SAND || left.isWater())) ctx.fillRect(px, py, 1, ts);
-
-                // Ground shadow lip overhanging sand/water below/right
-                ctx.fillStyle = '#286644';
-                if (down && (down.type === TileType.SAND || down.isWater())) ctx.fillRect(px, py + ts - 3, ts, 3);
-                if (right && (right.type === TileType.SAND || right.isWater())) ctx.fillRect(px + ts - 2, py, 2, ts);
-
-                // Rich meadow details: multi-layer wildflowers, clover, fallen leaves, snowdrifts & stones
-                if (h4 > 0.85) {
-                    const fc = WILDFLOWER_COLORS[Math.floor(h1 * WILDFLOWER_COLORS.length)];
-                    const fx = px + 3 + Math.floor(h2 * 8);
-                    const fy = py + 3 + Math.floor(h3 * 8);
-                    if (sn === 'winter') {
-                        // Crisp wind-swept snowdrift mound
-                        ctx.fillStyle = '#9bb8cb';
-                        ctx.fillRect(fx - 1, fy + 2, 5, 2);
-                        ctx.fillStyle = '#f5fafe';
-                        ctx.fillRect(fx - 1, fy, 4, 2);
-                    } else if (sn === 'autumn') {
-                        // Scattered amber & crimson fallen leaves
-                        ctx.fillStyle = h1 > 0.5 ? '#d96b27' : '#e9b44c';
-                        ctx.fillRect(fx, fy, 2, 1);
-                        ctx.fillRect(fx + 3, fy + 2, 2, 1);
-                        ctx.fillStyle = '#a42423';
-                        ctx.fillRect(fx - 1, fy + 3, 2, 1);
-                    } else {
-                        // 3-layer flower cluster: leaf shadow + stem + petals + bright center
-                        ctx.fillStyle = '#25613a';
-                        ctx.fillRect(fx - 1, fy + 2, 4, 2);
-                        ctx.fillStyle = fc;
-                        ctx.fillRect(fx, fy, 3, 2);
-                        ctx.fillRect(fx + 1, fy - 1, 1, 3);
-                        ctx.fillStyle = '#fff9db';
-                        ctx.fillRect(fx + 1, fy, 1, 1);
-                        if (h1 > 0.52) {
-                            ctx.fillStyle = WILDFLOWER_COLORS[(Math.floor(h3 * 5) + 1) % WILDFLOWER_COLORS.length];
-                            ctx.fillRect(fx + 4, fy + 2, 2, 2);
-                        }
-                    }
-                } else if (h3 > 0.78 && tile.vegetation > 0.28) {
-                    // Lush swaying grass blades & clover tufts
-                    ctx.fillStyle = sn === 'winter' ? '#b9d1e0' : sn === 'autumn' ? '#b89f4b' : '#7cd98e';
-                    const gx = px + 3 + Math.floor(h1 * 8);
-                    const gy = py + 5 + Math.floor(h2 * 6);
-                    ctx.fillRect(gx, gy, 1, 4);
-                    ctx.fillRect(gx + 2, gy + 1, 1, 3);
-                    ctx.fillRect(gx + 4, gy - 1, 1, 4);
-                    if (sn !== 'winter' && h2 > 0.55) {
-                        ctx.fillStyle = sn === 'autumn' ? '#8f7531' : '#358c55';
-                        ctx.fillRect(gx + 1, gy + 3, 3, 1);
-                    }
-                } else if (h2 > 0.935) {
-                    // Small sunlit mossy meadow stone
-                    ctx.fillStyle = '#3f474f';
-                    ctx.fillRect(px + 5, py + 8, 5, 3);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px + 6, py + 7, 3, 2);
-                    ctx.fillStyle = sn === 'winter' ? '#f0f7fc' : '#52b788';
-                    ctx.fillRect(px + 5, py + 7, 2, 1);
-                }
-                break;
-            }
-
-            case TileType.FOREST: {
-                // Regional rotating Season mossy woodland floor
-                const sn = this.world.getEffectiveSeason(tile);
-                if (sn === 'autumn') {
-                    ctx.fillStyle = patch > 0.15 ? '#6e5c32' : '#5c4a28';
-                } else if (sn === 'winter') {
-                    ctx.fillStyle = patch > 0.15 ? '#7c99aa' : '#688596';
-                } else if (sn === 'spring') {
-                    ctx.fillStyle = patch > 0.15 ? '#3b8c60' : '#317a53';
-                } else {
-                    ctx.fillStyle = patch > 0.15 ? '#2f7a52' : '#266846';
-                }
-                ctx.fillRect(px, py, ts, ts);
-                if (h1 > 0.65) {
-                    ctx.fillStyle = '#3d8f61';
-                    ctx.fillRect(px + 2, py + 3, 8, 6);
-                }
-                // Tiny forest floor ferns & red-capped toadstools
-                if (h4 > 0.92) {
-                    ctx.fillStyle = '#f8f9fa';
-                    ctx.fillRect(px + 6, py + 10, 2, 2);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 5, py + 8, 4, 2);
-                } else if (h3 > 0.86) {
-                    ctx.fillStyle = '#52b788';
-                    ctx.fillRect(px + 4, py + 9, 4, 2);
-                    ctx.fillRect(px + 5, py + 7, 2, 2);
-                }
-                ctx.fillStyle = '#1b4a33';
-                if (down && (down.type === TileType.SAND || down.isWater())) ctx.fillRect(px, py + ts - 3, ts, 3);
-                break;
-            }
-
-            case TileType.MOUNTAIN: {
-                // Slate-blue rocky mountain plateau with crisp vertical strata cliffs
-                ctx.fillStyle = tile.elevation > 0.76 ? '#86909c' : tile.elevation > 0.72 ? '#737d88' : '#636c77';
-                ctx.fillRect(px, py, ts, ts);
-
-                // Sunlit NW plateau rim
-                ctx.fillStyle = '#b4bdc7';
-                if (up && up.elevation < 0.68) ctx.fillRect(px, py, ts, 3);
-                if (left && left.elevation < 0.68) ctx.fillRect(px, py, 2, ts);
-
-                // Dramatic stratified cliff face on southern/eastern drop-offs
-                if (down && down.elevation < 0.68) {
-                    ctx.fillStyle = '#474f58';
-                    ctx.fillRect(px, py + ts - 6, ts, 6);
-                    ctx.fillStyle = '#31373d';
-                    ctx.fillRect(px, py + ts - 2, ts, 2);
-                    // Vertical cliff highlight grooves
-                    ctx.fillStyle = '#5c6570';
-                    ctx.fillRect(px + 3, py + ts - 6, 2, 4);
-                    ctx.fillRect(px + 10, py + ts - 6, 2, 4);
-                }
-                if (right && right.elevation < 0.68) {
-                    ctx.fillStyle = '#3c434a';
-                    ctx.fillRect(px + ts - 3, py, 3, ts);
-                }
-
-                // Natural ridge lines, gold/iron/crystal ore veins & boulders
-                if (h4 > 0.93) {
-                    ctx.fillStyle = '#ffd166'; // Gold vein glint
-                    ctx.fillRect(px + 5, py + 6, 3, 2);
-                    ctx.fillRect(px + 7, py + 8, 2, 2);
-                } else if (h3 > 0.94) {
-                    ctx.fillStyle = '#72efdd'; // Crystal vein glint
-                    ctx.fillRect(px + 6, py + 5, 2, 4);
-                    ctx.fillRect(px + 8, py + 7, 2, 2);
-                } else if (h1 > 0.78) {
-                    ctx.fillStyle = '#505861';
-                    ctx.fillRect(px + 3, py + 6, 7, 2);
-                    ctx.fillStyle = '#9aa3ad';
-                    ctx.fillRect(px + 3, py + 5, 6, 1);
-                }
-                break;
-            }
-
-            case TileType.SNOW: {
-                // Crisp glacial snow & ice with soft blue drift shadows
-                ctx.fillStyle = patch > 0.2 ? '#f4f8fc' : '#e6eff7';
-                ctx.fillRect(px, py, ts, ts);
-                ctx.fillStyle = '#b4cfe3';
-                if (down && down.elevation < 0.81) ctx.fillRect(px, py + ts - 4, ts, 4);
-                if (right && right.elevation < 0.81) ctx.fillRect(px + ts - 2, py, 2, ts);
-                if (h3 > 0.86) {
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(px + 3, py + 3, 6, 3);
-                } else if (h2 > 0.91) {
-                    ctx.fillStyle = '#90c2e7'; // icy glint
-                    ctx.fillRect(px + 8, py + 8, 3, 2);
-                }
-                break;
-            }
-
-            case TileType.LAVA: {
-                ctx.fillStyle = '#541205';
-                ctx.fillRect(px, py, ts, ts);
-                ctx.fillStyle = '#c93806';
-                ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
-                ctx.fillStyle = '#ff7b00';
-                ctx.fillRect(px + 2, py + 2, ts - 4, ts - 4);
-                if (h1 > 0.45) {
-                    ctx.fillStyle = '#ffe066';
-                    ctx.fillRect(px + 4, py + 5, 6, 4);
-                }
-                break;
-            }
-
-            case TileType.ASH: {
-                ctx.fillStyle = patch > 0.2 ? '#4d4647' : '#3d3738';
-                ctx.fillRect(px, py, ts, ts);
-                // Charred rock crack
-                if (h2 > 0.78) {
-                    ctx.fillStyle = '#241f20';
-                    ctx.fillRect(px + 3, py + 6, 7, 2);
-                    ctx.fillRect(px + 7, py + 8, 2, 4);
-                }
-                // Tiny smoldering ember
-                if (h4 > 0.88) {
-                    ctx.fillStyle = '#f45b20';
-                    ctx.fillRect(px + Math.floor(h1 * 10) + 2, py + 6, 2, 2);
-                }
-                break;
-            }
-        }
-
-        // Soft noise-dithered edge blending between neighboring seasonal realms (eliminates hard square seams!)
-        if (tile.type === TileType.GRASS || tile.type === TileType.FOREST) {
-            const mySn = this.world.getEffectiveSeason(tile);
-            const snColor = (s) =>
-                s === 'autumn' ? '#8aa145' :
-                s === 'winter' ? '#c4d9e6' :
-                s === 'spring' ? '#58c27b' : '#54b365';
-            const blendEdge = (nbr, side) => {
-                if (!nbr || (nbr.type !== TileType.GRASS && nbr.type !== TileType.FOREST)) return;
-                const nSn = this.world.getEffectiveSeason(nbr);
-                if (nSn === mySn) return;
-                ctx.fillStyle = snColor(nSn);
-                for (let k = 0; k < ts; k += 4) {
-                    const jit = SeededRandom.hash2D(tile.x + k, tile.y + k, 419) > 0.45 ? 2 : 0;
-                    if (side === 'u') ctx.fillRect(px + k, py, 2, 2 + jit);
-                    else if (side === 'd') ctx.fillRect(px + k, py + ts - 2 - jit, 2, 2 + jit);
-                    else if (side === 'l') ctx.fillRect(px, py + k, 2 + jit, 2);
-                    else if (side === 'r') ctx.fillRect(px + ts - 2 - jit, py + k, 2 + jit, 2);
-                }
-            };
-            blendEdge(up, 'u');
-            blendEdge(down, 'd');
-            blendEdge(left, 'l');
-            blendEdge(right, 'r');
-        }
+        if (tile.isLand()) this._drawRelief(ctx, tile, px, py);
 
         // Paved tiles (sim-built boulevards, mountain passes): auto-connecting road tiles, surface by
         // paving tier (1 dirt, 2 cobblestone, 3 flagstone) — the same tiles as the village road layer
         if (tile.paved > 0 && tile.isLand()) {
             const pv = (t) => Boolean(t && t.paved > 0 && t.isLand());
-            const mask = (pv(up) ? 1 : 0) | (pv(right) ? 2 : 0) | (pv(down) ? 4 : 0) | (pv(left) ? 8 : 0);
-            ctx.drawImage(roadTileCanvas(roadStyle(tile.paved), 'human', mask), px, py);
+            const mask = (pv(w.getTile(tile.x, tile.y - 1)) ? 1 : 0) | (pv(w.getTile(tile.x + 1, tile.y)) ? 2 : 0)
+                | (pv(w.getTile(tile.x, tile.y + 1)) ? 4 : 0) | (pv(w.getTile(tile.x - 1, tile.y)) ? 8 : 0);
+            ctx.drawImage(roadTileCanvas(roadStyle(tile.paved), 'human', mask), px, py, ts, ts);
         }
 
-        // Universal 2.5D Diorama Bevels (WorldBox-inspired south-face overhangs + top-left sunlit rim)
-        if (tile.isLand()) {
-            // Subtle sunlit highlight along top/left edges facing lower terrain or water
-            if ((up && up.isWater()) || (up && up.elevation + 0.08 < tile.elevation)) {
-                ctx.fillStyle = 'rgba(255, 248, 220, 0.22)';
-                ctx.fillRect(px, py, ts, 1);
-            }
-            if ((left && left.isWater()) || (left && left.elevation + 0.08 < tile.elevation)) {
-                ctx.fillStyle = 'rgba(255, 248, 220, 0.14)';
-                ctx.fillRect(px, py, 1, ts);
-            }
-            // Crisp 2-3px south-face drop-edge overhang
-            if (down && down.isWater()) {
-                ctx.fillStyle = tile.type === TileType.SAND ? '#9e7430' : tile.type === TileType.SNOW ? '#7c96ad' : '#3a4a2c';
-                ctx.fillRect(px, py + ts - 3, ts, 3);
-                ctx.fillStyle = 'rgba(15, 18, 24, 0.26)';
-                ctx.fillRect(px, py + ts - 1, ts, 1);
-            } else if (down && tile.type !== TileType.SAND && down.type === TileType.SAND) {
-                ctx.fillStyle = 'rgba(32, 48, 22, 0.42)';
-                ctx.fillRect(px, py + ts - 2, ts, 2);
-            } else if (down && tile.type === TileType.SNOW && down.type !== TileType.SNOW) {
-                ctx.fillStyle = 'rgba(102, 128, 152, 0.62)';
-                ctx.fillRect(px, py + ts - 2, ts, 2);
-            } else if (right && right.isWater()) {
-                ctx.fillStyle = 'rgba(20, 24, 30, 0.24)';
-                ctx.fillRect(px + ts - 2, py, 2, ts);
-            }
+        const deco = this._groundDecoName(tile);
+        if (deco) {
+            this._drawDeco(ctx, deco, px, py, SeededRandom.hash2D(tile.x, tile.y, 433), SeededRandom.hash2D(tile.x, tile.y, 577));
         }
 
-        // Coastal wooden/stone water pilings (stilts) supporting structures over shallow water
-        if (tile.hasStilts && tile.type === TileType.SHALLOW_WATER) {
-            ctx.fillStyle = '#3b2416';
-            ctx.fillRect(px + 2, py + 10, 2, 5);
-            ctx.fillRect(px + 12, py + 10, 2, 5);
-            ctx.fillStyle = '#8d5524';
-            ctx.fillRect(px, py + 4, ts, 7);
-            ctx.fillStyle = '#b07d4f';
-            ctx.fillRect(px + 1, py + 5, ts - 2, 2);
-            ctx.fillRect(px + 1, py + 8, ts - 2, 2);
+        // Resource clusters (guarded against biome mismatch)
+        const res = tile.resource;
+        const isLandRes = res === 'gold' || res === 'iron' || res === 'crystal' || res === 'berry' || res === 'herb' || res === 'wheat';
+        const isWaterRes = res === 'fish' || res === 'pearl' || res === 'kelp';
+        if ((isLandRes && !tile.isWater()) || (isWaterRes && !tile.isLand())) {
+            if (!tile.isBurning) this._drawDeco(ctx, `res_${res}`, px, py);
         }
 
-        // Diverse multi-layer outlined resource clusters (guarded against biome mismatch)
-        const _isLandRes = tile.resource === 'gold' || tile.resource === 'iron' || tile.resource === 'crystal' || tile.resource === 'berry' || tile.resource === 'herb' || tile.resource === 'wheat';
-        const _isWaterRes = tile.resource === 'fish' || tile.resource === 'pearl' || tile.resource === 'kelp';
-        if (tile.resource && !tile.isBurning && !(_isLandRes && tile.isWater()) && !(_isWaterRes && tile.isLand())) {
-            switch (tile.resource) {
-                case 'fish':
-                    ctx.fillStyle = 'rgba(220, 248, 255, 0.55)';
-                    ctx.fillRect(px + 3, py + 8, 9, 4);
-                    ctx.fillStyle = '#48cae4';
-                    ctx.fillRect(px + 4, py + 7, 5, 3);
-                    ctx.fillStyle = '#023e8a';
-                    ctx.fillRect(px + 9, py + 8, 2, 2);
-                    break;
-                case 'pearl':
-                    ctx.fillStyle = '#2b2d42';
-                    ctx.fillRect(px + 4, py + 7, 8, 5);
-                    ctx.fillStyle = '#ff99ac';
-                    ctx.fillRect(px + 5, py + 8, 6, 3);
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(px + 7, py + 8, 2, 2);
-                    break;
-                case 'kelp':
-                    ctx.fillStyle = '#1b4332';
-                    ctx.fillRect(px + 5, py + 4, 2, 9);
-                    ctx.fillRect(px + 9, py + 6, 2, 7);
-                    ctx.fillStyle = '#52b788';
-                    ctx.fillRect(px + 4, py + 5, 2, 4);
-                    ctx.fillRect(px + 10, py + 7, 2, 4);
-                    break;
-                case 'gold':
-                    ctx.fillStyle = '#332009'; // hue-shifted sel-out
-                    ctx.fillRect(px + 3, py + 6, 10, 7);
-                    ctx.fillStyle = '#5c4b32';
-                    ctx.fillRect(px + 4, py + 7, 8, 5);
-                    ctx.fillStyle = '#e9b42c';
-                    ctx.fillRect(px + 4, py + 7, 4, 3);
-                    ctx.fillRect(px + 8, py + 9, 4, 3);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 5, py + 7, 3, 2);
-                    ctx.fillRect(px + 9, py + 9, 2, 2);
-                    ctx.fillStyle = '#fff9db'; // glint
-                    ctx.fillRect(px + 5, py + 7, 1, 1);
-                    ctx.fillRect(px + 9, py + 9, 1, 1);
-                    break;
-                case 'iron':
-                    ctx.fillStyle = '#1a2230';
-                    ctx.fillRect(px + 3, py + 6, 10, 7);
-                    ctx.fillStyle = '#5a6573';
-                    ctx.fillRect(px + 4, py + 7, 8, 5);
-                    ctx.fillStyle = '#adb5bd';
-                    ctx.fillRect(px + 5, py + 7, 6, 3);
-                    ctx.fillStyle = '#f1f5f9';
-                    ctx.fillRect(px + 5, py + 7, 2, 2);
-                    break;
-                case 'crystal':
-                    ctx.fillStyle = '#0c3040';
-                    ctx.fillRect(px + 3, py + 6, 10, 8);
-                    ctx.fillRect(px + 5, py + 2, 6, 11);
-                    ctx.fillStyle = '#0077b6';
-                    ctx.fillRect(px + 4, py + 7, 3, 6);
-                    ctx.fillRect(px + 9, py + 8, 3, 5);
-                    ctx.fillStyle = '#48bfe3';
-                    ctx.fillRect(px + 6, py + 3, 4, 9);
-                    ctx.fillStyle = '#e0fbff'; // gleaming crystal facet
-                    ctx.fillRect(px + 7, py + 4, 2, 4);
-                    break;
-                case 'berry':
-                    ctx.fillStyle = '#102a1d';
-                    ctx.fillRect(px + 3, py + 6, 10, 8);
-                    ctx.fillStyle = '#2d6a4f';
-                    ctx.fillRect(px + 4, py + 7, 8, 6);
-                    ctx.fillStyle = '#52b788';
-                    ctx.fillRect(px + 4, py + 7, 6, 3);
-                    ctx.fillStyle = '#e63946';
-                    ctx.fillRect(px + 5, py + 8, 2, 2);
-                    ctx.fillRect(px + 9, py + 9, 2, 2);
-                    ctx.fillStyle = '#ffccd5';
-                    ctx.fillRect(px + 5, py + 8, 1, 1);
-                    break;
-                case 'herb':
-                    ctx.fillStyle = '#102a1d';
-                    ctx.fillRect(px + 4, py + 5, 8, 8);
-                    ctx.fillStyle = '#2d9b72';
-                    ctx.fillRect(px + 5, py + 7, 6, 5);
-                    ctx.fillStyle = '#80ed99';
-                    ctx.fillRect(px + 5, py + 6, 6, 2);
-                    ctx.fillRect(px + 7, py + 4, 2, 5);
-                    ctx.fillStyle = '#e8fff1';
-                    ctx.fillRect(px + 7, py + 4, 1, 2);
-                    break;
-                case 'wheat':
-                    ctx.fillStyle = '#6b4810';
-                    ctx.fillRect(px + 2, py + 6, 12, 7);
-                    ctx.fillStyle = '#c89b3c';
-                    ctx.fillRect(px + 3, py + 7, 10, 5);
-                    ctx.fillStyle = '#ffd166';
-                    ctx.fillRect(px + 4, py + 5, 2, 5);
-                    ctx.fillRect(px + 7, py + 4, 2, 6);
-                    ctx.fillRect(px + 10, py + 5, 2, 5);
-                    break;
-            }
-        }
+        // Coastal wooden pilings (stilts) supporting structures over shallow water
+        if (tile.hasStilts && tile.type === TileType.SHALLOW_WATER) this._drawDeco(ctx, 'stilts', px, py);
 
         // Village territory soft tint overlay
         if (this.showZones && tile.zoneOwner !== null) {
-            const color = ZONE_COLORS[tile.zoneOwner % ZONE_COLORS.length];
-            ctx.fillStyle = color;
+            ctx.fillStyle = ZONE_COLORS[tile.zoneOwner % ZONE_COLORS.length];
             ctx.fillRect(px, py, ts, ts);
         }
+    }
+
+    /**
+     * 2.5D relief of a land tile: lit rim along N/W drops to a same-kind neighbour, a stratified cliff
+     * face where a mountain / snow plateau drops to the south, else a land-over-water south overhang.
+     * 0.5-unit precision.
+     */
+    _drawRelief(ctx, tile, px, py) {
+        const w = this.world;
+        const ts = w.tileSize;
+        const U = 1 / TERRAIN_RES;
+        const e = tile.elevation;
+        const up = w.getTile(tile.x, tile.y - 1);
+        const left = w.getTile(tile.x - 1, tile.y);
+        const kind = this._kindOf(tile);
+        const cliff = this._cliffHeight(tile);
+        // lit rim along a drop to a neighbour of the same kind only: anywhere else an overlay band
+        // (wavy, with its own shade rim) already draws the edge, and a straight line would contradict it
+        const drop = (n) => n && this._kindOf(n) === kind && n.elevation + 0.08 < e;
+        if (drop(up)) {
+            ctx.fillStyle = 'rgba(255, 248, 220, 0.22)';
+            ctx.fillRect(px, py, ts, U);
+        }
+        if (drop(left)) {
+            ctx.fillStyle = 'rgba(255, 248, 220, 0.14)';
+            ctx.fillRect(px, py, U, ts);
+        }
+
+        // (the land-over-water overhang is baked into the water tile below, under its organic shoreline:
+        // see _applyOverhang)
+        if (cliff) ctx.drawImage(this._cliffCanvas(kind, cliff), px, py + ts - cliff * U, ts, cliff * U);
+    }
+
+    /** Cliff face height in texels under a mountain / snow plateau whose south neighbour drops below it, else 0. */
+    _cliffHeight(tile) {
+        const plateau = tile.type === TileType.MOUNTAIN ? 0.68 : tile.type === TileType.SNOW ? 0.81 : -1;
+        if (plateau < 0) return 0;
+        const down = this.world.getTile(tile.x, tile.y + 1);
+        return down && down.elevation < plateau ? (tile.type === TileType.SNOW ? 8 : 10) : 0;
+    }
+
+    /** Ground decoration for a tile (the 16px renderer's hash thresholds), or null. */
+    _groundDecoName(tile) {
+        const x = tile.x, y = tile.y;
+        switch (tile.type) {
+            case TileType.SAND:
+                if (SeededRandom.hash2D(x, y, 389) > 0.96) return 'starfish';
+                if (SeededRandom.hash2D(x, y, 211) > 0.91) return 'seashell';
+                return null;
+            case TileType.GRASS: {
+                if (SeededRandom.hash2D(x, y, 389) > 0.85) {
+                    const sn = this.world.getEffectiveSeason(tile);
+                    if (sn === 'winter') return 'snowdrift';
+                    if (sn === 'autumn') return 'leaves';
+                    return `flower_${Math.floor(SeededRandom.hash2D(x, y, 17) * WILDFLOWER_KINDS)}`;
+                }
+                return SeededRandom.hash2D(x, y, 91) > 0.935 ? 'stone' : null;
+            }
+            case TileType.FOREST:
+                if (SeededRandom.hash2D(x, y, 389) > 0.92) return 'toadstool';
+                if (SeededRandom.hash2D(x, y, 211) > 0.86) return 'fern';
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * Draws a decoSprite (anchor = tile top-left). With jitter hashes jx, jy in 0..1 it is shifted by
+     * up to DECO_JITTER texels, never past the tile box, so a neighbour's re-put cannot clip it.
+     */
+    _drawDeco(ctx, name, px, py, jx = -1, jy = -1) {
+        let d = this._decoCanvases.get(name);
+        if (!d) {
+            const s = decoSprite(name);
+            d = { canvas: toCanvas(s), s };
+            this._decoCanvases.set(name, d);
+        }
+        const s = d.s;
+        const shift = (h, a, size) => {
+            if (h < 0) return 0;
+            const lo = Math.max(a, -DECO_JITTER), hi = Math.min(TEX - size + a, DECO_JITTER);
+            return lo + Math.floor(h * (hi - lo + 1));
+        };
+        const U = 1 / TERRAIN_RES;
+        const ox = shift(jx, s.ax, s.w) - s.ax, oy = shift(jy, s.ay, s.h) - s.ay;
+        ctx.drawImage(d.canvas, px + ox * U, py + oy * U, s.w * U, s.h * U);
+    }
+
+    _cliffCanvas(kind, h) {
+        const key = `${kind}|${h}`;
+        let c = this._cliffCanvases.get(key);
+        if (!c) {
+            c = toCanvas({ w: TEX, h, data: cliffFace(kind, h) });
+            this._cliffCanvases.set(key, c);
+        }
+        return c;
     }
 
     render(elapsedTime, uiState, ai = null, vfx = null) {
@@ -776,7 +675,7 @@ export class Renderer {
 
     /**
      * Collects the handcrafted pixel landmarks across ALL biomes into the world pass
-     * (atlas sprites from js/art/sprites/nature.js, pixel-exact ports of the old fillRect props):
+     * (atlas sprites from js/art/sprites/nature.js, 32px PixelGrid recipes at scale 0.5):
      * - Forest: Pine, Broad Oak, Cypress, seasonal Cherry / Maple / Snow Pine, Berry Bushes, logs
      * - Sand: Coastal Palm Trees & Saguaro cacti
      * - Grass: Reeds, Willows, flowering Shrubs & ancient ruin pillars
@@ -795,8 +694,8 @@ export class Renderer {
         const windBase = elapsedTime * 1.9;
         const cache = this.natureSprites;
         const N = NATURE_ID;
-        // 16px sprites: switch to the half-scale LOD once a sprite pixel is under half a screen pixel
-        const lod = this.camera.zoom < 0.5;
+        // 32px art (scale 0.5): same half-size LOD rule as creatures (zoom × dpr)
+        const lod = this._spriteLod();
         const bset = this._buildingTiles;
         const W = world.width;
         const area = W * world.height;
@@ -837,7 +736,7 @@ export class Renderer {
                 // Depth key: the tile's centre row (an entity standing on this tile, at its centre,
                 // draws in front of the prop; one standing behind it is covered by the canopy)
                 const baseY = y * ts + 8;
-                // Gentle wind sway on canopy (trunk stays anchored!)
+                // Gentle wind sway on canopy, -1/0/+1 sprite px (trunk stays anchored!)
                 const sway = Math.round(Math.sin(windBase + x * 0.45 + y * 0.3) * 0.9);
 
                 if (type === TileType.FOREST) {
@@ -987,85 +886,120 @@ export class Renderer {
         }
     }
 
+    /**
+     * Per-frame water / lava / fire animation over the baked terrain, visible tiles only, no per-tile
+     * allocation: crest glints (frame tables), shore surf (cached strips that follow the
+     * organic shoreline the bake drew), lava crust cracks + ember bubbles, fire, on the 0.5-unit grid.
+     */
     _drawAnimatedOverlays(ctx, elapsedTime) {
-        const ts = this.world.tileSize;
+        const world = this.world;
+        const ts = world.tileSize;
+        const W = world.width;
         const bounds = this.camera.getVisibleBounds();
         const startX = Math.max(0, Math.floor(bounds.left / ts));
-        const endX = Math.min(this.world.width - 1, Math.ceil(bounds.right / ts));
+        const endX = Math.min(W - 1, Math.ceil(bounds.right / ts));
         const startY = Math.max(0, Math.floor(bounds.top / ts));
-        const endY = Math.min(this.world.height - 1, Math.ceil(bounds.bottom / ts));
+        const endY = Math.min(world.height - 1, Math.ceil(bounds.bottom / ts));
+        const blood = world.laws.bloodEffects;
+        // half-unit strokes fade to sub-pixel smears when zoomed out: there the water keeps moving with a
+        // coarse pass instead (a sparse share of tiles lights a device-pixel crest stroke; shores breathe)
+        const zd = this.camera.zoom * (this.dpr || 1);
+        const detail = zd >= WATER_DETAIL_ZOOM;
+        const coarse = detail ? null : coarseStroke(zd);
+        const surfOf = this._surfOf;
+        const lavaOf = this._lavaOf;
+        const lavaGlow = 0.14 + 0.08 * Math.sin(elapsedTime * 3.2);
+        // surf / lava strips are 2 texels per world unit, like the terrain chunks: smooth when minified
+        ctx.imageSmoothingEnabled = zd < TERRAIN_RES;
+        const GLINT = 'rgba(220, 248, 255, 0.38)';
+        ctx.fillStyle = GLINT;
 
-        const shimmerStep = Math.floor(elapsedTime * 2.2);
-        ctx.fillStyle = 'rgba(220, 248, 255, 0.34)';
         for (let y = startY; y <= endY; y++) {
+            const row = world.tiles[y];
             for (let x = startX; x <= endX; x++) {
-                const tile = this.world.tiles[y][x];
-                if (tile.blood > 0 && this.world.laws.bloodEffects) {
+                const tile = row[x];
+                if (tile.blood > 0 && blood) {
                     ctx.fillStyle = tile.blood >= 3 ? 'rgba(110, 12, 22, 0.72)' : tile.blood === 2 ? 'rgba(145, 20, 30, 0.56)' : 'rgba(165, 28, 38, 0.38)';
                     ctx.fillRect(x * ts + 4, y * ts + 8, 4 + tile.blood * 2, 2 + (tile.blood >= 2 ? 2 : 0));
-                    ctx.fillStyle = 'rgba(220, 248, 255, 0.34)';
+                    ctx.fillStyle = GLINT;
+                }
+                const lava = lavaOf[y * W + x];
+                if (lava) {
+                    // thermal glow over the lava coverage only (each tile inside its own box: no overlap),
+                    // then its molten seams brightening in a pulse that ripples across the flow
+                    ctx.globalAlpha = lavaGlow;
+                    ctx.drawImage(lava, 1, 1, TEX, TEX, x * ts, y * ts, ts, ts);
+                    ctx.globalAlpha = 0.55 * (0.5 + 0.5 * Math.sin(elapsedTime * 3.2 + x * 0.9 + y * 1.3));
+                    ctx.drawImage(lava, SURF_CELL + 1, 1, TEX, TEX, x * ts, y * ts, ts, ts);
+                    ctx.globalAlpha = 1;
                 }
                 if (tile.type === TileType.DEEP_WATER || tile.type === TileType.SHALLOW_WATER) {
-                    if ((x * 7 + y * 13 + shimmerStep) % 19 === 0) {
-                        ctx.fillStyle = 'rgba(220, 248, 255, 0.38)';
-                        ctx.fillRect(x * ts + 3, y * ts + 6, 5, 2);
-                    }
-                    // Breathing animated coastal surf wave lapping against land
-                    if (tile.type === TileType.SHALLOW_WATER) {
-                        const waveShift = Math.round((Math.sin(elapsedTime * 2.6 + x * 0.7 + y * 0.5) + 1) * 1.4);
-                        ctx.fillStyle = 'rgba(232, 249, 255, 0.52)';
-                        if (this.world.getTile(x, y - 1)?.isLand()) ctx.fillRect(x * ts + 1, y * ts + waveShift, ts - 2, 1);
-                        if (this.world.getTile(x, y + 1)?.isLand()) ctx.fillRect(x * ts + 1, y * ts + ts - 1 - waveShift, ts - 2, 1);
-                        if (this.world.getTile(x - 1, y)?.isLand()) ctx.fillRect(x * ts + waveShift, y * ts + 1, 1, ts - 2);
-                        if (this.world.getTile(x + 1, y)?.isLand()) ctx.fillRect(x * ts + ts - 1 - waveShift, y * ts + 1, 1, ts - 2);
+                    const px = x * ts, py = y * ts;
+                    const strip = surfOf[y * W + x];
+                    if (strip) {
+                        // shore tile: the breathing surf line, never over its land pixels; no glints
+                        const k = surfOffset(x, y, elapsedTime) * 2;
+                        ctx.drawImage(strip, k * SURF_CELL + 1, 1, TEX, TEX, px, py, ts, ts);
+                    } else if (coarse) {
+                        const g = coarseGlint(x, y, elapsedTime);
+                        if (g) ctx.fillRect(px + g.dx, py + g.dy, g.w > coarse.w ? g.w : coarse.w, coarse.h);
+                    } else {
+                        const g = waterGlints(x, y, elapsedTime);
+                        for (let n = 0; n < g.length; n++) ctx.fillRect(px + g[n].dx, py + g[n].dy, g[n].w, GLINT_H);
                     }
                 } else if (tile.type === TileType.ASH && (x * 11 + y * 5) % 9 === 0) {
                     // Subtle drifting wisp of smoke off charred ash ground
                     const rise = (elapsedTime * 8 + x * 3 + y * 7) % 12;
-                    ctx.fillStyle = `rgba(180, 180, 190, ${(0.22 * (1 - rise / 12)).toFixed(2)})`;
+                    ctx.fillStyle = 'rgb(180, 180, 190)';
+                    ctx.globalAlpha = 0.22 * (1 - rise / 12);
                     ctx.fillRect(x * ts + 7 + Math.round(Math.sin(rise * 0.6)), y * ts + 8 - rise, 2, 2);
+                    ctx.globalAlpha = 1;
+                    ctx.fillStyle = GLINT;
                 }
             }
         }
+        ctx.imageSmoothingEnabled = false;
 
-        if (this.world.lavaTiles.size > 0) {
-            const pulse = Math.floor(elapsedTime * 5);
-            const glowAlpha = (0.14 + 0.08 * Math.sin(elapsedTime * 3.2)).toFixed(2);
-            for (const tile of this.world.lavaTiles) {
+        if (world.lavaTiles.size > 0) {
+            for (const tile of world.lavaTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;
-                const px = tile.x * ts;
-                const py = tile.y * ts;
-                // Warm thermal halo pulsing onto adjacent edges
-                ctx.fillStyle = `rgba(255, 110, 20, ${glowAlpha})`;
-                ctx.fillRect(px - 2, py - 2, ts + 4, ts + 4);
-                const offset = (tile.x * 5 + tile.y * 7 + pulse) % 4;
-                ctx.fillStyle = offset < 2 ? '#fff3b0' : '#ff9f1c';
-                ctx.fillRect(px + 3 + offset, py + 5 + (offset % 2) * 3, 4, 3);
-                // Occasional rising glowing ember bubble
+                // Occasional rising ember bubble: a 1-unit glow with a half-unit hot core
                 if ((tile.x * 3 + tile.y * 11) % 3 === 0) {
                     const lift = (elapsedTime * 10 + tile.x * 5 + tile.y) % 10;
-                    ctx.fillStyle = `rgba(255, 224, 102, ${(0.85 * (1 - lift / 10)).toFixed(2)})`;
-                    ctx.fillRect(px + 6 + Math.round(Math.sin(lift)), py + 6 - lift, 2, 2);
+                    const bx = tile.x * ts + 6.5 + Math.round(Math.sin(lift) * 2) * 0.5;
+                    const by = tile.y * ts + 6 - Math.round(lift * 2) * 0.5;
+                    ctx.globalAlpha = 0.85 * (1 - lift / 10);
+                    ctx.fillStyle = '#ffe066';
+                    ctx.fillRect(bx, by, 1, 1);
+                    ctx.fillStyle = '#fff8dc';
+                    ctx.fillRect(bx, by, 0.5, 0.5);
                 }
             }
+            ctx.globalAlpha = 1;
         }
 
-        if (this.world.burningTiles.size > 0) {
+        if (world.burningTiles.size > 0) {
             const flicker = Math.floor(elapsedTime * 12);
-            for (const tile of this.world.burningTiles) {
+            for (const tile of world.burningTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;
                 const px = tile.x * ts;
                 const py = tile.y * ts;
-                const j = ((tile.x * 3 + tile.y * 5 + flicker) % 3) - 1;
+                const f = tile.x * 3 + tile.y * 5 + flicker;
+                const j = ((f % 5) - 2) * 0.5; // -1..1 in half units
 
                 ctx.fillStyle = PALETTE.SCORCHED;
                 ctx.fillRect(px + 2, py + 10, 12, 5);
                 ctx.fillStyle = PALETTE.FIRE_OUTER;
                 ctx.fillRect(px + 3, py + 4 + j, 10, 9 - j);
+                // flickering half-unit tongue tips above the outer flame
+                ctx.fillRect(px + 4.5 + (f % 2) * 0.5, py + 2.5 + j, 0.5, 1.5);
+                ctx.fillRect(px + 10.5 - (f % 3) * 0.5, py + 3 + j, 0.5, 1);
                 ctx.fillStyle = PALETTE.FIRE_MID;
                 ctx.fillRect(px + 5, py + 5 + j, 6, 7 - j);
+                ctx.fillRect(px + 7.5, py + 4 + j, 1, 1);
                 ctx.fillStyle = PALETTE.FIRE_CORE;
                 ctx.fillRect(px + 6, py + 8, 4, 4);
+                ctx.fillRect(px + 7 + (f % 2) * 0.5, py + 7.5, 1.5, 0.5);
             }
         }
     }

@@ -1166,9 +1166,11 @@ kbd,
     filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.6));
 }
 
+/* The tool grid is the one slot that shows the 32px icon art at an exact 1x: keep it crisp. */
 .tool-icon .px-icon {
-    width: 24px;
-    height: 24px;
+    width: 32px;
+    height: 32px;
+    image-rendering: pixelated;
 }
 
 /* Brush sizes: labelled buttons, [ / ] step through them */
@@ -1502,14 +1504,16 @@ kbd,
     }
 }
 
-/* Custom Hand-Crafted Pixel-Art SVG Icons */
+/* Pixel-art icons: 32px <img> art (or a 16px SVG fallback) in 14-18px HUD slots. A non-integer
+   downscale must be smoothed (nearest-neighbour drops whole rows and breaks the outlines); only an
+   exact-multiple slot (.tool-icon) opts back into pixelated. */
 .px-icon {
     width: 18px;
     height: 18px;
     display: inline-block;
     vertical-align: middle;
     flex-shrink: 0;
-    image-rendering: pixelated;
+    image-rendering: auto;
 }
 
 .mini-stat .px-icon {
