@@ -10,8 +10,8 @@
 import { TileType, WORLD_PRESETS } from './config.js';
 import { RACES, WORLD_AGES } from './race.js';
 import { MAX_TECH_TIER } from './techTree.js';
-import { CombatClass } from './warfare.js';
-import { Village } from './village.js';
+import { CombatClass, OFFENSIVE_TACTICS, TACTIC_MEMORY } from './warfare.js';
+import { Village, treatyKey, treatyKingdoms } from './village.js';
 import { Building, BUILDING_DEFS, BuildingType, getFootprint, syncBuildingTiles } from './building.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
@@ -32,13 +32,20 @@ const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
  * `rl` (personal Q + culture share + last decision source), Q values sparse-packed as Int16 (q·256).
  * Older saves, or a missing/unknown `rl`, load blank brains.
  */
-export const SAVE_VERSION = 7;
+/**
+ * v8: kingdom treaties (truces, as remaining ticks), each village's war-council tactic memory
+ * (tacticHistory / tacticRecord) and raid / raided-caravan cooldowns (remaining ticks). A kingdom
+ * whose founding village is gone keeps its villages together (and its trust) on load. v7 saves load
+ * with no treaties, empty tactic memory and no cooldowns.
+ */
+export const SAVE_VERSION = 8;
 /** First save version whose building positions are footprint anchors. */
 const FOOTPRINT_SAVE_VERSION = 6;
 /** First save version that stores RL brains. */
 const RL_SAVE_VERSION = 7;
 const RL_BLOCK_VERSION = 1;
 const RL_SOURCES = new Set(RL_SOURCE_LIST);
+const TREATY_TYPES = new Set(['truce']);
 
 // Compact integer mapping to keep save files small & fast
 const TYPE_LIST = Object.values(TileType);
@@ -248,6 +255,10 @@ export class SaveManager {
             capturingKingdomId: v.capturingKingdomId ?? null,
             activeDefense: v.activeDefense ?? null,
             lastTacticId: v.lastTacticId ?? null,
+            tacticHistory: Array.isArray(v.tacticHistory) ? v.tacticHistory.slice(-TACTIC_MEMORY) : [],
+            tacticRecord: v.tacticRecord ? JSON.parse(JSON.stringify(v.tacticRecord)) : {},
+            raidCooldownLeft: Math.max(0, (v.raidCooldownUntil ?? 0) - ai.aiTick),
+            caravanRaidedLeft: Math.max(0, (v.caravanRaidedUntil ?? 0) - ai.aiTick),
             festivalSeason: v.festivalSeason ?? -1,
             treeDebt: v.treeDebt || 0,
             timers: {
@@ -403,6 +414,14 @@ export class SaveManager {
             villages,
             entities,
             vessels,
+            // Kingdom ids are village ids; times are relative to now (ticks left / ticks since signed).
+            treaties: Array.from(ai.treaties ?? [], ([key, t]) => ({
+                kingdoms: treatyKingdoms(key),
+                type: t.type,
+                left: Math.max(0, t.until - ai.aiTick),
+                age: Math.max(0, ai.aiTick - t.since),
+                terms: t.terms ? { ...t.terms } : null,
+            })),
         };
     }
 
@@ -577,6 +596,13 @@ export class SaveManager {
             for (const pair of arr(sv, 'trust', ctx)) {
                 if (!Array.isArray(pair) || !isFiniteNum(pair[1])) fail(`${ctx}.trust entry is malformed`);
             }
+            if (arr(sv, 'tacticHistory', ctx).some((id) => typeof id !== 'string')) fail(`${ctx}.tacticHistory is malformed`);
+            if (!absent(sv.tacticRecord)) {
+                if (!isObj(sv.tacticRecord)) fail(`${ctx}.tacticRecord must be an object`);
+                for (const [id, r] of Object.entries(sv.tacticRecord)) numberBag(r, { win: 0, loss: 0 }, `${ctx}.tacticRecord.${id}`);
+            }
+            num(sv, 'raidCooldownLeft', ctx, 0);
+            num(sv, 'caravanRaidedLeft', ctx, 0);
             const buildings = arr(sv, 'buildings', ctx);
             for (let j = 0; j < buildings.length; j++) {
                 const sb = buildings[j];
@@ -654,6 +680,21 @@ export class SaveManager {
             numberBag(ss.cargo, { fish: 0, pearl: 0, kelp: 0, gold: 0 }, `${ctx}.cargo`);
         }
 
+        const savedTreaties = arr(data, 'treaties', 'save');
+        for (let i = 0; i < savedTreaties.length; i++) {
+            const st = savedTreaties[i];
+            const ctx = `treaties[${i}]`;
+            if (!isObj(st)) fail(`${ctx} is not an object`);
+            if (!Array.isArray(st.kingdoms) || st.kingdoms.length !== 2 || !st.kingdoms.every(Number.isInteger)) fail(`${ctx}.kingdoms is malformed`);
+            if (!TREATY_TYPES.has(st.type)) fail(`${ctx}.type "${st.type}" is unknown`);
+            num(st, 'left', ctx, 0);
+            num(st, 'age', ctx, 0);
+            if (!absent(st.terms)) {
+                if (!isObj(st.terms)) fail(`${ctx}.terms must be an object`);
+                num(st.terms, 'priceMult', `${ctx}.terms`, 1);
+            }
+        }
+
         // ================== Build (validation passed; construct fresh objects) ==================
         const villageIdMap = new Map();
         const buildingIdMap = new Map();
@@ -692,6 +733,14 @@ export class SaveManager {
             v.captureProgress = Math.max(0, Math.min(100, num(sv, 'captureProgress', ctx, 0)));
             v.activeDefense = str(sv, 'activeDefense', ctx, null);
             v.lastTacticId = str(sv, 'lastTacticId', ctx, null);
+            v.tacticHistory = arr(sv, 'tacticHistory', ctx).filter((id) => OFFENSIVE_TACTICS[id]).slice(-TACTIC_MEMORY);
+            v.tacticRecord = {};
+            for (const [id, r] of Object.entries(isObj(sv.tacticRecord) ? sv.tacticRecord : {})) {
+                if (OFFENSIVE_TACTICS[id]) v.tacticRecord[id] = numberBag(r, { win: 0, loss: 0 }, `${ctx}.tacticRecord.${id}`);
+            }
+            // Cooldowns are saved as ticks left; _commit rebases them on the live AI tick.
+            v.raidCooldownUntil = Math.max(0, num(sv, 'raidCooldownLeft', ctx, 0));
+            v.caravanRaidedUntil = Math.max(0, num(sv, 'caravanRaidedLeft', ctx, 0));
             v.activeTactic = null; // tied to a campaign; campaigns are not persisted
             v.festivalSeason = num(sv, 'festivalSeason', ctx, -1);
             v.treeDebt = Math.max(0, num(sv, 'treeDebt', ctx, 0));
@@ -728,11 +777,22 @@ export class SaveManager {
 
         SaveManager._fitFootprints(villages, tileType, W, H);
 
+        // Kingdoms: villages saved under one kingdom id stay one kingdom. Its id is the founding
+        // village's new id while that village is still in the kingdom, else the first village left.
+        const kingdomIdMap = new Map();
+        for (let i = 0; i < savedVillages.length; i++) {
+            const oldK = savedVillages[i].kingdomId;
+            if (!Number.isInteger(oldK) || kingdomIdMap.has(oldK)) continue;
+            const founderIdx = savedVillages.findIndex((o) => o.id === oldK && o.kingdomId === oldK);
+            kingdomIdMap.set(oldK, villages[founderIdx >= 0 ? founderIdx : i].id);
+        }
+        const mapKingdom = (oldK) => (absent(oldK) ? null : (kingdomIdMap.get(oldK) ?? null));
+
         // Cross-village links (kingdoms, diplomacy, trust, feuds, war targets)
         for (let i = 0; i < savedVillages.length; i++) {
             const sv = savedVillages[i];
             const v = villages[i];
-            v.kingdomId = mapVillage(sv.kingdomId) ?? v.id;
+            v.kingdomId = mapKingdom(sv.kingdomId) ?? v.id;
             v.diplomacy = new Map();
             for (const [otherOld, status] of arr(sv, 'diplomacy', 'village')) {
                 const other = mapVillage(otherOld);
@@ -747,17 +807,37 @@ export class SaveManager {
             const v = villages[i];
             v.trust = new Map();
             for (const [oldK, score] of arr(sv, 'trust', 'village')) {
-                const k = mapVillage(oldK);
-                if (k !== null && liveKingdoms.has(k)) v.trust.set(k, Math.max(-100, Math.min(100, score)));
+                const k = mapKingdom(oldK);
+                if (k !== null && k !== v.kingdomId && liveKingdoms.has(k)) v.trust.set(k, Math.max(-100, Math.min(100, score)));
             }
             v.bloodFeuds = new Set();
             for (const oldK of arr(sv, 'bloodFeuds', 'village')) {
-                const k = mapVillage(oldK);
-                if (k !== null && liveKingdoms.has(k)) v.bloodFeuds.add(k);
+                const k = mapKingdom(oldK);
+                if (k !== null && k !== v.kingdomId && liveKingdoms.has(k)) v.bloodFeuds.add(k);
             }
-            const capK = mapVillage(sv.capturingKingdomId);
+            const capK = mapKingdom(sv.capturingKingdomId);
             v.capturingKingdomId = capK !== null && liveKingdoms.has(capK) ? capK : null;
             if (v.capturingKingdomId === null) v.captureProgress = 0;
+        }
+        // Every village of a kingdom holds the kingdom's trust: the lead village's (older saves could
+        // leave colonies with a stale copy).
+        for (const v of villages) {
+            const lead = villages.find((o) => o.id === v.kingdomId && o.kingdomId === v.kingdomId) ?? villages.find((o) => o.kingdomId === v.kingdomId);
+            if (lead && lead !== v) v.trust = new Map(lead.trust);
+        }
+
+        // Treaties between kingdoms that are still there; times stay relative until _commit.
+        const treaties = [];
+        for (const st of savedTreaties) {
+            const [kA, kB] = st.kingdoms.map(mapKingdom);
+            if (kA === null || kB === null || kA === kB) continue;
+            const terms = isObj(st.terms) ? {
+                tributeFrom: mapKingdom(st.terms.tributeFrom),
+                tributeTo: mapKingdom(st.terms.tributeTo),
+                priceMult: Math.max(0, num(st.terms, 'priceMult', 'treaty.terms', 1)),
+            } : null;
+            if (terms && (terms.tributeFrom === null || terms.tributeTo === null)) continue;
+            treaties.push({ kingdoms: [kA, kB], type: st.type, left: Math.max(0, num(st, 'left', 'treaty', 0)), age: Math.max(0, num(st, 'age', 'treaty', 0)), terms });
         }
 
         // ---- Entities ----
@@ -880,6 +960,7 @@ export class SaveManager {
             villages,
             entities,
             vessels,
+            treaties,
         };
     }
 
@@ -976,8 +1057,14 @@ export class SaveManager {
         ai._activateContext?.();
         ai.spatialGrid?.clear?.();
         for (const v of state.villages) {
+            // Saved as ticks left: rebase on the live AI tick (which a load does not reset).
+            if (v.raidCooldownUntil > 0) v.raidCooldownUntil += ai.aiTick;
+            if (v.caravanRaidedUntil > 0) v.caravanRaidedUntil += ai.aiTick;
             ai.villages.push(v);
             ai.villageMap.set(v.id, v);
+        }
+        for (const t of state.treaties ?? []) {
+            ai.treaties.set(treatyKey(t.kingdoms[0], t.kingdoms[1]), { type: t.type, since: ai.aiTick - t.age, until: ai.aiTick + t.left, terms: t.terms });
         }
         for (const e of state.entities) {
             ai.entities.push(e);

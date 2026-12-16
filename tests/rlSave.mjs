@@ -57,8 +57,8 @@ export default function register(test) {
     test('RL save v7: culture and personal Q round-trip within 0.005, counters kept', () => {
         const { w, ai } = livedInWorld();
         const save = JSON.parse(JSON.stringify(SaveManager.serialize(engine(w, ai))));
-        assert.equal(SAVE_VERSION, 7);
-        assert.equal(save.version, 7);
+        assert.ok(SAVE_VERSION >= 7, 'v7+ saves carry RL brains');
+        assert.equal(save.version, SAVE_VERSION);
         assert.equal(save.villages[0].rl.v, 1);
         assert.equal(save.entities[0].rl.v, 1);
         assert.deepEqual(save.villages[0].rl.q.length, 6, 'sparse: three cells → six numbers');
