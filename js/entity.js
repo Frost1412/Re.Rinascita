@@ -20,6 +20,7 @@ import {
     createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, RL_FREE_WILL_ERA, buildFeatureVec12,
 } from './rlBrain.js';
 import { mlpWeightsFor, predictMlpLogits } from './rlMlp.js';
+import { PROWL_CHASE_BONUS, PROWL_COURAGE_MULT, PROWL_ARMED_CONTACT, isArmedCitizen } from './beastPressure.js';
 
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
 export const CRITICAL_HUNGER = 85;
@@ -248,6 +249,11 @@ export class Entity {
         /** Creature home range / lair anchor (spawn or birth point; null until first set). */
         this.homeX = null;
         this.homeY = null;
+        /** Era beast pressure (beastPressure.js): village this wolf prowls tonight, until which tick, leaving at dawn. */
+        this.prowlVillageId = null;
+        this.prowlFromVillageId = null;
+        this.prowlUntil = 0;
+        this.prowlLeaving = false;
         /** Scout role memory: intel carried back physically to Town Hall before reporting to King */
         this.scoutPhase = 'depart'; // 'depart' | 'explore' | 'return'
         this.scoutMemory = [];
@@ -3379,7 +3385,7 @@ export class Entity {
         if (!beh.fearless) {
             if (beh.skittish) flee = true;
             else if (this.hp < this.maxHp * beh.fleeHp) flee = true;
-            else if (pow > (this._combatPower() + kin * 0.7) * beh.courage) flee = true;
+            else if (pow > (this._combatPower() + kin * 0.7) * beh.courage * (this.prowlVillageId != null ? PROWL_COURAGE_MULT : 1)) flee = true;
         }
         return { flee, x: sx / pow, y: sy / pow };
     }
@@ -3493,6 +3499,7 @@ export class Entity {
 
     /** Diurnal creatures rest at night, nocturnal ones by day (nf: world night factor, 1 = midnight). */
     _isResting(beh, nf) {
+        if (this.prowlVillageId != null) return false; // a hungry pack on the prowl does not doze
         if (beh.activity === 'diurnal') return nf > 0.7;
         if (beh.activity === 'nocturnal') return nf < 0.3;
         return false;
@@ -3526,11 +3533,14 @@ export class Entity {
         const nf = ai.world.getNightFactor?.() ?? 0;
         let range = beh.chaseRange;
         if (this._isResting(beh, nf)) range *= 0.7;
+        if (this.prowlVillageId != null) range += PROWL_CHASE_BONUS;
         if (beh.undead && nf < 0.4) range = Math.min(range, 5);
         const lair = beh.lairRadius > 0;
         const leash = beh.lairRadius * 2;
         if (lair && dist(this.x, this.y, this.homeX, this.homeY) <= beh.lairRadius) range += 4;
-        const accept = (o, d) => this._canPursue(ai, o, d) && (!lair || dist(o.x, o.y, this.homeX, this.homeY) <= leash);
+        const prowling = this.prowlVillageId != null;
+        const accept = (o, d) => this._canPursue(ai, o, d) && (!lair || dist(o.x, o.y, this.homeX, this.homeY) <= leash) &&
+            (!prowling || d <= PROWL_ARMED_CONTACT || !isArmedCitizen(o));
 
         if (beh.group === 'pack') {
             const shared = this._packTarget(ai, beh, range + 4, accept);
@@ -3928,7 +3938,8 @@ export class Entity {
         if (d < this.getReachTo(other, ai)) return true;
         const t = ai.world.getTile(Math.floor(other.x), Math.floor(other.y));
         if (!t) return false;
-        if (other.raceDef?.isCivilized && t.zoneOwner != null && Array.isArray(this.raceDef.prey)) return false;
+        // Predators leave people inside a village territory alone, except a pack prowling that village.
+        if (other.raceDef?.isCivilized && t.zoneOwner != null && Array.isArray(this.raceDef.prey) && this.prowlVillageId !== other.villageId) return false;
         return isTileWalkable(ai.world, t.x, t.y, this.isFireImmune(), this.canSail(ai));
     }
 

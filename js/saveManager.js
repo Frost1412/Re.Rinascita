@@ -325,6 +325,11 @@ export class SaveManager {
             breedCooldown: e.breedCooldown || 0,
             homeX: e.homeX == null ? null : round2(e.homeX),
             homeY: e.homeY == null ? null : round2(e.homeY),
+            // Era beast pressure (beastPressure.js): a pack prowling a village tonight / leaving at dawn.
+            prowlVillageId: e.prowlVillageId != null && liveVillageIds.has(e.prowlVillageId) ? e.prowlVillageId : null,
+            prowlFromVillageId: e.prowlFromVillageId != null && liveVillageIds.has(e.prowlFromVillageId) ? e.prowlFromVillageId : null,
+            prowlUntil: e.prowlUntil || 0,
+            prowlLeaving: Boolean(e.prowlLeaving),
             poisonTimer: round2(e.poisonTimer),
             frozenTimer: round2(e.frozenTimer),
             routedTimer: round2(e.routedTimer),
@@ -800,6 +805,11 @@ export class SaveManager {
                 e.homeX = se.homeX;
                 e.homeY = se.homeY;
             }
+            // Era beast pressure (optional, absent in older saves: no pack was prowling).
+            e.prowlVillageId = mapVillage(Number.isInteger(se.prowlVillageId) ? se.prowlVillageId : null);
+            e.prowlFromVillageId = mapVillage(Number.isInteger(se.prowlFromVillageId) ? se.prowlFromVillageId : null);
+            e.prowlUntil = Math.max(0, num(se, 'prowlUntil', ctx, 0));
+            e.prowlLeaving = Boolean(se.prowlLeaving);
             e.poisonTimer = num(se, 'poisonTimer', ctx, 0);
             e.frozenTimer = num(se, 'frozenTimer', ctx, 0);
             e.routedTimer = num(se, 'routedTimer', ctx, 0);

@@ -8,8 +8,8 @@
  *
  *   node tools/rlSoak.mjs [--eras=1,2,3,4,5,6] [--seeds=4] [--years=50] [--preset=continents] [--beasts=0] [--json]
  *
- * --beasts=N sends N wolves/bears at every village each 5 years (the default world rarely lets a
- * beast reach a civilian, so era clumsiness only shows under that pressure).
+ * --beasts=N also sends N wolves/bears at every village each 5 years, on top of the era beast
+ * pressure (js/beastPressure.js: direwolf packs prowl T1 villages every dusk, T2 some nights).
  *
  * Acceptance (spec §8): T1 mortality 1.5–2.5× that of T4–T6; RL < 0.08 ms/tick.
  */
