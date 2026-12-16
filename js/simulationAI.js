@@ -3,7 +3,7 @@
  * Diplomacy, Village Founding, Population Growth, and Watchtower Defense.
  */
 
-import { TileType } from './config.js';
+import { CONFIG, TileType } from './config.js';
 import { RACES, RaceId, MEAT_FAUNA_RACES, WILD_BREEDING_RACES, habitatCrossesDeepWater, raceBehavior, raceCulture, homelandScore, PERSONALITY_DEFS } from './race.js';
 const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
 import { Building, BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, occupyFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
@@ -28,7 +28,7 @@ import {
     routeCrossesDeepWater,
 } from './warfare.js';
 import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simContext.js';
-import { applyBloodLesson, inheritCulture, RL_INSIGHT_SECONDS, RL_LESSON_RADIUS } from './rlBrain.js';
+import { applyBloodLesson, inheritCulture, inheritVillageCulture, RL_INSIGHT_SECONDS, RL_LESSON_GRACE_SECONDS, RL_LESSON_RADIUS } from './rlBrain.js';
 import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
@@ -232,8 +232,11 @@ export class AISystem {
      */
     _rlBloodLesson(e) {
         const v = this.villageMap.get(e.villageId);
-        // Only a death inside (or just after) the decision window teaches: older choices are not to blame.
-        if (!v || e.rl.evalTimer < -2 || !applyBloodLesson(v.rlCulture, e.rl.lastState, e.rl.lastAction, v.techLevel ?? 1)) return;
+        // Only a death inside (or just after) the decision window teaches: older choices are not to
+        // blame. Timed on the AI clock — the window timer itself stops while reflexes skip _rlTick.
+        const sinceDecision = (this.aiTick - e.rl.decidedAtTick) / CONFIG.TICK_RATE;
+        if (!v || !(sinceDecision <= e.rl.windowSec + RL_LESSON_GRACE_SECONDS)) return;
+        if (!applyBloodLesson(v.rlCulture, e.rl.lastState, e.rl.lastAction, v.techLevel ?? 1)) return;
         const r2 = RL_LESSON_RADIUS * RL_LESSON_RADIUS;
         for (const o of this.entities) {
             if (o === e || !o.rl || o.villageId !== v.id || !o.isAlive()) continue;
@@ -1736,6 +1739,7 @@ export class AISystem {
             if (rebelSpot && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
                 const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
                 this._ensureUniqueVillageName(rebelVillage);
+                inheritVillageCulture(rebelVillage.rlCulture, v.rlCulture, v.techLevel);
                 const defectors = members.filter((m) => m.role !== 'leader' && m.onVesselId == null).slice(0, 3);
                 for (const d of defectors) {
                     const camp = this.getCampaign(d.campaignId);
@@ -2880,14 +2884,18 @@ export class AISystem {
         if (!best) return null;
         const home = new Village(race, best.x, best.y, w);
         this._ensureUniqueVillageName(home);
+        // Adults first (they lead the exodus), then the children who come with them.
+        const settlers = [...adults, ...people.filter((e) => e.isChild())].slice(0, DIASPORA_MAX_SETTLERS);
+        // They carry what they learned in the town most of them lived in (their fallen city, or the
+        // foreign town that sheltered the exiles).
+        const mother = this._mostCommonVillage(settlers);
+        if (mother) inheritVillageCulture(home.rlCulture, mother.rlCulture, mother.techLevel);
         for (const other of this.villages) {
             home.setRelation(other.id, 'peace');
             other.setRelation(home.id, 'peace');
         }
         this.villages.push(home);
         this.villageMap.set(home.id, home);
-        // Adults first (they lead the exodus), then the children who come with them.
-        const settlers = [...adults, ...people.filter((e) => e.isChild())].slice(0, DIASPORA_MAX_SETTLERS);
         for (const e of settlers) {
             const camp = e.campaignId != null ? this.campaigns.get(e.campaignId) : null;
             if (camp) camp.memberIds = camp.memberIds.filter((id) => id !== e.id);
@@ -2914,6 +2922,23 @@ export class AISystem {
         return home;
     }
 
+    /** The village most of `people` belong to (first in their order on a tie), or null. */
+    _mostCommonVillage(people) {
+        const count = new Map();
+        let best = null;
+        let bestN = 0;
+        for (const e of people) {
+            if (e.villageId == null) continue;
+            const n = (count.get(e.villageId) || 0) + 1;
+            count.set(e.villageId, n);
+            if (n > bestN) {
+                bestN = n;
+                best = e.villageId;
+            }
+        }
+        return best != null ? this.villageMap.get(best) ?? null : null;
+    }
+
     _settleExpedition(ship, homeVillage) {
         const tgt = ship.targetLand || { x: Math.floor(ship.tx), y: Math.floor(ship.ty) };
         const w = this.world;
@@ -2938,6 +2963,7 @@ export class AISystem {
         if (Array.isArray(homeVillage.tacticHistory)) colony.tacticHistory = [...homeVillage.tacticHistory];
         if (homeVillage.tacticRecord) colony.tacticRecord = JSON.parse(JSON.stringify(homeVillage.tacticRecord));
         colony.lastTacticId = homeVillage.lastTacticId ?? null;
+        inheritVillageCulture(colony.rlCulture, homeVillage.rlCulture, homeVillage.techLevel);
 
         // Inherit diplomacy of parent kingdom (never self-war!)
         for (const other of this.villages) {
@@ -3754,6 +3780,8 @@ export class AISystem {
         }
 
         // ===== MODE 2: DISTANT / OVERSEAS TRIBE A PROVINCE =====
+        // The province learns its new masters' ways (its own lessons kept where they know nothing).
+        inheritVillageCulture(v.rlCulture, captor.rlCulture, captor.techLevel);
         v.race = captor.race;
         v.kingdomId = captor.kingdomId;
         v.kingdomName = captor.kingdomName;

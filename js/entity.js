@@ -17,9 +17,9 @@ import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_
 import { simRandom, nextSimId } from './simContext.js';
 import {
     MacroAction, profileFor, encodeState, bucketHp, bucketHunger, selectAction, bestAllowedScore, tdUpdate, rewardTotal,
-    createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, RL_FREE_WILL_ERA, buildFeatureVec12,
+    createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, defianceChance, RL_FREE_WILL_ERA, buildFeatureVec12,
 } from './rlBrain.js';
-import { mlpWeightsFor, predictMlpLogits } from './rlMlp.js';
+import { mlpWeightsFor, predictMlpPrior } from './rlMlp.js';
 import { PROWL_CHASE_BONUS, PROWL_COURAGE_MULT, PROWL_ARMED_CONTACT, isArmedCitizen } from './beastPressure.js';
 
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
@@ -1040,7 +1040,7 @@ export class Entity {
         const pick = selectAction(ctx);
         rl.lastState = ctx.state;
         rl.lastAction = pick.action;
-        rl.lastScore = pick.score;
+        rl.lastScore = pick.q;
         rl.lastSource = pick.source;
         rl.action = pick.action;
         rl.decisions++;
@@ -1058,6 +1058,10 @@ export class Entity {
         rl.kills = 0;
         rl.studied = false;
         rl.evalTimer = RL_WINDOW_MIN + RL_WINDOW_JITTER * simRandom();
+        // When the decision was taken, on the AI clock: the blood-lesson guard reads this, because the
+        // window timer above stops whenever a reflex (plague, fire, rout, sleep) skips _rlTick.
+        rl.decidedAtTick = ai.aiTick ?? 0;
+        rl.windowSec = rl.evalTimer;
         this._rlApply(ai, village, pick.action, obs);
     }
 
@@ -1071,6 +1075,15 @@ export class Entity {
         if ((p === 'pacifist' || p === 'kind') && rl.lastAction === MacroAction.ENGAGE_COMBAT && !rl.provoked) r -= 0.4;
         if ((p === 'brave' || p === 'berserker') && rl.kills > 0) r += 0.6;
         return r;
+    }
+
+    /**
+     * decreeFit for this decision window: 0 (the decree is unbearable today, the citizen may defy it)
+     * with defianceChance when its personality clashes with the decree at T5+, else 1.
+     */
+    _rlDecreeFit(decree, era) {
+        if (decreeFitFor(this.personality, decree, era) === 1) return 1;
+        return simRandom() < defianceChance(this, decree) ? 0 : 1;
     }
 
     /** What the brain sees: the discrete state plus the facts the macro-actions need (spec §3). */
@@ -1106,7 +1119,7 @@ export class Entity {
             hunger: this.hunger,
             threat,
             urgency,
-            decreeFit: decreeFitFor(this.personality, village.activeDecree, era),
+            decreeFit: this._rlDecreeFit(village.activeDecree, era),
             crisis,
             taskBoardEmpty: !openJobs,
             hasConstruction: workSite || Boolean(village.getPendingBlueprint?.()),
@@ -1141,7 +1154,7 @@ export class Entity {
                 betaSelf: prof.betaSelf,
                 mastery: village.rlCulture?.avgMastery ?? 0,
             }, _rlFeat);
-            predictMlpLogits(_rlFeat, era, _rlLogits);
+            predictMlpPrior(_rlFeat, era, _rlLogits);
             ctx.mlp = _rlLogits;
         }
         return { ctx, threatId: foe ? foe.id : null };
