@@ -7,7 +7,7 @@ import { TileType } from '../js/config.js';
 import { World } from '../js/world.js';
 import { AISystem, CRISIS_PACT_RADIUS, HARBOR_TRADE_FOOD, HARBOR_TRADE_GOLD } from '../js/simulationAI.js';
 import { Entity } from '../js/entity.js';
-import { Village } from '../js/village.js';
+import { Village, treatyKey } from '../js/village.js';
 import { Building, BuildingType, occupyFootprint } from '../js/building.js';
 import { setSimRandomOverride } from '../js/simContext.js';
 
@@ -131,6 +131,7 @@ export default function register(test) {
         atWar(ai, o, d);
         o.warTimer = 95;
         d.warTimer = 0;
+        ai.wars.get(treatyKey(o.kingdomId, d.kingdomId)).since = ai.aiTick - 95 * 20; // the war has run 95 s
         Object.assign(d.resources, { gold: 0, iron: 0, food: 0, stone: 0 }); // cannot buy peace
         withRandom(() => ai._updateImperialGeopolitics(), 0.0);
         assert.equal(o.isAtWarWith(d.id), false, 'exhaustion peace');

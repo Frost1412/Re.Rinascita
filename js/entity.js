@@ -20,6 +20,7 @@ import {
     createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, defianceChance, RL_FREE_WILL_ERA, buildFeatureVec12,
 } from './rlBrain.js';
 import { mlpWeightsFor, predictMlpPrior } from './rlMlp.js';
+import { scoutIntel, INTEL_REFRESH_TICKS } from './diplomacy.js';
 import { PROWL_CHASE_BONUS, PROWL_COURAGE_MULT, PROWL_ARMED_CONTACT, isArmedCitizen } from './beastPressure.js';
 
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
@@ -543,6 +544,11 @@ export class Entity {
         this.hp = Math.max(0, this.hp - finalAmt);
         // Creatures remember who hit them (retaliation, threat assessment, herd alarm).
         const src = opts?.source;
+        // Citizens remember which village's arms last hurt them (the war ledger counts the death against
+        // that village's kingdom); any damage without such a source (hunger, fire, beasts) clears it.
+        if (this.raceDef.isCivilized) {
+            this.lastHitVillageId = opts?.sourceVillageId ?? (src?.raceDef?.isCivilized ? src.villageId ?? null : null);
+        }
         if (src && src !== this && this.memory && !this.raceDef.isCivilized) {
             this.memory.lastAttackerId = src.id;
             this.memory.attackedTimer = CREATURE_GRUDGE_SECONDS;
@@ -2565,20 +2571,31 @@ export class Entity {
             }
 
             // v26.0 War Recon: when at war, scouts count enemy towers & walls to help the King pick counter-tactics!
+            // From the third era on they also size up any foreign town they pass (intel older than
+            // INTEL_REFRESH_TICKS is refreshed), which feeds the war council's power estimates.
+            let enemyCity = null;
             if (village.isAtWar() && village.warTargetVillageId !== null) {
-                const enemyCity = ai.getVillage(village.warTargetVillageId);
-                if (enemyCity && dist(this.x, this.y, enemyCity.centerX + 0.5, enemyCity.centerY + 0.5) < 16) {
-                    const towers = enemyCity.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET)).length;
-                    const walls = enemyCity.buildings.filter((b) => b.constructed && !b.ruined && (b.type === BuildingType.WALL || b.type === BuildingType.PRISM_WALL)).length;
-                    village.warIntel?.set(enemyCity.id, { towers, walls, pop: enemyCity.population, updatedAt: w.tickCount });
-                    this.scoutMemory.push({ kind: 'intel', x: enemyCity.centerX, y: enemyCity.centerY });
-                    this.scoutPhase = 'return';
-                    this.memory.intent = 'report';
-                    this.memory.intentReason = 'Reporting enemy defenses';
-                    this._moveToward(dt, ai, hx, hy);
-                    this.stateTimer = 1.2;
-                    return;
+                const c = ai.getVillage(village.warTargetVillageId);
+                if (c && dist(this.x, this.y, c.centerX + 0.5, c.centerY + 0.5) < 16) enemyCity = c;
+            }
+            if (!enemyCity && (village.techLevel ?? 1) >= 3) {
+                for (const o of ai.villages) {
+                    if (o.kingdomId === village.kingdomId || dist(this.x, this.y, o.centerX + 0.5, o.centerY + 0.5) >= 16) continue;
+                    const known = village.warIntel?.get(o.id);
+                    if (known && ai.aiTick - known.updatedAt < INTEL_REFRESH_TICKS) continue;
+                    enemyCity = o;
+                    break;
                 }
+            }
+            if (enemyCity) {
+                village.warIntel?.set(enemyCity.id, { ...scoutIntel(ai, enemyCity), updatedAt: ai.aiTick });
+                this.scoutMemory.push({ kind: 'intel', x: enemyCity.centerX, y: enemyCity.centerY });
+                this.scoutPhase = 'return';
+                this.memory.intent = 'report';
+                this.memory.intentReason = 'Reporting enemy defenses';
+                this._moveToward(dt, ai, hx, hy);
+                this.stateTimer = 1.2;
+                return;
             }
 
             const reached = this.scoutGoal && dist(this.x, this.y, this.scoutGoal.x, this.scoutGoal.y) < 2.2;
@@ -3066,7 +3083,7 @@ export class Entity {
                         const rad = clsDef?.aoeRadius || 2.0;
                         ai._forEntitiesInRadius(bx, by, rad, (foe) => {
                             if (foe.isAlive() && foe.villageId === enemyVillage.id) {
-                                foe.takeDamage(dmg * 0.38, { moraleShock: 10 });
+                                foe.takeDamage(dmg * 0.38, { moraleShock: 10, sourceVillageId: this.villageId });
                             }
                         });
                         ai.vfx?.spawnRing?.(bx * ai.world.tileSize, by * ai.world.tileSize, rad * ai.world.tileSize * 0.65, '#ff9f1c', 0.35);
@@ -3230,7 +3247,7 @@ export class Entity {
                     const rad = clsDef?.aoeRadius || 2.4;
                     ai._forEntitiesInRadius(enemy.x, enemy.y, rad, (other) => {
                         if (other.id !== enemy.id && other.isAlive() && ai._isHostilePair(this, other)) {
-                            other.takeDamage(dmg * 0.42, { moraleShock: 9 });
+                            other.takeDamage(dmg * 0.42, { moraleShock: 9, sourceVillageId: this.villageId });
                             if (tac?.applySlow) other.slowTimer = 3.0;
                         }
                     });

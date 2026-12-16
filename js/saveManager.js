@@ -37,6 +37,9 @@ const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
  * (tacticHistory / tacticRecord) and raid / raided-caravan cooldowns (remaining ticks). A kingdom
  * whose founding village is gone keeps its villages together (and its trust) on load. v7 saves load
  * with no treaties, empty tactic memory and no cooldowns.
+ * Also v8 (optional, default none): treaty terms record how a peace was made (kind, tribute and its
+ * yearly instalments, next one as ticks from now), and the war ledger `wars` (per warring kingdom
+ * pair: age, deaths and towns lost each side, war score).
  */
 export const SAVE_VERSION = 8;
 /** First save version whose building positions are footprint anchors. */
@@ -46,6 +49,37 @@ const RL_SAVE_VERSION = 7;
 const RL_BLOCK_VERSION = 1;
 const RL_SOURCES = new Set(RL_SOURCE_LIST);
 const TREATY_TYPES = new Set(['truce']);
+const TREATY_TERM_KINDS = new Set(['white', 'tribute', 'cession']);
+
+/**
+ * Validates a saved treaty's terms (`ctx`): kind among TREATY_TERM_KINDS when given, tribute payer and
+ * payee both or neither, each one of the treaty's two kingdoms and different, non-negative finite
+ * price multipliers, a whole non-negative number of instalments left and a non-negative delay.
+ */
+/** Treaty terms as saved: the next yearly instalment as ticks from now. */
+function saveTerms(t, now) {
+    const out = { ...t };
+    delete out.nextPayment;
+    if (t.nextPayment != null) out.nextPaymentIn = Math.max(0, t.nextPayment - now);
+    return out;
+}
+
+function validateTreatyTerms(terms, kingdoms, ctx) {
+    if (!isObj(terms)) fail(`${ctx} must be an object`);
+    if (!absent(terms.kind) && !TREATY_TERM_KINDS.has(terms.kind)) fail(`${ctx}.kind "${terms.kind}" is unknown`);
+    const from = terms.tributeFrom;
+    const to = terms.tributeTo;
+    if (absent(from) !== absent(to)) fail(`${ctx} names only one side of its tribute`);
+    if (!absent(from)) {
+        if (!Number.isInteger(from) || !Number.isInteger(to) || !kingdoms.includes(from) || !kingdoms.includes(to) || from === to) {
+            fail(`${ctx}.tributeFrom/tributeTo must be the treaty's two kingdoms`);
+        }
+    }
+    for (const k of ['priceMult', 'yearlyMult', 'nextPaymentIn']) {
+        if (num(terms, k, ctx, 0) < 0) fail(`${ctx}.${k} is negative`);
+    }
+    if (int(terms, 'paymentsLeft', ctx, 0) < 0) fail(`${ctx}.paymentsLeft is negative`);
+}
 
 // Compact integer mapping to keep save files small & fast
 const TYPE_LIST = Object.values(TileType);
@@ -420,7 +454,16 @@ export class SaveManager {
                 type: t.type,
                 left: Math.max(0, t.until - ai.aiTick),
                 age: Math.max(0, ai.aiTick - t.since),
-                terms: t.terms ? { ...t.terms } : null,
+                terms: t.terms ? saveTerms(t.terms, ai.aiTick) : null,
+            })),
+            // The war ledger: kingdom pair, ticks since the war began, deaths / towns lost each side
+            // (same order as `kingdoms`), war score (positive: the first kingdom is winning).
+            wars: Array.from(ai.wars ?? [], ([key, wr]) => ({
+                kingdoms: treatyKingdoms(key),
+                age: Math.max(0, ai.aiTick - wr.since),
+                deaths: [...wr.deaths],
+                lost: [...wr.lost],
+                score: wr.score,
             })),
         };
     }
@@ -689,10 +732,19 @@ export class SaveManager {
             if (!TREATY_TYPES.has(st.type)) fail(`${ctx}.type "${st.type}" is unknown`);
             num(st, 'left', ctx, 0);
             num(st, 'age', ctx, 0);
-            if (!absent(st.terms)) {
-                if (!isObj(st.terms)) fail(`${ctx}.terms must be an object`);
-                num(st.terms, 'priceMult', `${ctx}.terms`, 1);
+            if (!absent(st.terms)) validateTreatyTerms(st.terms, st.kingdoms, `${ctx}.terms`);
+        }
+        const savedWars = arr(data, 'wars', 'save');
+        for (let i = 0; i < savedWars.length; i++) {
+            const sw = savedWars[i];
+            const ctx = `wars[${i}]`;
+            if (!isObj(sw)) fail(`${ctx} is not an object`);
+            if (!Array.isArray(sw.kingdoms) || sw.kingdoms.length !== 2 || !sw.kingdoms.every(Number.isInteger) || sw.kingdoms[0] === sw.kingdoms[1]) fail(`${ctx}.kingdoms is malformed`);
+            for (const k of ['deaths', 'lost']) {
+                if (!Array.isArray(sw[k]) || sw[k].length !== 2 || !sw[k].every((n) => Number.isInteger(n) && n >= 0)) fail(`${ctx}.${k} must be two non-negative integers`);
             }
+            if (num(sw, 'age', ctx, 0) < 0) fail(`${ctx}.age is negative`);
+            num(sw, 'score', ctx, 0);
         }
 
         // ================== Build (validation passed; construct fresh objects) ==================
@@ -831,13 +883,31 @@ export class SaveManager {
         for (const st of savedTreaties) {
             const [kA, kB] = st.kingdoms.map(mapKingdom);
             if (kA === null || kB === null || kA === kB) continue;
-            const terms = isObj(st.terms) ? {
-                tributeFrom: mapKingdom(st.terms.tributeFrom),
-                tributeTo: mapKingdom(st.terms.tributeTo),
-                priceMult: Math.max(0, num(st.terms, 'priceMult', 'treaty.terms', 1)),
-            } : null;
-            if (terms && (terms.tributeFrom === null || terms.tributeTo === null)) continue;
+            let terms = null;
+            if (isObj(st.terms)) {
+                const tt = st.terms;
+                terms = {};
+                if (!absent(tt.kind)) terms.kind = tt.kind;
+                if (!absent(tt.tributeFrom)) {
+                    terms.tributeFrom = mapKingdom(tt.tributeFrom);
+                    terms.tributeTo = mapKingdom(tt.tributeTo);
+                    terms.priceMult = num(tt, 'priceMult', 'treaty.terms', 1);
+                    if (terms.tributeFrom === null || terms.tributeTo === null) continue;
+                }
+                if (!absent(tt.yearlyMult)) terms.yearlyMult = tt.yearlyMult;
+                if (!absent(tt.paymentsLeft)) terms.paymentsLeft = tt.paymentsLeft;
+                if (!absent(tt.nextPaymentIn)) terms.nextPaymentIn = tt.nextPaymentIn;
+            }
             treaties.push({ kingdoms: [kA, kB], type: st.type, left: Math.max(0, num(st, 'left', 'treaty', 0)), age: Math.max(0, num(st, 'age', 'treaty', 0)), terms });
+        }
+        // The war ledger, for kingdom pairs that are both still there (in the mapped kingdoms' order).
+        const wars = [];
+        for (const sw of savedWars) {
+            const [kA, kB] = sw.kingdoms.map(mapKingdom);
+            if (kA === null || kB === null || kA === kB) continue;
+            const flip = (kA < kB) !== (sw.kingdoms[0] < sw.kingdoms[1]);
+            const pair = (x) => (flip ? [x[1], x[0]] : [x[0], x[1]]);
+            wars.push({ kingdoms: [kA, kB].sort((a, b) => a - b), age: num(sw, 'age', 'war', 0), deaths: pair(sw.deaths), lost: pair(sw.lost), score: (flip ? -1 : 1) * num(sw, 'score', 'war', 0) });
         }
 
         // ---- Entities ----
@@ -961,6 +1031,7 @@ export class SaveManager {
             entities,
             vessels,
             treaties,
+            wars,
         };
     }
 
@@ -1064,7 +1135,15 @@ export class SaveManager {
             ai.villageMap.set(v.id, v);
         }
         for (const t of state.treaties ?? []) {
-            ai.treaties.set(treatyKey(t.kingdoms[0], t.kingdoms[1]), { type: t.type, since: ai.aiTick - t.age, until: ai.aiTick + t.left, terms: t.terms });
+            let terms = t.terms;
+            if (terms && terms.nextPaymentIn != null) {
+                terms = { ...terms, nextPayment: ai.aiTick + terms.nextPaymentIn };
+                delete terms.nextPaymentIn;
+            }
+            ai.treaties.set(treatyKey(t.kingdoms[0], t.kingdoms[1]), { type: t.type, since: ai.aiTick - t.age, until: ai.aiTick + t.left, terms });
+        }
+        for (const wr of state.wars ?? []) {
+            ai.wars?.set(treatyKey(wr.kingdoms[0], wr.kingdoms[1]), { since: ai.aiTick - wr.age, deaths: wr.deaths, lost: wr.lost, score: wr.score, rejectedAt: -Infinity });
         }
         for (const e of state.entities) {
             ai.entities.push(e);

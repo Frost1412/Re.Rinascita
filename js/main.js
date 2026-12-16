@@ -103,6 +103,7 @@ function init() {
     const eventVariantFor = (textKey) => {
         if (
             textKey === 'event.war' ||
+            textKey.startsWith('event.warFor') || textKey === 'event.warRevenge' || textKey === 'event.warOpportunity' ||
             textKey === 'event.coup' ||
             textKey === 'event.rebellion' ||
             textKey === 'event.conquest' ||
@@ -113,6 +114,8 @@ function init() {
         ) return 'war';
         if (
             textKey === 'event.peace' ||
+            textKey.startsWith('event.peace') && textKey !== 'event.peaceRejected' ||
+            textKey === 'event.feudEnded' ||
             textKey === 'event.blessed' ||
             textKey === 'event.goldenRuler' ||
             textKey === 'event.succession' ||
@@ -663,9 +666,22 @@ function init() {
                             const ks = key.split(':').map(Number);
                             if (tr.until <= ai.aiTick || !ks.includes(village.kingdomId)) continue;
                             const other = ai._kingdomLead(ks[0] === village.kingdomId ? ks[1] : ks[0]);
-                            if (other) rows.push(`${other.kingdomName}${tr.terms ? ' 💰' : ''} (${Math.ceil((tr.until - ai.aiTick) / 120)} ${t('insp.yearsLeft')})`);
+                            if (other) rows.push(`${other.kingdomName}${tr.terms?.tributeFrom != null ? ' 💰' : ''} (${Math.ceil((tr.until - ai.aiTick) / 120)} ${t('insp.yearsLeft')})`);
                         }
                         return rows.length ? `<div class="insp-row"><span>${t('insp.truces')}</span><strong>${rows.join(', ')}</strong></div>` : '';
+                    })()}
+                    ${(() => {
+                        // Wars of this village's kingdom from the war ledger: dead and towns lost, ours / theirs.
+                        const ai = engine.ai;
+                        const rows = [];
+                        for (const [key, wr] of ai.wars ?? []) {
+                            const ks = key.split(':').map(Number);
+                            const side = ks.indexOf(village.kingdomId);
+                            if (side < 0) continue;
+                            const other = ai._kingdomLead(ks[1 - side]);
+                            if (other) rows.push(`${other.kingdomName} ⚔ ${wr.deaths[side]}/${wr.deaths[1 - side]} · ${wr.lost[side]}/${wr.lost[1 - side]}`);
+                        }
+                        return rows.length ? `<div class="insp-row"><span>${t('insp.wars')}</span><strong>${rows.join(', ')}</strong></div>` : '';
                     })()}
                     ${village.activeTactic ? `<div class="insp-row"><span>${t('insp.tactic')}</span><strong style="color:#ff9f1c">⚔ ${t(`tactic.${village.activeTactic}`)}</strong></div>` : ''}
                     ${village.activeDefense ? `<div class="insp-row"><span>${t('insp.defense')}</span><strong style="color:#72efdd">🛡 ${t(`defense.${village.activeDefense}`)}</strong></div>` : ''}
