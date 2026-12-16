@@ -57,6 +57,23 @@ function causeOf(e) {
 }
 
 /**
+ * Counts `ai`'s conquests into R.conquests (annex when the captor borders the city, else a province)
+ * and towns ceded by a peace treaty (opts.cession) apart, into R.cessions, by the town's era. Every
+ * argument reaches the real _conquerVillage.
+ */
+export function hookConquests(ai, R) {
+    const conquer = ai._conquerVillage.bind(ai);
+    ai._conquerVillage = (v, captor, members, opts) => {
+        if (opts?.cession) inc(R.cessions, eraKey(v));
+        else {
+            const annex = ai._bordersTouchOrNear(captor, v, 28) && captor.id !== v.id;
+            inc(R.conquests[annex ? 'annex' : 'province'], eraKey(v));
+        }
+        return conquer(v, captor, members, opts);
+    };
+}
+
+/**
  * Runs one seed for `years` sim-years and returns its raw counts. Prototype hooks (damage source,
  * relation changes) are removed again before returning, so the caller's process is left untouched.
  */
@@ -73,7 +90,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         deaths: {}, deathsOldAge: {}, citizenYears: {},
         campaigns: { byAttackerRace: {}, byKind: {}, byRacePair: {}, outcomes: {}, byAggressorRace: {} },
         wars: { declaredByRace: {}, peaces: 0, peacesByRacePair: {} },
-        conquests: { annex: {}, province: {} },
+        conquests: { annex: {}, province: {} }, cessions: {},
         flips: {}, pairYears: 0,
         actions: {}, sources: {}, decisions: {}, culture: null,
         perYear: [], villages: {}, raceExtinct: [],
@@ -155,13 +172,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         }
         return setRelation.call(this, otherId, status);
     };
-    // ---- conquests (annex when the captor borders the city, else a province)
-    const conquer = ai._conquerVillage.bind(ai);
-    ai._conquerVillage = (v, captor, members) => {
-        const annex = ai._bordersTouchOrNear(captor, v, 28) && captor.id !== v.id;
-        inc(R.conquests[annex ? 'annex' : 'province'], eraKey(v));
-        return conquer(v, captor, members);
-    };
+    hookConquests(ai, R);
     // ---- decisions: the macro-action each citizen picks, counted when it is picked
     const rlTick = Entity.prototype._rlTick;
     Entity.prototype._rlTick = function soakRlTick(dt, aiSys, village, ...rest) {
@@ -335,6 +346,8 @@ export function mergeRuns(runs) {
     };
     S.conquests = { annex: sumObj(runs, (r) => r.conquests.annex), province: sumObj(runs, (r) => r.conquests.province) };
     S.conquests.victimsT3plus = ['T3', 'T4', 'T5', 'T6'].reduce((n, e) => n + (S.conquests.annex[e] || 0) + (S.conquests.province[e] || 0), 0);
+    S.cessions = sumObj(runs, (r) => r.cessions);
+    S.cessionsT3plus = ['T3', 'T4', 'T5', 'T6'].reduce((n, e) => n + (S.cessions[e] || 0), 0);
 
     // war<->peace flips: per race pair (summed over seeds, scaled to 100 years — the scratch baseline's
     // unit) and per village pair per 100 years (flips / village-pair-years).
@@ -411,6 +424,7 @@ export function formatSummary(S) {
     L.push(`campaign shares: non-orc ${S.campaigns.nonOrcShare} (without raids ${S.campaigns.nonOrcShareNoRaids}), by a non-orc aggressor ${S.campaigns.nonOrcAggressorShare}`);
     L.push(`kingdom wars declared by race: ${JSON.stringify(S.wars.declaredByRace)}  peaces made: ${S.wars.peaces} ${JSON.stringify(S.wars.peacesByRacePair)}`);
     L.push(`conquests annex by victim era: ${JSON.stringify(S.conquests.annex)}  province: ${JSON.stringify(S.conquests.province)}  (T3+ victims ${S.conquests.victimsT3plus})`);
+    L.push(`towns ceded by treaty by era: ${JSON.stringify(S.cessions)}  (T3+ ${S.cessionsT3plus}; T3+ conquests + cessions ${S.conquests.victimsT3plus + S.cessionsT3plus})`);
     L.push(`diplomacy: ${Object.entries(S.keyEvents).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     L.push(`war<->peace flips: total ${S.flips.total}, ${S.flips.perVillagePairPer100y} per village pair per 100 y; to-war per 100 y by race pair: ${JSON.stringify(S.flips.per100yByRacePair)}`);
     return L.join('\n');

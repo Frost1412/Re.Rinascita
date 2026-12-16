@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
-import { runSeed, mergeRuns, formatSummary } from '../tools/civSoak.mjs';
+import { runSeed, mergeRuns, formatSummary, hookConquests } from '../tools/civSoak.mjs';
 
 export default function register(test) {
     test('civSoak: 1 seed x 2 years yields a summary with every key counter and restores its hooks', () => {
@@ -27,6 +27,7 @@ export default function register(test) {
         for (const k of ['byAttackerRace', 'byKind', 'outcomes', 'byAggressorRace', 'nonOrcShare', 'nonOrcShareNoRaids', 'nonOrcAggressorShare']) assert.ok(k in S.campaigns, `campaigns.${k}`);
         for (const k of ['declaredByRace', 'peaces', 'peacesByRacePair']) assert.ok(k in S.wars, `wars.${k}`);
         assert.ok('victimsT3plus' in S.conquests);
+        assert.ok('cessions' in S && 'cessionsT3plus' in S, 'towns ceded by treaty');
         for (const k of ['annex', 'province']) assert.ok(k in S.conquests, `conquests.${k}`);
         for (const k of ['T2', 'T3', 'T4', 'T5', 'T6']) assert.ok(k in S.firstEraYear, `firstEraYear.${k}`);
         assert.ok('perVillagePairPer100y' in S.flips && 'per100yByRacePair' in S.flips);
@@ -37,5 +38,22 @@ export default function register(test) {
         assert.equal(S.cultureCells.year, 2, 'a 2-year run counts the culture at its last year');
         assert.ok(Number.isInteger(S.cultureCells.bySeed[0]), 'culture cells counted');
         assert.match(formatSummary(S), /flips/);
+    });
+
+    test('civSoak: the conquest hook forwards every argument and counts treaty cessions apart', () => {
+        const calls = [];
+        const ai = {
+            _conquerVillage(...args) { calls.push(args); },
+            _bordersTouchOrNear: () => true,
+        };
+        const R = { conquests: { annex: {}, province: {} }, cessions: {} };
+        hookConquests(ai, R);
+        const town = { id: 1, techLevel: 3 };
+        const captor = { id: 2 };
+        ai._conquerVillage(town, captor, [], { cession: true });
+        ai._conquerVillage(town, captor, []);
+        assert.deepEqual(calls[0], [town, captor, [], { cession: true }], 'opts reach the real _conquerVillage');
+        assert.deepEqual(R.cessions, { T3: 1 });
+        assert.deepEqual(R.conquests.annex, { T3: 1 });
     });
 }
