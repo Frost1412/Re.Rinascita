@@ -582,6 +582,102 @@ export default function register(test) {
         }
     });
 
+    test('T4 fix 1: liberation — the former kingdom retakes its province and the captor\'s governor no longer rules', () => {
+        const { w, ai } = flatWorld();
+        const captor = addVillage(ai, new Village('orc', 15, 15, w), 12);
+        people(ai, captor, 6);
+        const elves = addVillage(ai, new Village('elf', 15, 100, w));
+        people(ai, elves, 4);
+        const town = colonyOf(ai, elves, 100, 100, w, 6);
+        people(ai, town, 6);
+        ai._setKingdomRelation(captor.kingdomId, elves.kingdomId, 'war');
+        ai._conquerVillage(town, captor, membersOf(ai, town));
+        const gov = ai.entityMap.get(town.governorId);
+        assert.ok(gov && gov.role === 'leader');
+        ai._conquerVillage(town, elves, membersOf(ai, town)); // retaken by its former kingdom
+        assert.equal(town.kingdomId, elves.kingdomId);
+        assert.equal(town.formerKingdomId, null, 'liberated, not occupied');
+        assert.equal(town.governorId, null);
+        assert.notEqual(gov.role, 'leader', 'the enemy governor is removed');
+        assert.notEqual(town.leaderId, gov.id);
+        assert.equal(gov.occupierKingdomId ?? null, null, 'no longer an occupier');
+        assert.ok(town.unrest <= 20);
+    });
+
+    test('T4 fix 2: same-race occupation — the captor\'s men are known by origin, not race', () => {
+        const setup = (captorPop = 6) => {
+            const { w, ai } = flatWorld();
+            const captor = addVillage(ai, new Village('orc', 15, 15, w), 12);
+            people(ai, captor, captorPop);
+            const home = addVillage(ai, new Village('orc', 15, 100, w));
+            people(ai, home, 4);
+            const town = colonyOf(ai, home, 100, 100, w, 8);
+            const natives = [...people(ai, town, 4), ...people(ai, town, 4, 'soldier')];
+            ai._setKingdomRelation(captor.kingdomId, home.kingdomId, 'war');
+            return { w, ai, captor, home, town, natives };
+        };
+        {
+            const { ai, captor, home, town, natives } = setup();
+            ai._conquerVillage(town, captor, natives);
+            assert.equal(town.unrest, OCCUPATION_UNREST, 'native orc soldiers are locals, not the captor\'s garrison');
+            const gov = ai.entityMap.get(town.governorId);
+            assert.ok(gov && !natives.includes(gov), 'the governor comes from the captor');
+            assert.equal(gov.occupierKingdomId, captor.kingdomId);
+            // The uprising: native soldiers rise with their town; only the governor goes home.
+            town.unrest = 100;
+            days(ai, town, 1, 0.0);
+            assert.equal(town.kingdomId, home.kingdomId, 'back to its former kingdom');
+            assert.ok(natives.every((e) => e.villageId === town.id), 'every native stays and rises');
+            assert.equal(gov.villageId, captor.id, 'the governor flees home');
+            assert.equal(gov.occupierKingdomId ?? null, null);
+        }
+        {
+            // A small captor sends a soldier of its own garrison as governor, never a native.
+            const { ai, captor, town, natives } = setup(1);
+            const [garrison] = people(ai, town, 1, 'soldier');
+            garrison.occupierKingdomId = captor.kingdomId;
+            ai._conquerVillage(town, captor, [...natives, garrison]);
+            assert.equal(town.governorId, garrison.id);
+            const { ai: ai2, captor: captor2, town: town2, natives: natives2 } = setup(1);
+            ai2._conquerVillage(town2, captor2, natives2);
+            assert.equal(town2.governorId, null, 'no native is named the captor\'s governor');
+        }
+        {
+            // A town emptied by the war and held by the captor's garrison (marked on arrival) starts calm.
+            const { ai, captor, town, natives } = setup();
+            for (const e of natives) e.hp = 0;
+            ai.entities = ai.entities.filter((e) => e.isAlive());
+            const garrison = people(ai, captor, 3, 'soldier');
+            for (const g of garrison) {
+                g.x = town.centerX + 0.5;
+                g.y = town.centerY + 2;
+            }
+            town.population = 0;
+            ai._rebuildSpatialHash();
+            withRandom(() => ai.step(0.05), 0.99);
+            assert.ok(ai.villages.includes(town) && town.kingdomId === captor.kingdomId, 'taken by its garrison');
+            const held = garrison.filter((g) => g.villageId === town.id);
+            assert.ok(held.length >= 2 && held.every((g) => g.occupierKingdomId === captor.kingdomId), 'the garrison is marked as the captor\'s');
+            assert.ok(garrison.filter((g) => g.villageId !== town.id).every((g) => g.occupierKingdomId == null || g.id === town.governorId));
+            assert.ok(town.unrest < OCCUPATION_UNREST / 2);
+        }
+        {
+            // The mark survives a save.
+            const { w, ai, captor, town, natives } = setup();
+            ai._conquerVillage(town, captor, natives);
+            const save = JSON.parse(JSON.stringify(SaveManager.serialize(engine(w, ai))));
+            const ai2 = reload(save);
+            const t2 = ai2.villages[ai.villages.indexOf(town)];
+            const g2 = ai2.entityMap.get(t2.governorId);
+            assert.equal(g2.occupierKingdomId, t2.kingdomId);
+            assert.ok(ai2.entities.filter((e) => e.villageId === t2.id && e.id !== g2.id).every((e) => e.occupierKingdomId == null));
+            const bad = JSON.parse(JSON.stringify(save));
+            bad.entities[0].occupierKingdomId = 'x';
+            const { w: w3, ai: ai3 } = flatWorld(60);
+            assert.throws(() => SaveManager.deserialize(engine(w3, ai3), bad), /Corrupt save/);
+        }
+    });
+
     test('T4 visibility: every new event and inspector key exists in en, vi and it; a state day is a sim-second', () => {
         assert.equal(STATE_DAY_SECONDS, 1);
         const keys = ['event.government', 'event.reform', 'event.uprising', 'event.governor',

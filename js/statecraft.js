@@ -351,6 +351,7 @@ export const StatecraftMethods = {
         if (v.unrest <= 0 && v.formerKingdomId != null) {
             v.formerKingdomId = null; // assimilated: the governor is simply its ruler now
             v.governorId = null;
+            this._clearOccupiers(v, v.kingdomId);
         }
     },
 
@@ -365,18 +366,24 @@ export const StatecraftMethods = {
 
     /**
      * Citizens who join a rebellion or an uprising (Task 6 replaces this with citizen loyalty): never the
-     * governor or anyone at sea; in a rebellion not the ruler; in an uprising against `foreignRace`
-     * masters not their soldiers. At most `max`, in member order.
+     * governor or anyone at sea; in a rebellion not the ruler; in an uprising against kingdom
+     * `occupierK` not the men it sent (occupierKingdomId, set when its garrison and governor arrive).
+     * At most `max`, in member order.
      */
-    _rebelParticipants(v, members, max = Infinity, foreignRace = null) {
+    _rebelParticipants(v, members, max = Infinity, occupierK = null) {
         const out = [];
         for (const m of members) {
             if (out.length >= max) break;
             if (m.onVesselId != null || m.id === v.governorId) continue;
-            if (foreignRace ? (m.race === foreignRace && m.role === 'soldier') : m.role === 'leader') continue;
+            if (occupierK != null ? m.occupierKingdomId === occupierK : m.role === 'leader') continue;
             out.push(m);
         }
         return out;
+    },
+
+    /** The occupiers of `v` (marked occupierKingdomId === k) are occupiers no more. */
+    _clearOccupiers(v, k) {
+        for (const e of this.entities) if (e.villageId === v.id && e.occupierKingdomId === k) e.occupierKingdomId = null;
     },
 
     /**
@@ -387,9 +394,7 @@ export const StatecraftMethods = {
     _uprising(v, members) {
         const captorK = v.kingdomId;
         const captorName = v.kingdomName;
-        const captorLead = this._kingdomLead(captorK);
-        const captorRace = captorLead && captorLead !== v ? captorLead.race : null;
-        const rebels = this._rebelParticipants(v, members, Infinity, captorRace);
+        const rebels = this._rebelParticipants(v, members, Infinity, captorK);
         if (rebels.length === 0) return false;
         const alive = (k) => k != null && this.villages.some((o) => o !== v && o.kingdomId === k);
         const restoreK = alive(v.formerKingdomId) ? v.formerKingdomId : (v.id !== captorK && alive(v.id) ? v.id : null);
@@ -409,6 +414,7 @@ export const StatecraftMethods = {
         for (const m of members) {
             if (rising.has(m) || m.onVesselId != null) continue;
             if (m.role === 'leader') m.role = 'soldier';
+            m.occupierKingdomId = null; // home again
             if (!home) continue;
             const camp = this.getCampaign?.(m.campaignId);
             if (camp) camp.memberIds = camp.memberIds.filter((id) => id !== m.id);
@@ -484,33 +490,40 @@ export const StatecraftMethods = {
 
     /**
      * Occupation of province `v` just taken by `captor` from kingdom `formerK` (`cession`: by treaty):
-     * unrest by how many of its people are not the captor's soldiers, the former kingdom remembered, the
-     * old ruler removed and a governor sent from the captor. A town its former kingdom takes back is
-     * liberated instead (light unrest, no occupation).
+     * unrest by how many of its people are locals (not men the captor sent: occupierKingdomId), the
+     * former kingdom remembered, the old ruler removed and a governor sent from the captor. A town its
+     * former kingdom takes back is liberated instead (light unrest, no occupation): the previous
+     * occupier's governor is removed and its men stay as ordinary subjects.
      */
     _occupy(v, captor, formerK, cession) {
         v.government = captor.government;
         const people = this.entities.filter((e) => e.villageId === v.id && e.isAlive());
+        const removeRuler = () => {
+            for (const e of people) {
+                if (e.role === 'leader') {
+                    e.role = 'worker';
+                    e.caste = 'worker';
+                }
+            }
+            v.leaderId = null;
+            v.leaderName = '';
+            v.governorId = null;
+        };
         if (v.formerKingdomId != null && v.formerKingdomId === captor.kingdomId) {
             v.unrest = Math.min(v.unrest ?? 0, LIBERATION_UNREST);
             v.formerKingdomId = null;
-            v.governorId = null;
+            removeRuler();
+            this._clearOccupiers(v, formerK);
             return;
         }
         let locals = 0;
-        for (const e of people) if (e.race !== captor.race || e.role !== 'soldier') locals++;
+        for (const e of people) if (e.occupierKingdomId !== captor.kingdomId) locals++;
         const share = people.length ? locals / people.length : 1;
         v.unrest = clamp(Math.max(v.unrest ?? 0, (cession ? CESSION_UNREST : OCCUPATION_UNREST) * (0.3 + 0.7 * share)), 0, 100);
         v.formerKingdomId = formerK;
-        for (const e of people) {
-            if (e.role === 'leader') {
-                e.role = 'worker';
-                e.caste = 'worker';
-            }
-        }
-        v.leaderId = null;
-        v.leaderName = '';
-        v.governorId = null;
+        // The previous occupier's men (a town changing masters again) are just its people now.
+        if (formerK !== captor.kingdomId) this._clearOccupiers(v, formerK);
+        removeRuler();
         const gov = this._pickGovernor(captor, people);
         if (!gov) return;
         const camp = this.getCampaign?.(gov.campaignId);
@@ -526,6 +539,7 @@ export const StatecraftMethods = {
         gov.path = [];
         gov.role = 'leader';
         gov.caste = 'leader';
+        gov.occupierKingdomId = captor.kingdomId;
         v.leaderId = gov.id;
         v.leaderName = gov.name;
         v.governorId = gov.id;
@@ -535,7 +549,8 @@ export const StatecraftMethods = {
 
     /**
      * The captor's ablest steward (an adult who is not its ruler, not marching, not at sea) governs the
-     * province; a captor with few people sends one of its own soldiers already in the province.
+     * province; a captor with few people names one of the men it sent into the province (its garrison,
+     * occupierKingdomId), never a local.
      */
     _pickGovernor(captor, provincePeople) {
         const fit = (e) => e.isAlive() && !e.isChild?.() && e.role !== 'leader' && e.campaignId == null && e.onVesselId == null;
@@ -550,7 +565,7 @@ export const StatecraftMethods = {
         if (best && adults >= 3) return best;
         best = null;
         for (const e of provincePeople) {
-            if (e.race === captor.race && fit(e) && (!best || score(e) > score(best))) best = e;
+            if (e.occupierKingdomId === captor.kingdomId && fit(e) && (!best || score(e) > score(best))) best = e;
         }
         return best;
     },

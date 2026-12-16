@@ -1156,6 +1156,7 @@ export class AISystem {
                         if (oldHall && !oldHall.ruined) oldHall.takeDamage(oldHall.maxHp + 10);
                         const garrison = conquerors.slice(0, Math.min(4, Math.max(2, Math.floor(conquerors.length * 0.35))));
                         for (const g of garrison) {
+                            g.occupierKingdomId = captor.kingdomId; // the captor's men, told apart from locals by origin
                             g.villageId = v.id;
                             g.campaignId = null;
                             g.homeBuildingId = null;

@@ -389,6 +389,7 @@ export class SaveManager {
             isBannerBearer: Boolean(e.isBannerBearer),
             unitClass: e.unitClass ?? null,
             isMilitia: Boolean(e.isMilitia),
+            occupierKingdomId: e.occupierKingdomId ?? null,
             armor: e.armor ?? 0,
             variant: e.variant ?? 0,
             traits: [...e.traits],
@@ -708,6 +709,7 @@ export class SaveManager {
                 }
             }
             if (!absent(se.unitClass) && !UNIT_CLASSES.has(se.unitClass)) fail(`${ctx}.unitClass "${se.unitClass}" is unknown`);
+            int(se, 'occupierKingdomId', ctx, null);
             if (!absent(se.traits) && (!Array.isArray(se.traits) || se.traits.some((t) => typeof t !== 'string'))) fail(`${ctx}.traits is malformed`);
             if (!absent(se.parentIds) && !Array.isArray(se.parentIds)) fail(`${ctx}.parentIds must be an array`);
             numberBag(se.inventory, { wood: 0, stone: 0, food: 0, meat: 0, iron: 0, gold: 0, crystal: 0, herb: 0 }, `${ctx}.inventory`);
@@ -986,6 +988,7 @@ export class SaveManager {
             e.isBannerBearer = Boolean(se.isBannerBearer);
             e.unitClass = absent(se.unitClass) ? null : se.unitClass;
             e.isMilitia = Boolean(se.isMilitia);
+            e.occupierKingdomId = mapKingdom(se.occupierKingdomId); // a dead occupier kingdom: none
             e.armor = Math.max(0, num(se, 'armor', ctx, 0));
             e.variant = num(se, 'variant', ctx, e.variant);
             if (Array.isArray(se.traits)) e.traits = [...se.traits];

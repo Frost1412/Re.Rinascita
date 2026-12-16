@@ -145,6 +145,8 @@ export class Entity {
         this.skillXp = 0;
         this.gender = simRandom() < 0.5 ? 'm' : 'f';
         this.spouseId = null;
+        /** Kingdom that sent this citizen to hold an occupied province (garrison / governor), else null. */
+        this.occupierKingdomId = null;
         this.spouseName = null;
         this.parentIds = [];
         this.childrenCount = 0;
