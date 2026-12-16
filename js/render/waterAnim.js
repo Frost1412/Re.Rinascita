@@ -73,6 +73,61 @@ export function waterGlints(x, y, t) {
     return GLINT_TABLE[p][(frame + GLINT_FRAMES) % GLINT_FRAMES];
 }
 
+// --- coarse glints (zoomed out) -----------------------------------------------------------------
+// Below the renderer's water-detail zoom a half-unit glint is a sub-pixel smear, so zoomed-out water
+// gets a cheap coarse cue instead: a sparse share of tiles lights one short crest stroke for a couple
+// of frames, drifting east, sized by coarseStroke to at least one device pixel.
+
+/** Coarse glint cycle (frames at GLINT_FPS): a tile lights for COARSE_LIFE frames of it (~8%). */
+export const COARSE_GLINT_PERIOD = 24;
+const COARSE_LIFE = 2;
+/** Coarse stroke caps (world units): with the table's dx <= 8.5, dy <= 12.5 every stroke stays in its tile. */
+const COARSE_MAX_W = 7;
+const COARSE_MAX_H = 3;
+
+/** COARSE_TABLE[pattern][age] -> frozen {dx, dy, w} (world units, tile-local). */
+const COARSE_TABLE = (() => {
+    const table = [];
+    for (let p = 0; p < GLINT_PATTERNS; p++) {
+        const x0 = half(0.5 + hash(p, 1, 31) * 7);
+        const dy = half(1.5 + hash(p, 2, 31) * 11);
+        const w = half(2 + hash(p, 3, 31) * 2);
+        const ages = [];
+        for (let a = 0; a < COARSE_LIFE; a++) ages.push(Object.freeze({ dx: x0 + a, dy, w }));
+        table.push(ages);
+    }
+    return table;
+})();
+
+/**
+ * Coarse crest glint of a water tile at time t (zoomed-out view), or null when the tile is dark this
+ * frame. Deterministic per (tile, frame), repeating every COARSE_GLINT_PERIOD frames; returns a shared
+ * frozen object: do not mutate. Draw it as a coarseStroke-sized rect, width max(g.w, stroke.w).
+ * @param {number} x - tile x
+ * @param {number} y - tile y
+ * @param {number} t - seconds
+ * @returns {{dx:number, dy:number, w:number}|null}
+ */
+export function coarseGlint(x, y, t) {
+    const h = hash(x, y, 23) * COARSE_GLINT_PERIOD;
+    const phase = Math.floor(h);
+    const age = ((Math.floor(t * GLINT_FPS) - phase) % COARSE_GLINT_PERIOD + COARSE_GLINT_PERIOD) % COARSE_GLINT_PERIOD;
+    if (age >= COARSE_LIFE) return null;
+    return COARSE_TABLE[Math.floor((h - phase) * GLINT_PATTERNS)][age];
+}
+
+/**
+ * Coarse glint stroke size (world units) at effective zoom zd (zoom x dpr): about 4.5 x 1.5 device px
+ * (main's zoomed-out shimmer was ~4 x 2),
+ * capped so a stroke never leaves its tile.
+ * @param {number} zd
+ * @returns {{w:number, h:number}}
+ */
+export function coarseStroke(zd) {
+    const z = Math.max(zd, 1e-3);
+    return { w: Math.min(COARSE_MAX_W, 4.5 / z), h: Math.min(COARSE_MAX_H, Math.max(GLINT_H, 1.5 / z)) };
+}
+
 /** Surf frames: offsets 0, 0.5 ... 2.5 world units out from the shoreline. */
 export const SURF_FRAMES = 6;
 

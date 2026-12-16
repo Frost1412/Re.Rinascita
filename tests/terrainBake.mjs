@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { terrainRedrawSet, BakeQueue, tileLayers, BLEND_SHADE } from '../js/render/terrainBake.js';
 import { kindRank, composeTile, paintTexture, edgeMask, shoreDistance, shoreOverhang, OVERHANG_DEPTH } from '../js/art/terrainPainter.js';
-import { waterGlints, surfOffset, surfRing, GLINT_H, lavaCrackPixels, lavaGlowAlpha, LAVA_GLOW_FADE } from '../js/render/waterAnim.js';
+import { waterGlints, coarseGlint, coarseStroke, COARSE_GLINT_PERIOD, surfOffset, surfRing, GLINT_H, lavaCrackPixels, lavaGlowAlpha, LAVA_GLOW_FADE } from '../js/render/waterAnim.js';
 
 /** Minimal world: w x h grid of { x, y, kind } tiles with a bounds-checked getTile. */
 function fakeWorld(w, h, kindAt = () => 'grass_summer') {
@@ -136,6 +136,42 @@ export default function register(test) {
             }
         }
         assert.equal(GLINT_H, 0.5);
+    });
+
+    test('waterAnim: coarse glints (zoomed-out water) are sparse, moving, deterministic and fit their tile at every zoom', () => {
+        const zooms = [0.2, 0.35, 0.43, 0.52, 0.86, 1, 1.49];
+        let lit = 0, total = 0;
+        const changed = new Set();
+        for (let y = 0; y < 30; y++) for (let x = 0; x < 30; x++) {
+            let prev = coarseGlint(x, y, 0);
+            for (let f = 1; f <= COARSE_GLINT_PERIOD / 3 * 3; f++) {
+                const t = f / 3 + 0.01;
+                const g = coarseGlint(x, y, t);
+                assert.equal(coarseGlint(x, y, t), g, 'deterministic (shared frozen entry)');
+                assert.equal(coarseGlint(x, y, t + COARSE_GLINT_PERIOD / 3), g, 'repeats every period');
+                total++;
+                if (g) {
+                    lit++;
+                    for (const zd of zooms) {
+                        const s = coarseStroke(zd);
+                        const w = Math.max(g.w, s.w);
+                        assert.ok(g.dx >= 0 && g.dx + w <= 16, `x ${JSON.stringify(g)} w ${w} @${zd}`);
+                        assert.ok(g.dy >= 0 && g.dy + s.h <= 16, `y ${JSON.stringify(g)} h ${s.h} @${zd}`);
+                    }
+                }
+                if (g !== prev) changed.add(y * 30 + x);
+                prev = g;
+            }
+        }
+        const share = lit / total;
+        assert.ok(share > 0.04 && share < 0.16, `sparse: ${share.toFixed(3)} of tile-frames lit`);
+        assert.equal(changed.size, 900, 'every tile animates over a period');
+        // at least one device pixel tall whenever the zoom allows it inside a tile
+        for (const zd of zooms) {
+            const s = coarseStroke(zd);
+            assert.ok(s.h * zd >= Math.min(1, 3 * zd) - 1e-9, `h ${s.h} @${zd}`);
+            assert.ok(s.w >= s.h, 'a stroke, not a dot');
+        }
     });
 
     test('waterAnim: surfOffset is in [0, 2.5] in 0.5 steps and reaches both ends', () => {

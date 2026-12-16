@@ -16,7 +16,7 @@ import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.
 import { BuildingSprites } from './render/buildingSprites.js';
 import { RoadLayer, roadTileCanvas, roadStyle } from './render/roads.js';
 import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace, decoSprite, familyOf, shoreDistance, shoreOverhang, OVERHANG_DEPTH } from './art/terrainPainter.js';
-import { waterGlints, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels, lavaGlowAlpha } from './render/waterAnim.js';
+import { waterGlints, coarseGlint, coarseStroke, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels, lavaGlowAlpha } from './render/waterAnim.js';
 import { toCanvas } from './art/spriteCompiler.js';
 import { terrainRedrawSet, tileLayers, BakeQueue } from './render/terrainBake.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
@@ -37,8 +37,9 @@ const bakeClock = () => performance.now();
 /** Below this effective zoom, creature / vessel sprites (32px art at 0.5) use the half-size LOD. */
 const CREATURE_LOD_ZOOM = 1;
 /**
- * Effective zoom (zoom x dpr) from which water glints and shore surf animate: below it a half-unit
- * stroke is under 0.75 device px (a faint smear) while the pass would touch most of the world.
+ * Effective zoom (zoom x dpr) from which the detailed water animation (half-unit glints) runs: below it
+ * a half-unit stroke is under 0.75 device px (a faint smear) while the pass would touch most of the
+ * world, so zoomed-out water gets the coarse pass instead (sparse device-pixel glints + the surf strips).
  */
 const WATER_DETAIL_ZOOM = 1.5;
 /** Surf strip cell (px): a 32x32 frame plus a transparent 1-px border, so smoothed sampling never bleeds frames. */
@@ -900,10 +901,11 @@ export class Renderer {
         const startY = Math.max(0, Math.floor(bounds.top / ts));
         const endY = Math.min(world.height - 1, Math.ceil(bounds.bottom / ts));
         const blood = world.laws.bloodEffects;
-        // half-unit strokes and 1-texel surf fade to sub-pixel smears when zoomed out: skip them there,
-        // the baked foam still marks every shore
+        // half-unit strokes fade to sub-pixel smears when zoomed out: there the water keeps moving with a
+        // coarse pass instead (a sparse share of tiles lights a device-pixel crest stroke; shores breathe)
         const zd = this.camera.zoom * (this.dpr || 1);
         const detail = zd >= WATER_DETAIL_ZOOM;
+        const coarse = detail ? null : coarseStroke(zd);
         const surfOf = this._surfOf;
         const lavaOf = this._lavaOf;
         const lavaGlow = 0.14 + 0.08 * Math.sin(elapsedTime * 3.2);
@@ -932,13 +934,15 @@ export class Renderer {
                     ctx.globalAlpha = 1;
                 }
                 if (tile.type === TileType.DEEP_WATER || tile.type === TileType.SHALLOW_WATER) {
-                    if (!detail) continue;
                     const px = x * ts, py = y * ts;
                     const strip = surfOf[y * W + x];
                     if (strip) {
                         // shore tile: the breathing surf line, never over its land pixels; no glints
                         const k = surfOffset(x, y, elapsedTime) * 2;
                         ctx.drawImage(strip, k * SURF_CELL + 1, 1, TEX, TEX, px, py, ts, ts);
+                    } else if (coarse) {
+                        const g = coarseGlint(x, y, elapsedTime);
+                        if (g) ctx.fillRect(px + g.dx, py + g.dy, g.w > coarse.w ? g.w : coarse.w, coarse.h);
                     } else {
                         const g = waterGlints(x, y, elapsedTime);
                         for (let n = 0; n < g.length; n++) ctx.fillRect(px + g[n].dx, py + g[n].dy, g[n].w, GLINT_H);
