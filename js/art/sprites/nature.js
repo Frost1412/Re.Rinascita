@@ -505,6 +505,7 @@ export class NatureSpriteCache {
             this.slots = [];
             this.gen = this.atlas.generation;
         }
+        // slot packing assumes variant < 4 (largest NATURE_VARIANTS table) and sway in -1..1
         const slot = ((id * 4 + variant) * 3 + (sway + 1)) * 2 + (lod ? 1 : 0);
         let e = this.slots[slot];
         if (e === undefined) {

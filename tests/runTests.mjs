@@ -2996,6 +2996,7 @@ test('Sprite helpers: stacking layers, direction fallback, palettes & era bands'
 test('Nature props compile at 32px for every variant and sway frame', () => {
     for (const name of Object.keys(NATURE_SPRITES)) {
         const nv = (NATURE_VARIANTS[name] || [{}]).length;
+        assert.ok(nv <= 4, `${name}: NatureSpriteCache slots hold at most 4 variants`);
         for (let v = 0; v < nv; v++) for (const sw of [-1, 0, 1]) {
             const p = compileNature(name, v, sw);
             assert.equal(p.scale, 0.5, `${name}/${v}/${sw} scale`);

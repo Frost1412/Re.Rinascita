@@ -795,8 +795,8 @@ export class Renderer {
         const windBase = elapsedTime * 1.9;
         const cache = this.natureSprites;
         const N = NATURE_ID;
-        // 32px art (scale 0.5): same half-size LOD threshold as creatures
-        const lod = this.camera.zoom < CREATURE_LOD_ZOOM;
+        // 32px art (scale 0.5): same half-size LOD rule as creatures (zoom × dpr)
+        const lod = this._spriteLod();
         const bset = this._buildingTiles;
         const W = world.width;
         const area = W * world.height;
