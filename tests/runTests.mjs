@@ -3251,6 +3251,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./npcAiA4.mjs')).default(test);
 (await import('./npcAiA5.mjs')).default(test);
 (await import('./rlBrain.mjs')).default(test);
+(await import('./rlCitizen.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

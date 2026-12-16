@@ -274,3 +274,22 @@ export function unpackSparseInt16(arr, target) {
     }
     return target;
 }
+
+/** Per-citizen learning state (entity.rl). cultureShare −1 = not yet set (taken from the era on first use). */
+export function createEntityBrain() {
+    return {
+        personalQ: new Map(), lastState: -1, lastAction: -1, lastScore: 0, evalTimer: 0, action: -1,
+        lastSource: 'instinct', insightFlash: 0, insightType: null, cultureShare: -1,
+        hpAtEval: 1, hungerAtEval: 0, prevHpRatio: 1, civic: 0, intrinsic: 0, kills: 0, studied: false, provoked: false, decisions: 0,
+    };
+}
+
+/** Task-board job kinds each work intent steers toward (null: the citizen's own habits). */
+export const INTENT_JOB_KINDS = Object.freeze({
+    [MacroAction.FORAGE_SAFE]: Object.freeze(['forage_food', 'farm', 'fish', 'chop_wood', 'quarry']),
+    [MacroAction.HUNT_HIGH_REWARD]: Object.freeze(['hunt_game', 'mine_ore']),
+    [MacroAction.BUILD_INFRA]: Object.freeze(['build', 'rebuild_ruin', 'firefight']),
+});
+
+/** Claim bonus for a job matching the current intent: outweighs profession (+35) and race habit (up to +18) across a short walk. */
+export const RL_INTENT_JOB_BONUS = 90;

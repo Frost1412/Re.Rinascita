@@ -15,9 +15,23 @@ import { BuildingType, restoreLegacyFootprint, buildingAtTile, buildingApproachP
 import { dist, findPath, isTileWalkable, isTerrainWalkable, SWIM_ONLY } from './pathfinding.js';
 import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_DOCTRINES } from './warfare.js';
 import { simRandom, nextSimId } from './simContext.js';
+import {
+    MacroAction, profileFor, encodeState, bucketHp, bucketHunger, selectAction, bestAllowedScore, tdUpdate, rewardTotal,
+    createEntityBrain, INTENT_JOB_KINDS,
+} from './rlBrain.js';
 
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
 export const CRITICAL_HUNGER = 85;
+/** revo_v29: chance a T1 civilian underrates a monster (once per monster). */
+export const MISJUDGE_CHANCE_T1 = 0.35;
+/** revo_v29 decision window: 3 s + up to 2 s of jitter. */
+const RL_WINDOW_MIN = 3;
+const RL_WINDOW_JITTER = 2;
+/** A drop of this much hp ratio since the last update reopens a work window at once. */
+const RL_INTERRUPT_HP_DROP = 0.18;
+/** Civic reward counted per window (a busy repair crew would otherwise farm it). */
+const RL_CIVIC_WINDOW_CAP = 3;
+const RL_WORK_ACTIONS = new Set([MacroAction.FORAGE_SAFE, MacroAction.HUNT_HIGH_REWARD, MacroAction.BUILD_INFRA, MacroAction.SELF_PURSUIT]);
 /** Seconds of trying to move without progress before a citizen's route is re-planned. */
 const NO_PROGRESS_REPLAN = 3;
 /** Seconds without progress after which a resting citizen eats / sleeps where it stands. */
@@ -270,6 +284,8 @@ export class Entity {
             /** Short-lived per-entity skip list of unreachable targets: key -> seconds left */
             skipTargets: new Map(),
         };
+        /** revo_v29 learning mind (citizens only), see rlBrain.js */
+        this.rl = RACES[raceId]?.isCivilized ? createEntityBrain() : null;
     }
 
     get raceDef() {
@@ -451,6 +467,10 @@ export class Entity {
 
     awardKill() {
         this.kills++;
+        if (this.rl) {
+            this.rl.civic += 1.0;
+            this.rl.kills++;
+        }
         if (this.relic) this.relic.kills = (this.relic.kills || 0) + 1;
         this.gainXp(18);
         if (this.kills >= 2 && !this.traits.includes('veteran')) {
@@ -938,6 +958,214 @@ export class Entity {
         this.state = EntityState.REST;
     }
 
+    /**
+     * revo_v29 perceived monster power: a T1 civilian underrates a beast (half its power) 35% of the
+     * time, one roll per monster kept in memory so the judgement does not flicker.
+     */
+    _perceivedThreatPower(ai, village, m) {
+        const full = ai.monsterThreatPower(m);
+        if ((village?.techLevel ?? 1) > 1) return full;
+        const seen = this.memory.misjudged ?? (this.memory.misjudged = new Map());
+        if (!seen.has(m.id)) {
+            if (seen.size >= 8) seen.clear();
+            seen.set(m.id, simRandom() < MISJUDGE_CHANCE_T1);
+        }
+        return seen.get(m.id) ? full * 0.5 : full;
+    }
+
+    /**
+     * revo_v29 decision clock. Runs after the hard reflexes; when the window closes (or a heavy hit
+     * reopens it) and the citizen is free to choose (idle / gathering / building, not on war duty),
+     * it scores the closing window, learns one TD step and picks the next macro-action.
+     */
+    _rlTick(dt, ai, village, isCombatant, seenThreat) {
+        const rl = this.rl;
+        if (!rl || !village) return;
+        rl.evalTimer -= dt;
+        if (rl.insightFlash > 0) rl.insightFlash = Math.max(0, rl.insightFlash - dt);
+        const hpR = this.maxHp > 0 ? this.hp / this.maxHp : 0;
+        if (rl.evalTimer > 0 && RL_WORK_ACTIONS.has(rl.action) && rl.prevHpRatio - hpR > RL_INTERRUPT_HP_DROP) rl.evalTimer = 0;
+        rl.prevHpRatio = hpR;
+        if (rl.evalTimer > 0) return;
+        if (this.state !== EntityState.IDLE && this.state !== EntityState.GATHER && this.state !== EntityState.BUILD) return;
+        if (this.campaignId != null) return;
+        if ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || village.activeDefense || village.reliefTargetVillageId !== null)) return;
+
+        const era = village.techLevel ?? 1;
+        const prof = profileFor(era);
+        if (rl.cultureShare < 0) rl.cultureShare = prof.inherit;
+        const obs = this._rlObserve(ai, village, era, prof, seenThreat);
+        const ctx = obs.ctx;
+        if (rl.lastState >= 0) {
+            const r = rewardTotal({
+                dHp: hpR - rl.hpAtEval,
+                dHunger: (this.hunger - rl.hungerAtEval) / 100,
+                critical: hpR < 0.25 || this.hunger > 85,
+                civic: Math.min(rl.civic, RL_CIVIC_WINDOW_CAP),
+                intrinsic: this._rlIntrinsic(),
+            }, era);
+            tdUpdate(rl.personalQ, village.rlCulture, rl.lastState, rl.lastAction, r, bestAllowedScore(ctx), rl.lastScore, prof, village.rlTransferRate?.() ?? 0.25);
+        }
+        const pick = selectAction(ctx);
+        rl.lastState = ctx.state;
+        rl.lastAction = pick.action;
+        rl.lastScore = pick.score;
+        rl.lastSource = pick.source;
+        rl.action = pick.action;
+        rl.decisions++;
+        // Provoked: hurt during the window that just closed (an engage then is self-defence).
+        rl.provoked = rl.lastState >= 0 && hpR < rl.hpAtEval - 0.02;
+        rl.hpAtEval = hpR;
+        rl.hungerAtEval = this.hunger;
+        rl.civic = 0;
+        rl.kills = 0;
+        rl.studied = false;
+        rl.evalTimer = RL_WINDOW_MIN + RL_WINDOW_JITTER * simRandom();
+        this._rlApply(ai, village, pick.action, obs);
+    }
+
+    /** Intrinsic reward of the closing window from the citizen's personality (spec §5.2). */
+    _rlIntrinsic() {
+        const rl = this.rl;
+        const p = this.personality;
+        let r = 0;
+        if ((p === 'scholar' || p === 'mystic') && rl.studied) r += 0.7;
+        if (p === 'greedy' && rl.lastAction === MacroAction.HUNT_HIGH_REWARD && (rl.civic > 0 || rl.kills > 0)) r += 0.6;
+        if ((p === 'pacifist' || p === 'kind') && rl.lastAction === MacroAction.ENGAGE_COMBAT && !rl.provoked) r -= 0.4;
+        if ((p === 'brave' || p === 'berserker') && rl.kills > 0) r += 0.6;
+        return r;
+    }
+
+    /** What the brain sees: the discrete state plus the facts the macro-actions need (spec §3). */
+    _rlObserve(ai, village, era, prof, seenThreat) {
+        const hpR = this.maxHp > 0 ? this.hp / this.maxHp : 0;
+        let foe = seenThreat && seenThreat.isAlive() && dist(this.x, this.y, seenThreat.x, seenThreat.y) <= prof.vision ? seenThreat : null;
+        if (!foe) foe = ai.findNearestEnemyFor(this, prof.vision);
+        let threat = 0;
+        if (foe) {
+            const pow = foe.raceDef.isCivilized ? foe._combatPower() : this._perceivedThreatPower(ai, village, foe);
+            const ratio = pow / Math.max(1, this._localAllyPower(ai, foe, 8));
+            threat = ratio < 0.7 ? 1 : ratio < 1.4 ? 2 : 3;
+        }
+        const bb = village.blackboard || {};
+        const crisis = village.activeDecree === 'crisis_defense' || Boolean(bb.underAttack);
+        const urgency = era >= 3 ? (crisis ? 2 : bb.shortage && bb.shortage !== 'none' ? 1 : 0) : 0;
+        let openJobs = false;
+        let workSite = false;
+        for (let i = 0; i < village.taskBoard.length; i++) {
+            const j = village.taskBoard[i];
+            if (j.assigneeId !== null && j.assigneeId !== this.id) continue;
+            openJobs = true;
+            if (j.kind === 'build' || j.kind === 'rebuild_ruin' || j.kind === 'firefight') workSite = true;
+        }
+        let tower = false;
+        for (let i = 0; i < village.buildings.length && !tower; i++) {
+            const b = village.buildings[i];
+            tower = b.constructed && !b.ruined && (b.type === BuildingType.WATCHTOWER || b.type === BuildingType.TURRET);
+        }
+        const ctx = {
+            era,
+            hpRatio: hpR,
+            hunger: this.hunger,
+            threat,
+            urgency,
+            decreeFit: 1,
+            crisis,
+            taskBoardEmpty: !openJobs,
+            hasConstruction: workSite || Boolean(village.getPendingBlueprint?.()),
+            atShelter: dist(this.x, this.y, village.centerX + 0.5, village.centerY + 0.5) < 3,
+            canSkirmish: tower || this.unitClass === CombatClass.ARCHER,
+            villagePop: village.population ?? 0,
+            personality: this.personality,
+            qCult: village.rlCulture?.qTable ?? null,
+            cultureShare: this.rl.cultureShare,
+            personalQ: this.rl.personalQ,
+            mlp: null,
+            state: 0,
+        };
+        ctx.state = encodeState({ hp: bucketHp(hpR), hunger: bucketHunger(this.hunger), threat, urgency, decreeFit: ctx.decreeFit });
+        return { ctx, threatId: foe ? foe.id : null };
+    }
+
+    /**
+     * Turns a macro-action into FSM state (spec §4). Work intents (decree / forage / hunt / build /
+     * self) steer the next task-board claim in _stateIdle; rest, flee, engage and skirmish act now.
+     * Each falls back to the citizen's own habits when it has nothing to act on.
+     */
+    _rlApply(ai, village, a, obs) {
+        const free = this.state === EntityState.IDLE || this.state === EntityState.GATHER || this.state === EntityState.BUILD;
+        if (!free) return;
+        const foe = obs?.threatId != null ? ai.getEntity(obs.threatId) : null;
+        const hpR = this.maxHp > 0 ? this.hp / this.maxHp : 0;
+        switch (a) {
+            case MacroAction.REST_RECOVER: {
+                const canEat = this.inventory.food > 0 || village.resources.food > 0;
+                if (this.hunger > 35 && canEat) {
+                    this._enterRest('eat');
+                    this.memory.intent = 'eat';
+                    this.memory.intentReason = 'Taking a meal break';
+                } else if (hpR < 0.9) {
+                    this._enterRest('heal');
+                    this.memory.intent = 'heal';
+                    this.memory.intentReason = 'Recovering';
+                } else {
+                    this.rl.evalTimer = Math.min(this.rl.evalTimer, 1);
+                }
+                return;
+            }
+            case MacroAction.FLEE_TO_SHELTER:
+                if (foe && foe.isAlive()) {
+                    this.target = null;
+                    this._enterRest('shelter');
+                    this.memory.shelterFromId = foe.id;
+                    this.memory.intent = 'shelter';
+                    this.memory.intentReason = 'Running for shelter';
+                }
+                return;
+            case MacroAction.TACTICAL_SKIRMISH:
+                if (foe && foe.isAlive()) {
+                    const tower = this._nearestTower(village, 12);
+                    if (tower && distToBuilding(this.x, this.y, tower) > 2) {
+                        const sp = this._buildingStandPoint(ai, tower);
+                        this.state = EntityState.IDLE;
+                        this.target = null;
+                        this._navigateTo(ai, sp.x, sp.y, 72);
+                        this.memory.intent = 'skirmish';
+                        this.memory.intentReason = 'Falling back under the towers';
+                        this.stateTimer = 2.5;
+                        return;
+                    }
+                }
+            // falls through: no tower to fight under → engage
+            case MacroAction.ENGAGE_COMBAT:
+                if (foe && foe.isAlive()) {
+                    this.state = EntityState.DEFEND;
+                    this.target = { kind: 'entity', entityId: foe.id, x: foe.x, y: foe.y };
+                    this.stateTimer = 4;
+                    this.memory.intent = 'defend';
+                    this.memory.intentReason = 'Standing up to the threat';
+                }
+                return;
+            default:
+                // Work intents take effect at the next task-board claim; an idle citizen claims now.
+                if (this.state === EntityState.IDLE) this.stateTimer = 0;
+        }
+    }
+
+    _nearestTower(village, maxD) {
+        let best = null;
+        let bestD = maxD;
+        for (const b of village.buildings) {
+            if (!b.constructed || b.ruined || (b.type !== BuildingType.WATCHTOWER && b.type !== BuildingType.TURRET)) continue;
+            const d = distToBuilding(this.x, this.y, b);
+            if (d < bestD) {
+                bestD = d;
+                best = b;
+            }
+        }
+        return best;
+    }
+
     _isSkippedTarget(key) {
         return (this.memory?.skipTargets?.get(key) ?? 0) > 0;
     }
@@ -1070,13 +1298,20 @@ export class Entity {
         const canEatNow = this.inventory.food > 0 || (village && village.resources.food > 0);
         // A starving soldier off the front line (not mid-assault) eats before picking a new fight.
         const starving = this.hunger >= SOLDIER_EAT_HUNGER && canEatNow && !inActiveAssault && village;
-        const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (!isCombatant ? 0.35 : 0));
+        const era = village?.techLevel ?? 1;
+        const cog = profileFor(era);
+        // revo_v29: how early a civilian breaks off depends on the era (T1 holds on too long).
+        const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (!isCombatant ? cog.fleeHp : 0));
+        let seenThreat = null;
         if (fleeRatio > 0 && this.hp < this.maxHp * fleeRatio && village) {
             this._enterRest('flee');
         } else if (this.state === EntityState.REST && this.memory.restReason === 'shelter' && village) {
             // Sheltering from a monster: stay inside until it is gone (see _stateRest).
         } else {
-            const detectRange = (isCombatant ? 9.5 : 5.5) + (pDef?.detectBonus ?? 0);
+            // revo_v29: a civilian sees as far as its era allows; once the village has raised the alarm
+            // everyone knows of the danger at the old 5.5 tiles at least.
+            const alarm = Boolean(village && (village.monsterThreatIds?.size > 0 || village.blackboard?.underAttack || village.activeDefense));
+            const detectRange = (isCombatant ? 9.5 : Math.max(cog.vision, alarm ? 5.5 : 0)) + (pDef?.detectBonus ?? 0);
             const hasBuildingTarget = this.state === EntityState.DEFEND && this.target?.kind === 'building';
             const hasHuntTarget = this.state === EntityState.DEFEND && this.target?.kind === 'hunt';
             // Only react to threats we can actually reach (no fighting a kraken out in deep water)
@@ -1089,6 +1324,7 @@ export class Entity {
                 o.id !== ignoredId && (d <= reach || isTileWalkable(ai.world, Math.floor(o.x), Math.floor(o.y), fireImmune, sail))
             );
             const threatD = threat ? dist(this.x, this.y, threat.x, threat.y) : Infinity;
+            seenThreat = threat;
             // Monsters are weighed up before anyone charges in: civilians run for shelter from what
             // they cannot beat, soldiers hold back until the odds (or the village's call) favour them.
             if (threat && !threat.raceDef.isCivilized && !inActiveAssault && !hasHuntTarget && village) {
@@ -1163,7 +1399,9 @@ export class Entity {
         const mayLeaveDefend = this.state !== EntityState.DEFEND ||
             (!isCombatant && this.hunger >= 90) ||
             (starving && !this._inImmediateCombat(ai));
-        if (mayLeaveDefend && ((this.hunger > 70 && canEatAtHome) || (this.hp < this.maxHp * 0.42 && !inActiveAssault && village))) {
+        // revo_v29: civilians go home to heal at their era's threshold (a T1 worker toils on to 22%).
+        const healRatio = isCombatant ? 0.42 : Math.min(0.42, cog.fleeHp);
+        if (mayLeaveDefend && ((this.hunger > 70 && canEatAtHome) || (this.hp < this.maxHp * healRatio && !inActiveAssault && village))) {
             if (this.state === EntityState.DEFEND) this.target = null;
             this._enterRest(this.hunger > 70 && canEatAtHome ? 'eat' : 'heal');
         } else if (mayLeaveDefend && this.hunger > 72 && !canEatAtHome && village && !isCombatant) {
@@ -1173,6 +1411,8 @@ export class Entity {
             this.memory.intent = 'emergency_forage';
             this.memory.intentReason = 'Foraging food (pantry empty)';
         }
+
+        this._rlTick(dt, ai, village, isCombatant, seenThreat);
 
         switch (this.state) {
             case EntityState.DEFEND:
@@ -1281,8 +1521,10 @@ export class Entity {
             if (pDef?.noFlee || onMe || village.monsterEngageIds?.has(m.id)) return 'fight';
             return this._localAllyPower(ai, m, 9) >= threatPow * SOLDIER_FIGHT_ODDS ? 'fight' : 'hold';
         }
-        if (pDef?.noFlee && threatPow <= this._combatPower() * 2) return 'fight';
-        return this._localAllyPower(ai, m, 8) >= threatPow * CIVILIAN_FIGHT_ODDS ? 'fight' : 'flee';
+        // revo_v29: a T1 civilian may underrate the beast (see _perceivedThreatPower).
+        const seenPow = this._perceivedThreatPower(ai, village, m);
+        if (pDef?.noFlee && seenPow <= this._combatPower() * 2) return 'fight';
+        return this._localAllyPower(ai, m, 8) >= seenPow * CIVILIAN_FIGHT_ODDS ? 'fight' : 'flee';
     }
 
     /** Shelter (house, keep, temple, barracks, hall) far from the monster being fled and close to this unit. */
@@ -1446,6 +1688,7 @@ export class Entity {
             this._moveToward(dt, ai, seat.x, seat.y);
             return true;
         }
+        if (this.rl) this.rl.studied = true;
         sess.work += dt;
         village.addTech(STUDY_RATE * this._studyMult(site) * dt, ai.world);
         this.gainXp(dt);
@@ -1630,6 +1873,7 @@ export class Entity {
                 if (dmgDef) {
                     if (distToBuilding(this.x, this.y, dmgDef) <= 2.2) {
                         dmgDef.repair(22);
+                        if (this.rl) this.rl.civic += 0.8;
                         const dc = buildingCenter(dmgDef);
                         ai.vfx?.spawnBurst?.(dc.x * ai.world.tileSize, dc.y * ai.world.tileSize, 2, { color: '#72efdd', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.45, gravity: -12 });
                     } else {
@@ -1680,6 +1924,20 @@ export class Entity {
             }
         }
 
+        // revo_v29 SELF_PURSUIT: the citizen's own goal first (scholars / mystics to their books).
+        const rlAction = this.rl ? this.rl.action : -1;
+        if (rlAction === MacroAction.SELF_PURSUIT && village.activeDecree !== 'crisis_defense' && !village.blackboard?.underAttack) {
+            if (this.personality === 'scholar' || this.personality === 'mystic') {
+                const study = village.claimJob?.(this, [], ['study']);
+                if (study?.kind === 'study') {
+                    this._startSession(dt, ai, village, study);
+                    return;
+                }
+                if (study) study.assigneeId = null;
+            }
+            if (this._chooseFreeWillActivity(ai, village)) return;
+        }
+
         // v23.0 Personal Free-Will Autonomy (~35% leisure chance when not in crisis/war so citizens roam freely!)
         if (village.activeDecree !== 'crisis_defense' && !village.isAtWar() && simRandom() < 0.35) {
             if (this._chooseFreeWillActivity(ai, village)) return;
@@ -1700,7 +1958,10 @@ export class Entity {
                 soldier: ['patrol'],
                 healer: ['heal'],
             };
-            const job = village.claimJob(this, prefMap[this.profession] || []);
+            // revo_v29: the current macro-intent steers the claim (forage stays inside the urban ring).
+            const intentKinds = INTENT_JOB_KINDS[rlAction] ?? null;
+            const ring = rlAction === MacroAction.FORAGE_SAFE ? (village.getUrbanRadius?.() ?? 14) : Infinity;
+            const job = village.claimJob(this, prefMap[this.profession] || [], intentKinds, ring);
             if (job) {
                 this.gainSkillXp(4);
                 if (job.kind === 'rebuild_ruin') {
@@ -2303,6 +2564,7 @@ export class Entity {
                     this.inventory.crystal * 8 +
                     this.inventory.iron * 3 +
                     Math.max(1, Math.floor((this.inventory.wood + this.inventory.stone + this.inventory.food + (this.inventory.meat || 0) + this.inventory.herb) * 0.6));
+                if (this.rl && techGain > 0) this.rl.civic += 0.6;
                 village.resources.wood += this.inventory.wood;
                 village.resources.stone += this.inventory.stone;
                 village.resources.food += this.inventory.food + (this.inventory.meat || 0);
@@ -2451,6 +2713,7 @@ export class Entity {
         if (dSite < 1.35) {
             const finished = blueprint.addWork(dt * 12 * this._buildMult(village));
             if (finished) {
+                if (this.rl) this.rl.civic += 0.8;
                 targetVillage.recalcMaxPop();
                 targetVillage.addTech(12, ai.world);
                 this.gainXp(14);
