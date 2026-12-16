@@ -124,6 +124,12 @@ function blocked(tile) {
     return !tile || !tile.isLand() || tile.type === 'mountain' || tile.type === 'lava' || tile.buildingId != null;
 }
 
+/** What villageRoadTiles reads from a tile, as a small code (0 blocked, 1 open, 2 open + paved). */
+function roadStateCode(tile) {
+    if (blocked(tile)) return 0;
+    return tile.paved > 0 ? 2 : 1;
+}
+
 /** Road tiles of a village: L-shaped door lanes to the town hall + sim-paved tiles nearby. */
 export function villageRoadTiles(world, v) {
     const W = world.width;
@@ -179,11 +185,42 @@ export class RoadLayer {
         this.maxCanvases = 24;
     }
 
-    /** Marks the canvases covering a dirtied terrain tile as stale (called from the terrain sync). */
+    /**
+     * Marks the canvases covering a dirtied terrain tile as stale (called from the terrain sync).
+     * Only a change the road network can see (walkable/blocked, paved) counts: crops, saplings and
+     * seasons dirty tiles all the time, and rebuilding a town's road canvas for each cost ~1.6 ms.
+     */
     markTile(x, y) {
+        let code = -1;
         for (const c of this.cache.values()) {
-            if (x >= c.zx0 - 1 && x <= c.zx1 + 1 && y >= c.zy0 - 1 && y <= c.zy1 + 1) c.stale = true;
+            if (c.stale || x < c.zx0 - 1 || x > c.zx1 + 1 || y < c.zy0 - 1 || y > c.zy1 + 1) continue;
+            if (!c.state) { c.stale = true; continue; }
+            if (code < 0) code = roadStateCode(this.world.getTile(x, y));
+            const idx = (y - c.zy0 + 1) * c.sw + (x - c.zx0 + 1);
+            const was = c.state[idx];
+            if (was === code) continue;
+            // The sim paving an open tile of this town (the common case) is patched in place
+            const W = this.world.width;
+            const own = this.world.getTile(x, y)?.zoneOwner === c.vid;
+            if (was === 1 && code === 2 && (c.tiles?.has(y * W + x) || (own && this._pave(c, x, y)))) {
+                c.state[idx] = code;
+                continue;
+            }
+            if (was === 1 && code === 2 && !own) { c.state[idx] = code; continue; } // not ours: no effect
+            c.stale = true;
         }
+    }
+
+    /** Road-relevant state of every tile in a canvas's territory box (+1 border), for markTile. */
+    _snapshotState(c) {
+        const sw = c.zx1 - c.zx0 + 3, sh = c.zy1 - c.zy0 + 3;
+        const state = new Uint8Array(sw * sh);
+        for (let j = 0; j < sh; j++) {
+            for (let i = 0; i < sw; i++) state[j * sw + i] = roadStateCode(this.world.getTile(c.zx0 - 1 + i, c.zy0 - 1 + j));
+        }
+        c.sw = sw;
+        c.state = state;
+        return c;
     }
 
     clear() {
@@ -233,7 +270,28 @@ export class RoadLayer {
         canvas.width = cw;
         canvas.height = ch;
         canvas.getContext('2d').putImageData(new ImageData(data, cw, ch), 0, 0);
-        return { sig, canvas, tx0, ty0, tx1, ty1, ...zone, stale: false, lastUsed: this.frame };
+        return { sig, canvas, tx0, ty0, tx1, ty1, ...zone, stale: false, lastUsed: this.frame, tiles, style, race, vid: v.id };
+    }
+
+    /**
+     * A tile inside a built canvas became paved: add it to the network and repaint it and its four
+     * neighbours (their joins change) in place. Returns false when a full rebuild is needed.
+     */
+    _pave(c, x, y) {
+        if (!c.canvas || !c.tiles || x < c.tx0 || x > c.tx1 || y < c.ty0 || y > c.ty1) return false;
+        const W = this.world.width;
+        c.tiles.add(y * W + x);
+        const ctx = c.canvas.getContext('2d');
+        if (!ctx || typeof ImageData === 'undefined') return false;
+        const S = ROAD_PX;
+        const has = (tx, ty) => c.tiles.has(ty * W + tx);
+        for (const [tx, ty] of [[x, y], [x, y - 1], [x + 1, y], [x, y + 1], [x - 1, y]]) {
+            if (!has(tx, ty) || tx < c.tx0 || tx > c.tx1 || ty < c.ty0 || ty > c.ty1) continue;
+            const mask = (has(tx, ty - 1) ? 1 : 0) | (has(tx + 1, ty) ? 2 : 0) | (has(tx, ty + 1) ? 4 : 0) | (has(tx - 1, ty) ? 8 : 0);
+            const px = roadTilePixels(c.style, c.race, mask, tx, ty);
+            ctx.putImageData(new ImageData(new Uint8ClampedArray(px), S, S), (tx - c.tx0) * S, (ty - c.ty0) * S);
+        }
+        return true;
     }
 
     /** Draws every visible village's road network (one drawImage each). */
@@ -250,7 +308,7 @@ export class RoadLayer {
             const sig = villageSignature(v);
             if (!c || c.stale || c.sig !== sig) {
                 if (!c || !c.canvas || budget-- > 0) {
-                    c = this._build(v, sig);
+                    c = this._snapshotState(this._build(v, sig));
                     this.cache.set(v.id, c);
                 }
             }

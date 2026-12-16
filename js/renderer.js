@@ -14,6 +14,9 @@ import { worldAtlas, drawAtlasSprite } from './art/spriteAtlas.js';
 import { NatureSpriteCache, NATURE_ID, seasonIndex } from './art/sprites/nature.js';
 import { BuildingSprites } from './render/buildingSprites.js';
 import { RoadLayer, roadTileCanvas, roadStyle } from './render/roads.js';
+
+/** Terrain cache chunk size in tiles (16 tiles = 256 px canvases). */
+const TERRAIN_CHUNK_TILES = 16;
 import { WorldPass, footprintSortY } from './render/worldPass.js';
 import { PeopleRenderer } from './render/characterSprites.js';
 import { CreatureSprites, vesselHalfLength } from './render/creatureSprites.js';
@@ -65,12 +68,10 @@ export class Renderer {
             kind: i % 5 === 0 ? 'butterfly' : 'mote',
         }));
 
-        // Offscreen cached terrain buffer (re-baked incrementally on dirty tiles)
-        this.bufferCanvas = document.createElement('canvas');
-        this.bufferCanvas.width = world.pixelWidth;
-        this.bufferCanvas.height = world.pixelHeight;
-        this.bufferCtx = this.bufferCanvas.getContext('2d', { alpha: false });
-        this.bufferCtx.imageSmoothingEnabled = false;
+        // Offscreen cached terrain, re-baked incrementally on dirty tiles. Split into chunks so a
+        // changed tile only invalidates its own small canvas: with one map-sized buffer, every
+        // frame that touched a tile made the browser re-copy/re-upload the whole 1920² bitmap.
+        this._initTerrainChunks();
 
         // Sprite pipeline + y-sorted world pass (trees, buildings, vessels, entities)
         this.atlas = worldAtlas;
@@ -101,6 +102,49 @@ export class Renderer {
         this.canvas.style.height = `${cssHeight}px`;
         this.ctx.imageSmoothingEnabled = false;
         this.camera.setViewport(cssWidth, cssHeight);
+    }
+
+    _initTerrainChunks() {
+        const w = this.world;
+        const ts = w.tileSize;
+        const C = TERRAIN_CHUNK_TILES;
+        this.chunkCols = Math.ceil(w.width / C);
+        this.chunkRows = Math.ceil(w.height / C);
+        this.terrainChunks = [];
+        for (let cy = 0; cy < this.chunkRows; cy++) {
+            for (let cx = 0; cx < this.chunkCols; cx++) {
+                const tx0 = cx * C, ty0 = cy * C;
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.min(C, w.width - tx0) * ts;
+                canvas.height = Math.min(C, w.height - ty0) * ts;
+                const ctx = canvas.getContext('2d', { alpha: false });
+                if (ctx) {
+                    ctx.imageSmoothingEnabled = false;
+                    // World-pixel coordinates: tile painters draw at absolute positions.
+                    ctx.setTransform(1, 0, 0, 1, -tx0 * ts, -ty0 * ts);
+                }
+                this.terrainChunks.push({ canvas, ctx, px: tx0 * ts, py: ty0 * ts });
+            }
+        }
+    }
+
+    _chunkAt(tx, ty) {
+        const C = TERRAIN_CHUNK_TILES;
+        return this.terrainChunks[Math.floor(ty / C) * this.chunkCols + Math.floor(tx / C)];
+    }
+
+    /** Draws the visible terrain chunks (world-space transform already applied). */
+    _drawTerrainChunks(ctx) {
+        const b = this.camera.getVisibleBounds();
+        const span = TERRAIN_CHUNK_TILES * this.world.tileSize;
+        const c0 = Math.max(0, Math.floor(b.left / span)), c1 = Math.min(this.chunkCols - 1, Math.floor(b.right / span));
+        const r0 = Math.max(0, Math.floor(b.top / span)), r1 = Math.min(this.chunkRows - 1, Math.floor(b.bottom / span));
+        for (let r = r0; r <= r1; r++) {
+            for (let c = c0; c <= c1; c++) {
+                const ch = this.terrainChunks[r * this.chunkCols + c];
+                ctx.drawImage(ch.canvas, ch.px, ch.py);
+            }
+        }
     }
 
     _syncTerrainBuffer() {
@@ -142,7 +186,8 @@ export class Renderer {
      * - Stratified mountain cliffs with vertical rock faces & ore veins
      */
     _drawBaseTile(tile) {
-        const ctx = this.bufferCtx;
+        const ctx = this._chunkAt(tile.x, tile.y)?.ctx;
+        if (!ctx) return;
         const ts = this.world.tileSize;
         const px = tile.x * ts;
         const py = tile.y * ts;
@@ -659,7 +704,7 @@ export class Renderer {
         ctx.translate(-cam.x, -cam.y);
 
         // 1. Rich offscreen terrain base
-        ctx.drawImage(this.bufferCanvas, 0, 0);
+        this._drawTerrainChunks(ctx);
 
         // 2. Animated water waves, lava glow & fire flames
         this._drawAnimatedOverlays(ctx, elapsedTime);
@@ -1027,38 +1072,73 @@ export class Renderer {
     _drawVillageBorders(ctx, ai) {
         const ts = this.world.tileSize;
         const lineW = Math.max(1.8 / this.camera.zoom, 1.5);
+        const b = this.camera.getVisibleBounds();
+        const cache = this._borderCache || (this._borderCache = new Map());
+        const frame = (this._borderFrame = (this._borderFrame || 0) + 1);
 
+        ctx.globalAlpha = 0.85;
+        ctx.lineWidth = lineW;
         for (let i = 0; i < ai.villages.length; i++) {
             const v = ai.villages[i];
-            ctx.strokeStyle = v.color;
-            ctx.globalAlpha = 0.85;
-            ctx.lineWidth = lineW;
-            ctx.beginPath();
-
-            for (const key of v.tiles) {
-                const [tx, ty] = key.split(',').map(Number);
-                const px = tx * ts;
-                const py = ty * ts;
-                if (this.world.getTile(tx, ty - 1)?.zoneOwner !== v.id) {
-                    ctx.moveTo(px, py);
-                    ctx.lineTo(px + ts, py);
-                }
-                if (this.world.getTile(tx, ty + 1)?.zoneOwner !== v.id) {
-                    ctx.moveTo(px, py + ts);
-                    ctx.lineTo(px + ts, py + ts);
-                }
-                if (this.world.getTile(tx - 1, ty)?.zoneOwner !== v.id) {
-                    ctx.moveTo(px, py);
-                    ctx.lineTo(px, py + ts);
-                }
-                if (this.world.getTile(tx + 1, ty)?.zoneOwner !== v.id) {
-                    ctx.moveTo(px + ts, py);
-                    ctx.lineTo(px + ts, py + ts);
-                }
+            let c = cache.get(v.id);
+            // A village's outline depends only on its own tile set. Rebuild when the set changes
+            // size, plus a staggered refresh (~1-2 s) for edits that keep the count.
+            if (!c || c.size !== v.tiles.size || frame - c.frame > 60 + (v.id % 61)) {
+                c = this._buildVillageBorder(v, ts);
+                c.frame = frame;
+                cache.set(v.id, c);
             }
-            ctx.stroke();
+            if (!c.n || c.x1 < b.left || c.x0 > b.right || c.y1 < b.top || c.y0 > b.bottom) continue;
+            ctx.strokeStyle = v.color;
+            if (c.path) {
+                ctx.stroke(c.path);
+            } else {
+                const seg = c.seg;
+                ctx.beginPath();
+                for (let k = 0; k < c.n * 4; k += 4) {
+                    ctx.moveTo(seg[k], seg[k + 1]);
+                    ctx.lineTo(seg[k + 2], seg[k + 3]);
+                }
+                ctx.stroke();
+            }
         }
         ctx.globalAlpha = 1;
+        if ((frame & 255) === 0) {
+            const alive = new Set(ai.villages.map((v) => v.id));
+            for (const id of cache.keys()) if (!alive.has(id)) cache.delete(id);
+        }
+    }
+
+    /** Outline segments (and a Path2D when available) of a village's territory, in world pixels. */
+    _buildVillageBorder(v, ts) {
+        const segs = [];
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        const own = (x, y) => this.world.getTile(x, y)?.zoneOwner === v.id;
+        for (const key of v.tiles) {
+            const c = key.indexOf(',');
+            const tx = +key.slice(0, c), ty = +key.slice(c + 1);
+            const px = tx * ts, py = ty * ts;
+            let edge = false;
+            if (!own(tx, ty - 1)) { segs.push(px, py, px + ts, py); edge = true; }
+            if (!own(tx, ty + 1)) { segs.push(px, py + ts, px + ts, py + ts); edge = true; }
+            if (!own(tx - 1, ty)) { segs.push(px, py, px, py + ts); edge = true; }
+            if (!own(tx + 1, ty)) { segs.push(px + ts, py, px + ts, py + ts); edge = true; }
+            if (edge) {
+                if (px < x0) x0 = px; if (py < y0) y0 = py;
+                if (px + ts > x1) x1 = px + ts; if (py + ts > y1) y1 = py + ts;
+            }
+        }
+        const seg = new Float32Array(segs);
+        const n = seg.length / 4;
+        let path = null;
+        if (n && typeof Path2D !== 'undefined') {
+            path = new Path2D();
+            for (let k = 0; k < seg.length; k += 4) {
+                path.moveTo(seg[k], seg[k + 1]);
+                path.lineTo(seg[k + 2], seg[k + 3]);
+            }
+        }
+        return { size: v.tiles.size, seg, n, path, x0: x0 - 4, y0: y0 - 4, x1: x1 + 4, y1: y1 + 4, frame: 0 };
     }
 
     /** Village name / population labels, drawn after the world pass so props never cover them. */
