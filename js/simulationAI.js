@@ -33,7 +33,7 @@ import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
 import { DiplomacyMethods, WAR_REASON_EVENTS } from './diplomacy.js';
 import { StatecraftMethods, governmentOf, STAB_FESTIVAL, STAB_TOWN_LOST, STAB_TOWN_CEDED } from './statecraft.js';
 import { TreatyMethods } from './treaties.js';
-import { MindAIMethods, colonistScore, topBy, addAffinity, affinityOf, loyaltyOf, AFFINITY_MARRIAGE, AFFINITY_KIN, LOYALTY_REBEL } from './mind.js';
+import { MindAIMethods, colonistScore, topBy, addAffinity, affinityOf, isKin, loyaltyOf, AFFINITY_MARRIAGE, AFFINITY_KIN, LOYALTY_REBEL } from './mind.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
@@ -2606,10 +2606,11 @@ export class AISystem {
             const singles = members.filter((m) => m.canMarry());
             if (singles.length >= 2) {
                 // civ-intel T6: the one closest to `a`'s heart (mutual affinity), not the first single
-                // (ties: the first, of the other gender when there is one).
+                // (ties: the first, of the other gender when there is one). Never close kin.
                 const a = singles[0];
-                let pool = singles.filter((o) => o.id !== a.id && o.gender !== a.gender);
-                if (pool.length === 0) pool = singles.filter((o) => o.id !== a.id);
+                const eligible = singles.filter((o) => o.id !== a.id && !isKin(a, o));
+                let pool = eligible.filter((o) => o.gender !== a.gender);
+                if (pool.length === 0) pool = eligible;
                 let b = pool[0];
                 let bestBond = -1;
                 for (const o of pool) {
@@ -2813,10 +2814,13 @@ export class AISystem {
         return best;
     }
 
-    /** Thriving kingdoms launch 10-crew Overseas Galleons OR 5-person Overland Pioneer Convoys (consolidated Great Empires: max 14 cities, 4/empire!). */
-    _tryOverseasColonization() {
-        if (!this.world.laws.expansion || this.villages.length >= 14) return;
-        for (const v of this.villages) {
+    /**
+     * Thriving kingdoms launch 10-crew Overseas Galleons OR 5-person Overland Pioneer Convoys (consolidated Great Empires: max 14 cities, 4/empire!).
+     * `only`: try that town alone (a would-be founder's call, civ-intel T6). True when an expedition set out.
+     */
+    _tryOverseasColonization(only = null) {
+        if (!this.world.laws.expansion || this.villages.length >= 14) return false;
+        for (const v of only ? [only] : this.villages) {
             const sameKingdomCount = this.villages.filter((o) => o.kingdomId === v.kingdomId).length;
             if (sameKingdomCount >= 4) continue;
             if (this.vessels.some((s) => s.villageId === v.id && s.kind === 'expedition')) continue;
@@ -2857,7 +2861,7 @@ export class AISystem {
                 for (const c of colonists) c.path = [{ x: startWater.x, y: startWater.y }];
                 this.vessels.push(ship);
                 this.world.logEvent('⛵', 'event.expedition', `${v.name}`, target.x, target.y);
-                return;
+                return true;
             } else if (!crossesSea) {
                 // Overland Pioneer Convoy (4-5 citizens march overland to settle empty forests/plains!)
                 const pioneers = topBy(this.entities
@@ -2869,9 +2873,10 @@ export class AISystem {
                     v.resources.wood = Math.max(0, v.resources.wood - 10);
                     v.resources.food = Math.max(0, v.resources.food - 12);
                 }
-                return;
+                return !!colony;
             }
         }
+        return false;
     }
 
     /**

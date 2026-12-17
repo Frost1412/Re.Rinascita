@@ -65,6 +65,8 @@ export const PROTEST_CHANCE = 0.25;
 export const PROTEST_STABILITY = 3;
 /** One protest per town per this many AI ticks (20 per second). */
 export const PROTEST_COOLDOWN_TICKS = 20 * 60;
+/** A would-be founder of a crowded town calls an expedition at most once per colonizing period (12 s). */
+export const COLONY_CALL_TICKS = 20 * 12;
 // ---- goals
 export const GOAL_KINDS = Object.freeze(['provide', 'family', 'avenge', 'explore', 'master', 'relic', 'found_colony', 'rise', 'throne']);
 /** First era each goal can be formed in: survival from T1, careers from T3, politics from T5. */
@@ -167,15 +169,28 @@ export function goalWeights(e, v, era) {
     out.master = open('master') && (e.skillLevel ?? 1) < 5 ? 1.5 + (p === 'diligent' ? 1 : 0) + ((e.skillLevel ?? 1) >= 3 ? 1 : 0) : 0;
     out.relic = open('relic') && !e.relic && (e.skillLevel ?? 1) >= 2
         ? 0.4 + (p === 'greedy' ? 0.6 : 0) + (e.profession === 'miner' ? 0.6 : 0) + ((e.skillLevel ?? 1) >= 3 ? 0.6 : 0) : 0;
-    const crowded = (v?.population ?? 0) >= (v?.maxPop ?? Infinity) - 2;
     out.found_colony = open('found_colony') && e.role !== 'leader'
-        ? 0.3 + (p === 'explorer' ? 1.5 : 0) + (p === 'ambitious' ? 0.5 : 0) + (crowded ? 1.5 : 0) : 0;
+        ? 0.3 + (p === 'explorer' ? 1.5 : 0) + (p === 'ambitious' ? 0.5 : 0) + (isCrowded(v) ? 1.5 : 0) : 0;
     const highborn = e.caste === 'noble' || e.caste === 'leader' || e.role === 'leader';
     out.rise = open('rise') && !highborn
         ? 0.5 + (p === 'ambitious' ? 2 : 0) + (p === 'charismatic' ? 1.5 : 0) + ((e.leaderStats?.wisdom ?? 0) >= 7 ? 0.5 : 0) : 0;
     out.throne = open('throne') && e.caste === 'noble' && e.role !== 'leader'
         ? 0.3 + (p === 'ambitious' ? 3 : 0) + ((e.leaderStats?.warfare ?? 0) >= 7 ? 0.5 : 0) : 0;
     return out;
+}
+
+/** A town at (or within two of) its housing cap. */
+export function isCrowded(v) {
+    return (v?.population ?? 0) >= (v?.maxPop ?? Infinity) - 2;
+}
+
+/** Close kin, never to be wed: parent and child, or siblings (a shared parent). */
+export function isKin(a, b) {
+    const pa = a.parentIds ?? [];
+    const pb = b.parentIds ?? [];
+    if (pa.includes(b.id) || pb.includes(a.id)) return true;
+    for (const id of pa) if (id != null && pb.includes(id)) return true;
+    return false;
 }
 
 /** Bond of `e` to entity `id` (0 when not in its ring). */
@@ -263,6 +278,7 @@ export const MindMethods = {
         if (this.goal) this._tendGoal(ai, village);
         else if (m.goalRest > 0) m.goalRest--;
         else this._formGoal(village, era);
+        if (this.villageId !== village.id) return; // sailed off to found a colony
         if (this.loyalty < LOYALTY_EMIGRATE && this._tryEmigrate(ai, village)) return;
         if (era >= 5 && this.loyalty < LOYALTY_PROTEST) this._tryProtest(ai, village);
     },
@@ -321,6 +337,10 @@ export const MindMethods = {
         } else if (g.kind === 'throne') {
             if (this.role === 'leader') return this._completeGoal(ai, village);
             if (this.caste !== 'noble') return this._dropGoal();
+        } else if (g.kind === 'found_colony') {
+            // Ready (supplies gathered) in a crowded town: it calls the expedition itself and goes first.
+            if (g.progress >= 1 && this.role !== 'leader' && isCrowded(village)) ai._callColony?.(village);
+            if (this.villageId !== village.id || !this.goal) return;
         }
         if (g.progress >= 1 && !GOAL_DONE_ELSEWHERE.has(g.kind)) return this._completeGoal(ai, village);
         if (m.goalWindows > GOAL_PATIENCE && g.progress < 0.5) this._dropGoal();
@@ -374,8 +394,8 @@ export const MindMethods = {
                 else if (act === 'gather' && (detail === 'iron' || detail === 'gold')) d = 0.03 * amount;
                 break;
             case 'avenge':
-                if (act === 'kill') d = 0.34;
-                else if (act === 'job' && detail === 'patrol') d = 0.05;
+                // Only a kill among the killers' kingdom (detail: the victim's kingdom) counts.
+                if (act === 'kill' && detail != null && (g.target == null || detail === g.target)) d = 0.34;
                 break;
             case 'rise':
                 // Service to the town: civic contributions, study, taking on the town's public works.
@@ -610,6 +630,17 @@ export const MindAIMethods = {
                 k.mind.goalWindows = 0;
             }
         }
+    },
+
+    /**
+     * A would-be founder of town `v` calls an expedition: the colonizing rules all hold (caps, supplies,
+     * a site, one expedition at sea), at most once per colonizing period per town. True when one set out.
+     */
+    _callColony(v) {
+        const now = this.world.tickCount ?? 0;
+        if (v._colonyCallTick != null && now - v._colonyCallTick < COLONY_CALL_TICKS) return false;
+        v._colonyCallTick = now;
+        return !!this._tryOverseasColonization(v);
     },
 
     /** True when the straight line between two points crosses deep water (no walking there). */

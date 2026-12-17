@@ -488,13 +488,14 @@ export class Entity {
         return this.relic;
     }
 
-    awardKill() {
+    awardKill(victim = null, ai = null) {
         this.kills++;
         if (this.rl) {
             this.rl.civic += 1.0;
             this.rl.kills++;
         }
-        if (this.goal) this._goalAct('kill');
+        // The victim's kingdom (null for a beast) tells a sworn avenger whether this was its foe.
+        if (this.goal) this._goalAct('kill', 1, victim?.villageId != null ? ai?.villageMap?.get(victim.villageId)?.kingdomId ?? null : null);
         if (this.relic) this.relic.kills = (this.relic.kills || 0) + 1;
         this.gainXp(18);
         if (this.kills >= 2 && !this.traits.includes('veteran')) {
@@ -3299,7 +3300,7 @@ export class Entity {
                 this._emitBloodHit(ai, enemy);
                 ai.audio?.playHit();
                 if (killed) {
-                    this.awardKill();
+                    this.awardKill(enemy, ai);
                     if (this.memory) this.memory.morale = Math.min(100, (this.memory.morale ?? 75) + 12);
                     // Leader death shocks enemy morale across their nearby squad!
                     if (enemy.role === 'leader') {
@@ -3729,7 +3730,7 @@ export class Entity {
         const killed = target.takeDamage(this.getDamage(ai), { source: this });
         this._emitBloodHit(ai, target);
         ai.audio?.playHit();
-        if (killed) this.awardKill();
+        if (killed) this.awardKill(target, ai);
         const fx = beh.onHit;
         if (fx) {
             if (fx.infect && target.race !== RaceId.DEMON && target.race !== RaceId.ZOMBIE && target.race !== RaceId.SKELETON && simRandom() < fx.infect) {
@@ -3854,7 +3855,7 @@ export class Entity {
                     ai.vfx?.spawnExplosion?.(best.x * ai.world.tileSize, best.y * ai.world.tileSize, 0.7);
                     ai.world.logEvent('☠', 'event.shipwreck', `${ai.getVillage(best.villageId)?.name ?? this.name}`, best.x, best.y);
                     ai._discardVessel(best);
-                    this.awardKill();
+                    this.awardKill(best, ai);
                 }
             }
         } else {

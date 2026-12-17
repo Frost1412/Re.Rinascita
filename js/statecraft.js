@@ -371,18 +371,23 @@ export const StatecraftMethods = {
      * anyone at sea. A rebellion (no `occupierK`) takes the `max` grown citizens most ready to rebel
      * (least loyal, then most ambitious: rebelScore), never the ruler. An uprising against kingdom
      * `occupierK` is joined by the locals (not the men it sent: occupierKingdomId) whose loyalty is
-     * below LOYALTY_REBEL, with the children; the loyal locals stay out.
+     * below LOYALTY_REBEL, with the children; the loyal locals stay out. Children follow grown rebels:
+     * with no disloyal adult there are no rebels at all.
      */
     _rebelParticipants(v, members, max = Infinity, occupierK = null) {
         const out = [];
+        let grown = 0;
         for (const m of members) {
             if (m.onVesselId != null || m.id === v.governorId) continue;
+            const child = !!m.isChild?.();
             if (occupierK != null) {
                 if (m.occupierKingdomId === occupierK) continue;
-                if (!m.isChild?.() && loyaltyOf(m) >= LOYALTY_REBEL) continue;
-            } else if (m.role === 'leader' || m.isChild?.()) continue;
+                if (!child && loyaltyOf(m) >= LOYALTY_REBEL) continue;
+            } else if (m.role === 'leader' || child) continue;
+            if (!child) grown++;
             out.push(m);
         }
+        if (grown === 0) return [];
         return topBy(out, rebelScore, max);
     },
 

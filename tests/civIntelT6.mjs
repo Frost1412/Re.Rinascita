@@ -172,6 +172,18 @@ export default function register(test) {
             assert.equal(k.goal.target, foe.kingdomId, 'against the killers');
         }
         assert.equal(stranger.mind.grief, 0, 'no grief for a stranger');
+        // Vengeance is against the killers' kingdom only: a wolf, a third people or a patrol does not count.
+        const third = addVillage(ai, new Village('elf', 80, 20, w), 10, 3);
+        const [wolf] = [new Entity('wolf', 40, 40, null)];
+        ai._registerEntity(wolf);
+        const [elf] = people(ai, third, 1);
+        const [orc] = people(ai, foe, 1);
+        father.awardKill(wolf, ai);
+        father.awardKill(elf, ai);
+        father._goalAct('job', 1, 'patrol');
+        assert.equal(father.goal.progress, 0, 'no vengeance on a wolf, a stranger people or a patrol');
+        father.awardKill(orc, ai);
+        assert.ok(father.goal.progress > 0.3, `an enemy of the killers' kingdom slain: ${father.goal.progress}`);
         // A festival brings joy at the next window.
         const s0 = stranger.loyalty;
         stranger.mind.joy = 1;
@@ -289,6 +301,11 @@ export default function register(test) {
         ai3._setKingdomRelation(c3.kingdomId, e3.kingdomId, 'war');
         ai3._conquerVillage(t3, c3, membersOf(ai3, t3));
         for (const m of membersOf(ai3, t3)) m.loyalty = 90;
+        // A child of the province (children follow the grown rebels, they never start an uprising).
+        const kid = people(ai3, t3, 1)[0];
+        kid.age = kid.maxAge * 0.05;
+        assert.ok(kid.isChild());
+        assert.deepEqual(ai3._rebelParticipants(t3, membersOf(ai3, t3), Infinity, t3.kingdomId).map((m) => m.id), [], 'no grown rebel, no rebels');
         t3.unrest = 100;
         withRandom(() => ai3._stateDay(t3, membersOf(ai3, t3)), 0.0);
         assert.equal(t3.kingdomId, c3.kingdomId, 'a contented province does not rise');
@@ -345,6 +362,49 @@ export default function register(test) {
         assert.equal(colony.leaderId, founder.id, 'the founder leads the colony');
         assert.equal(founder.goal, null, 'goal fulfilled');
         assert.ok(eventKeys(w).includes('event.goalColony'));
+    });
+
+    test('T6 a would-be founder of a crowded town calls the expedition itself and leads it (preconditions and the colonizing pace kept)', () => {
+        const setup = ({ crowded = true, food = 60 } = {}) => {
+            const { w, ai } = flatWorld(80);
+            const home = addVillage(ai, new Village('human', 20, 40, w), 12, 3);
+            home.maxPop = crowded ? 13 : 40;
+            home.resources.wood = 40;
+            home.resources.food = food;
+            const folk = people(ai, home, 12);
+            folk[0].role = 'leader';
+            home.leaderId = folk[0].id;
+            for (const m of folk) m.loyalty = 80;
+            const founder = folk[6];
+            founder.goal = { kind: 'found_colony', progress: 1 };
+            return { w, ai, home, founder, folk };
+        };
+        // Crowded, ready, supplied: its own mind window launches the convoy; it leads the colony.
+        const a = setup();
+        minds(a.ai, a.home, a.founder, 1, 0.5);
+        const colony = a.ai.villages.find((v) => v !== a.home);
+        assert.ok(colony, 'the founder set out without waiting for the realm');
+        assert.equal(colony.leaderId, a.founder.id, 'and leads the colony');
+        assert.ok(eventKeys(a.w).includes('event.goalColony'));
+        // Not crowded: the founder keeps waiting.
+        const b = setup({ crowded: false });
+        minds(b.ai, b.home, b.founder, 1, 0.5);
+        assert.equal(b.ai.villages.length, 1, 'no crowding, no call');
+        // The colony preconditions still hold: no food for the road, no convoy.
+        const c = setup({ food: 5 });
+        minds(c.ai, c.home, c.founder, 1, 0.5);
+        assert.equal(c.ai.villages.length, 1, 'no supplies, no convoy');
+        // The town's colonizing pace: a second founder of the same town waits out the pace.
+        const d = setup({ food: 5 });
+        minds(d.ai, d.home, d.founder, 1, 0.5);
+        d.home.resources.food = 60;
+        const second = d.folk[7];
+        second.goal = { kind: 'found_colony', progress: 1 };
+        minds(d.ai, d.home, second, 1, 0.5);
+        assert.equal(d.ai.villages.length, 1, 'one call per town per colonizing period');
+        d.w.tickCount += 20 * 12;
+        minds(d.ai, d.home, second, 1, 0.5);
+        assert.equal(d.ai.villages.length, 2, 'the next period it may go');
     });
 
     test('T6 goals form in adulthood by era: survival at T1, careers from T3, political goals from T5 (nobles may seek the throne)', () => {
@@ -453,6 +513,38 @@ export default function register(test) {
         ai._updateFamilies();
         assert.equal(a.spouseId, b3.id, 'married the one he is closest to');
         assert.ok(affinityOf(a, b3.id) > 40, 'marriage deepens the bond');
+
+        // Never kin: a widowed father does not marry his daughter, nor a brother his sister, however close.
+        const { w: wk, ai: aik } = flatWorld();
+        const vk = addVillage(aik, new Village('human', 30, 30, wk), 10, 2);
+        vk.maxPop = 2;
+        const [father, daughter, sister, stranger] = people(aik, vk, 4);
+        father.gender = 'm';
+        daughter.gender = 'f';
+        sister.gender = 'f';
+        stranger.gender = 'f';
+        daughter.parentIds = [father.id, 99999];
+        sister.parentIds = [77777, 88888];
+        father.parentIds = [77777, 88888];
+        for (const kin of [daughter, sister]) {
+            addAffinity(father, kin.id, 80);
+            addAffinity(kin, father.id, 80);
+        }
+        aik._updateFamilies();
+        assert.notEqual(father.spouseId, daughter.id, 'a father never marries his daughter');
+        assert.notEqual(father.spouseId, sister.id, 'nor his sister');
+        assert.equal(father.spouseId, stranger.id, 'he marries the stranger');
+        // Only kin left: no marriage at all.
+        const { w: wk2, ai: aik2 } = flatWorld();
+        const vk2 = addVillage(aik2, new Village('human', 30, 30, wk2), 10, 2);
+        vk2.maxPop = 2;
+        const [mum, son] = people(aik2, vk2, 2);
+        mum.gender = 'f';
+        son.gender = 'm';
+        son.parentIds = [mum.id];
+        aik2._updateFamilies();
+        assert.equal(mum.spouseId, null, 'a mother never marries her son');
+        assert.equal(son.spouseId, null);
 
         // Shared work feeds the ring at the mind window (no O(n²): only those within reach).
         const { w: w2, ai: ai2 } = flatWorld();
