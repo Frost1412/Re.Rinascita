@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
-import { runSeed, mergeRuns, formatSummary, hookConquests, hookTreaties, hookGoals } from '../tools/civSoak.mjs';
+import { runSeed, mergeRuns, formatSummary, hookConquests, hookTreaties, hookGoals, hookDecrees, hookCouncil, decreeBand } from '../tools/civSoak.mjs';
 import { MacroAction } from '../js/rlBrain.js';
 
 /** A minimal raw run for mergeRuns. */
@@ -23,7 +23,9 @@ export default function register(test) {
         const rlTick = Entity.prototype._rlTick;
         const advanceGoal = Entity.prototype._advanceGoal;
         const completeGoal = Entity.prototype._completeGoal;
+        const evaluateDecree = Village.prototype.evaluateDecree;
         const run = runSeed({ seed: 11, years: 2 });
+        assert.equal(Village.prototype.evaluateDecree, evaluateDecree, 'decree hook removed');
         assert.equal(Entity.prototype._advanceGoal, advanceGoal, 'goal progress hook removed');
         assert.equal(Entity.prototype._completeGoal, completeGoal, 'goal completion hook removed');
         assert.equal(Entity.prototype.takeDamage, takeDamage, 'damage hook removed');
@@ -74,6 +76,75 @@ export default function register(test) {
         assert.ok('emigrations' in S && 'protests' in S);
         assert.ok(S.goals.activeShare.T1 >= 0 && S.goals.activeShare.T1 <= 1, 'T1 adults sampled');
         assert.match(formatSummary(S), /goals/);
+        // State policy (civ-intel T7): decrees issued by era band and what the fixed chain would have
+        // issued, their distance, and the council's reward trend per T5+ kingdom.
+        for (const k of ['issued', 'fixed', 'share', 'fixedShare', 'tvd']) assert.ok(k in S.decrees, `decrees.${k}`);
+        assert.ok(Object.values(S.decrees.issued.T1 ?? {}).reduce((n, x) => n + x, 0) > 0, 'T1 decrees counted');
+        for (const k of ['kingdoms', 'updates', 'meanReward', 'meanSlope', 'nonNegativeSlopeShare', 'meanHalfChange']) assert.ok(k in S.council, `council.${k}`);
+        assert.match(formatSummary(S), /decrees/);
+    });
+
+    test('civSoak: the decree hook counts issued and fixed-chain decrees by kingdom era band; the council hook records rewards per kingdom', () => {
+        assert.equal(decreeBand(1), 'T1');
+        assert.equal(decreeBand(2), 'T2-T3');
+        assert.equal(decreeBand(3), 'T2-T3');
+        assert.equal(decreeBand(4), 'T4');
+        assert.equal(decreeBand(5), 'T5+');
+        assert.equal(decreeBand(6), 'T5+');
+        class V {
+            constructor(k, d, fixed) {
+                this.kingdomId = k;
+                this.d = d;
+                this.fixed = fixed;
+            }
+            evaluateDecree() {
+                this.activeDecree = this.d;
+                return this.d;
+            }
+        }
+        const orig = V.prototype.evaluateDecree;
+        const ai = { _kingdomEra: (k) => (k === 1 ? 5 : 2) };
+        const R = {};
+        const restore = hookDecrees(V.prototype, R);
+        // Before civ-intel T7 a village has no fixed-chain helper: the issued decree is the fixed chain's.
+        assert.equal(new V(1, 'golden_renaissance').evaluateDecree(null, ai), 'golden_renaissance');
+        new V(2, 'expand_realm').evaluateDecree(null, ai);
+        V.prototype.fixedChainDecree = function () { return this.fixed; };
+        new V(1, 'expand_realm', 'prepare_war').evaluateDecree(null, ai);
+        restore();
+        assert.equal(V.prototype.evaluateDecree, orig, 'restored');
+        assert.deepEqual(R.decrees.issued, { 'T5+': { golden_renaissance: 1, expand_realm: 1 }, 'T2-T3': { expand_realm: 1 } });
+        assert.deepEqual(R.decrees.fixed, { 'T5+': { golden_renaissance: 1, prepare_war: 1 }, 'T2-T3': { expand_realm: 1 } });
+
+        const fake = { aiTick: 0, _councilLearn(k, ctx, arm, reward) { this.last = [k, ctx, arm, reward]; return reward; } };
+        const RC = {};
+        hookCouncil(fake, RC);
+        for (const [tick, r] of [[120, -0.2], [240, 0], [360, 0.1], [480, 0.3]]) {
+            fake.aiTick = tick;
+            fake._councilLearn(7, 0, 'expand_realm', r);
+        }
+        fake._councilLearn(9, 1, 'total_war', 0.5);
+        assert.deepEqual(fake.last, [9, 1, 'total_war', 0.5], 'the real _councilLearn still runs');
+        assert.equal(RC.council.rewards[7].length, 4);
+        assert.deepEqual(RC.council.arms, { peace: { expand_realm: 4 }, war: { total_war: 1 } });
+        // An AI without a council (before civ-intel T7) is left alone.
+        const bare = {};
+        hookCouncil(bare, {});
+        assert.equal('_councilLearn' in bare, false);
+
+        const S = mergeRuns([{ ...fakeRun(), decrees: R.decrees, council: RC.council }, { ...fakeRun(), decrees: { issued: { 'T5+': { total_war: 2 } }, fixed: { 'T5+': { total_war: 2 } } } }]);
+        assert.deepEqual(S.decrees.issued['T5+'], { golden_renaissance: 1, expand_realm: 1, total_war: 2 });
+        assert.equal(S.decrees.share['T5+'].total_war, 0.5);
+        assert.equal(S.decrees.fixedShare['T5+'].prepare_war, 0.25);
+        // Total variation distance: T5+ issued {g .25, e .25, t .5} vs fixed {g .25, p .25, t .5} = 0.25.
+        assert.equal(S.decrees.tvd.t5VsFixed, 0.25);
+        assert.equal(S.decrees.tvd.t5VsT2T3, 0.75);
+        // Kingdom 7 (4 rewards, rising) counts; kingdom 9 (1 reward) is too short for a trend.
+        assert.equal(S.council.kingdoms, 1);
+        assert.equal(S.council.updates, 5);
+        assert.ok(S.council.meanSlope > 0);
+        assert.equal(S.council.nonNegativeSlopeShare, 1);
+        assert.equal(S.council.meanHalfChange, 0.3, 'second half mean 0.2 - first half mean -0.1');
     });
 
     test('civSoak: the goal hooks count progress within self_pursuit windows and completions by era and kind', () => {

@@ -9,7 +9,9 @@
  * strife (rebellions, coups, uprisings), government reforms, the fewest villages per seed, the population
  * plateau (mean over the second half), treaties (formed / renewed / broken / expired by type, calls to
  * arms, betrayals, seeds with each type), the citizens' minds (share of adults with an active goal by era,
- * self_pursuit windows that advanced a goal, goal completions by kind, emigrations, protests) and speed
+ * self_pursuit windows that advanced a goal, goal completions by kind, emigrations, protests), state
+ * policy (decrees issued by kingdom era band and what the old fixed chain would have issued in the same
+ * state, the council's reward per T5+ kingdom and its trend over the kingdom's T5+ life) and speed
  * (sim-years per second).
  *
  *   node tools/civSoak.mjs --seeds 11-22 --years 200 [--preset continents] [--jobs N] [--out file.json]
@@ -36,6 +38,8 @@ const TICK_DT = 1 / 20;
 const ERAS = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6'];
 /** Year at which the culture tables' non-zero cells are counted (the run's last year when shorter). */
 export const CULTURE_CELLS_YEAR = 100;
+/** A T5+ kingdom's council reward series needs this many updates for a trend. */
+export const COUNCIL_TREND_MIN = 4;
 /** Diplomacy / internal-politics events the summary lists explicitly (all events are counted anyway). */
 export const KEY_EVENTS = Object.freeze([
     'event.war', 'event.mobilize', 'event.peace', 'event.peaceRejected', 'event.tribute', 'event.royalMarriage',
@@ -165,6 +169,51 @@ export function hookGoals(proto, R, eraOf) {
     };
 }
 
+/** Era band of a kingdom era for the decree counts: T1, T2-T3, T4, T5+. */
+export function decreeBand(era) {
+    return era >= 5 ? 'T5+' : era === 4 ? 'T4' : era >= 2 ? 'T2-T3' : 'T1';
+}
+
+/**
+ * Counts every decree a village issues (`proto.evaluateDecree(world, ai)`) into R.decrees.issued by
+ * its kingdom's era band (ai._kingdomEra, else the village's era), and into R.decrees.fixed the decree
+ * the old fixed chain would have issued in the same state (`this.fixedChainDecree(world, ai)` from
+ * civ-intel T7; before it, the decree issued is the fixed chain's). Returns restore().
+ */
+export function hookDecrees(proto, R) {
+    const D = (R.decrees ||= { issued: {}, fixed: {} });
+    const had = Object.prototype.hasOwnProperty.call(proto, 'evaluateDecree');
+    const orig = proto.evaluateDecree;
+    proto.evaluateDecree = function soakEvaluateDecree(world, ai = null, ...rest) {
+        const out = orig.call(this, world, ai, ...rest);
+        const era = ai?._kingdomEra ? ai._kingdomEra(this.kingdomId) : eraOf(this);
+        const band = decreeBand(era);
+        inc2(D.issued, band, this.activeDecree ?? out);
+        inc2(D.fixed, band, typeof this.fixedChainDecree === 'function' ? this.fixedChainDecree(world, ai) : (this.activeDecree ?? out));
+        return out;
+    };
+    return () => {
+        if (had) proto.evaluateDecree = orig;
+        else delete proto.evaluateDecree;
+    };
+}
+
+/**
+ * Records the kingdom council's learning (civ-intel T7): every `ai._councilLearn(k, ctx, arm, reward)`
+ * appends [year, reward] to R.council.rewards[k] and counts the arm by context (bit 1 of ctx: at war).
+ * An AI without a council is left alone.
+ */
+export function hookCouncil(ai, R) {
+    const C = (R.council ||= { rewards: {}, arms: {} });
+    if (typeof ai._councilLearn !== 'function') return;
+    const learn = ai._councilLearn.bind(ai);
+    ai._councilLearn = (k, ctx, arm, reward, ...rest) => {
+        (C.rewards[k] ||= []).push([Math.round((ai.aiTick / TICKS_PER_YEAR) * 10) / 10, reward]);
+        inc2(C.arms, ctx & 1 ? 'war' : 'peace', arm);
+        return learn(k, ctx, arm, reward, ...rest);
+    };
+}
+
 /**
  * Runs one seed for `years` sim-years and returns its raw counts. Prototype hooks (damage source,
  * relation changes) are removed again before returning, so the caller's process is left untouched.
@@ -186,6 +235,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         flips: {}, pairYears: 0,
         actions: {}, sources: {}, decisions: {}, culture: null,
         perYear: [], villages: {}, raceExtinct: [],
+        decrees: { issued: {}, fixed: {} }, council: { rewards: {}, arms: {} },
     };
 
     // ---- events (every key, automatically)
@@ -266,6 +316,8 @@ export function runSeed({ seed, years, preset = 'continents' }) {
     };
     hookConquests(ai, R);
     hookTreaties(ai, R);
+    hookCouncil(ai, R);
+    const restoreDecrees = hookDecrees(Village.prototype, R);
     const goals = hookGoals(Entity.prototype, R, (e) => eraKey(ai.villageMap.get(e.villageId)));
     // ---- decisions: the macro-action each citizen picks, counted when it is picked
     const rlTick = Entity.prototype._rlTick;
@@ -354,6 +406,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         Village.prototype.setRelation = setRelation;
         Entity.prototype._rlTick = rlTick;
         goals.restore();
+        restoreDecrees();
     }
     R.simSec = (performance.now() - t0) / 1000;
     R.simYearsPerSec = years / Math.max(1e-9, R.simSec);
@@ -550,6 +603,62 @@ export function mergeRuns(runs) {
     S.emigrations = S.events['event.emigration'] || 0;
     S.protests = S.events['event.protest'] || 0;
 
+    // State policy: decrees issued by kingdom era band and the fixed chain's in the same states, as
+    // counts and shares, and the total variation distance of T5+ from T2-T3 and from the fixed chain.
+    const issued = sumObj2(runs, (r) => r.decrees?.issued);
+    const fixed = sumObj2(runs, (r) => r.decrees?.fixed);
+    const shares = (o) => Object.fromEntries(Object.entries(o).map(([band, d]) => {
+        const n = Object.values(d).reduce((a, x) => a + x, 0);
+        return [band, Object.fromEntries(Object.entries(d).map(([k, x]) => [k, round(x / Math.max(1, n), 3)]))];
+    }));
+    const share = shares(issued);
+    const fixedShare = shares(fixed);
+    const tvd = (p = {}, q = {}) => {
+        let s = 0;
+        for (const k of new Set([...Object.keys(p), ...Object.keys(q)])) s += Math.abs((p[k] || 0) - (q[k] || 0));
+        return round(s / 2, 3);
+    };
+    S.decrees = {
+        issued, fixed, share, fixedShare,
+        tvd: { t5VsT2T3: tvd(share['T5+'], share['T2-T3']), t5VsFixed: tvd(share['T5+'], fixedShare['T5+']), t4VsFixed: tvd(share.T4, fixedShare.T4) },
+    };
+    // Council reward per T5+ kingdom (at least COUNCIL_TREND_MIN updates): the mean reward, the OLS slope
+    // of reward over its updates, the share of kingdoms whose slope is non-negative, and the mean of
+    // (second-half mean - first-half mean); arms the council played at war and at peace.
+    const trends = [];
+    let updates = 0;
+    let rewardSum = 0;
+    for (const r of runs) {
+        for (const series of Object.values(r.council?.rewards ?? {})) {
+            const ys = series.map((p) => p[1]);
+            updates += ys.length;
+            rewardSum += ys.reduce((a, x) => a + x, 0);
+            if (ys.length < COUNCIL_TREND_MIN) continue;
+            const n = ys.length;
+            const mx = (n - 1) / 2;
+            const my = ys.reduce((a, x) => a + x, 0) / n;
+            let sxy = 0;
+            let sxx = 0;
+            ys.forEach((y, i) => {
+                sxy += (i - mx) * (y - my);
+                sxx += (i - mx) ** 2;
+            });
+            const mean = (xs) => xs.reduce((a, x) => a + x, 0) / Math.max(1, xs.length);
+            trends.push({ slope: sxy / Math.max(1e-9, sxx), half: mean(ys.slice(Math.ceil(n / 2))) - mean(ys.slice(0, Math.floor(n / 2))), mean: my });
+        }
+    }
+    const avg = (f) => round(trends.reduce((a, t) => a + f(t), 0) / Math.max(1, trends.length), 4);
+    S.council = {
+        kingdoms: trends.length,
+        updates,
+        meanReward: round(rewardSum / Math.max(1, updates), 4),
+        meanSlope: avg((t) => t.slope),
+        nonNegativeSlopeShare: round(trends.filter((t) => t.slope >= 0).length / Math.max(1, trends.length), 3),
+        meanHalfChange: avg((t) => t.half),
+        meanKingdomReward: avg((t) => t.mean),
+        arms: sumObj2(runs, (r) => r.council?.arms),
+    };
+
     // Culture tables: non-zero (state, action) cells summed over the living villages at CULTURE_CELLS_YEAR.
     const cult = runs.map((r) => r.culture).filter(Boolean);
     const cells = cult.reduce((n, c) => n + c.cells, 0);
@@ -582,6 +691,12 @@ export function formatSummary(S) {
     L.push(`decisions: forage_safe at T6 ${(S.forageSafeShareT6 * 100).toFixed(1)}%, follow_decree at T5 ${(S.followDecreeShareT5 * 100).toFixed(1)}%`);
     const G = S.goals;
     L.push(`goals: active among adults ${Object.entries(G.activeShare).map(([e, x]) => `${e} ${(x * 100).toFixed(1)}%`).join(' ')} (T5–T6 ${(G.activeShareT5T6 * 100).toFixed(1)}%); self_pursuit windows advancing a goal ${G.selfPursuitAdvanced}/${G.selfPursuitWindows} (${(G.selfPursuitAdvanceShare * 100).toFixed(1)}%); completed ${G.completedTotal} ${JSON.stringify(G.completed)}; emigrations ${S.emigrations}, protests ${S.protests}`);
+    const Dc = S.decrees;
+    const fmtShare = (o) => Object.entries(o ?? {}).sort((a, b) => b[1] - a[1]).map(([k, x]) => `${k} ${(x * 100).toFixed(0)}%`).join(' ');
+    for (const band of ['T2-T3', 'T4', 'T5+']) L.push(`decrees ${band}: issued ${fmtShare(Dc.share[band])} | fixed chain ${fmtShare(Dc.fixedShare[band])}`);
+    L.push(`decrees distance (TVD): T5+ vs T2-T3 ${Dc.tvd.t5VsT2T3}, T5+ vs fixed chain ${Dc.tvd.t5VsFixed}, T4 vs fixed chain ${Dc.tvd.t4VsFixed}`);
+    const Cc = S.council;
+    L.push(`council: ${Cc.kingdoms} T5+ kingdoms with a trend (${Cc.updates} updates), mean reward ${Cc.meanReward}, mean slope ${Cc.meanSlope}, non-negative slope ${(Cc.nonNegativeSlopeShare * 100).toFixed(0)}%, second-half minus first-half ${Cc.meanHalfChange}; arms ${JSON.stringify(Cc.arms)}`);
     L.push(`culture non-zero cells at year ${S.cultureCells.year}: ${S.cultureCells.meanPerSeed} per seed, ${S.cultureCells.meanPerVillage} per village (by seed ${S.cultureCells.bySeed.join(',')})`);
     L.push('');
     L.push(`first era year (median): ${Object.entries(S.firstEraYearMedian).map(([k, v]) => `${k} ${v ?? '-'}`).join('  ')}`);
