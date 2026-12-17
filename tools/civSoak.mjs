@@ -11,8 +11,8 @@
  * arms, betrayals, seeds with each type), the citizens' minds (share of adults with an active goal by era,
  * self_pursuit windows that advanced a goal, goal completions by kind, emigrations, protests), state
  * policy (decrees issued by kingdom era band and what the old fixed chain would have issued in the same
- * state, the council's reward per T5+ kingdom and its trend over the kingdom's T5+ life) and speed
- * (sim-years per second).
+ * state, the council's reward per T5+ kingdom and its trend over the kingdom's T5+ life, the share of
+ * town decisions that issued the council's decree) and speed (sim-years per second).
  *
  *   node tools/civSoak.mjs --seeds 11-22 --years 200 [--preset continents] [--jobs N] [--out file.json]
  *
@@ -178,18 +178,28 @@ export function decreeBand(era) {
  * Counts every decree a village issues (`proto.evaluateDecree(world, ai)`) into R.decrees.issued by
  * its kingdom's era band (ai._kingdomEra, else the village's era), and into R.decrees.fixed the decree
  * the old fixed chain would have issued in the same state (`this.fixedChainDecree(world, ai)` from
- * civ-intel T7; before it, the decree issued is the fixed chain's). Returns restore().
+ * civ-intel T7; before it, the decree issued is the fixed chain's). When the town's kingdom council
+ * has a decree in force (`ai._councilArm(kingdomId)`, civ-intel T7), the town's decision is also
+ * counted into R.decrees.follow: towns[arm] for every such decision, followed[arm] when the town
+ * issued the council's decree. Returns restore().
  */
 export function hookDecrees(proto, R) {
     const D = (R.decrees ||= { issued: {}, fixed: {} });
+    const F = (D.follow ||= { towns: {}, followed: {} });
     const had = Object.prototype.hasOwnProperty.call(proto, 'evaluateDecree');
     const orig = proto.evaluateDecree;
     proto.evaluateDecree = function soakEvaluateDecree(world, ai = null, ...rest) {
         const out = orig.call(this, world, ai, ...rest);
         const era = ai?._kingdomEra ? ai._kingdomEra(this.kingdomId) : eraOf(this);
         const band = decreeBand(era);
-        inc2(D.issued, band, this.activeDecree ?? out);
-        inc2(D.fixed, band, typeof this.fixedChainDecree === 'function' ? this.fixedChainDecree(world, ai) : (this.activeDecree ?? out));
+        const issued = this.activeDecree ?? out;
+        inc2(D.issued, band, issued);
+        inc2(D.fixed, band, typeof this.fixedChainDecree === 'function' ? this.fixedChainDecree(world, ai) : issued);
+        const arm = typeof ai?._councilArm === 'function' ? ai._councilArm(this.kingdomId) : null;
+        if (arm) {
+            inc(F.towns, arm);
+            if (issued === arm) inc(F.followed, arm);
+        }
         return out;
     };
     return () => {
@@ -235,7 +245,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         flips: {}, pairYears: 0,
         actions: {}, sources: {}, decisions: {}, culture: null,
         perYear: [], villages: {}, raceExtinct: [],
-        decrees: { issued: {}, fixed: {} }, council: { rewards: {}, arms: {} },
+        decrees: { issued: {}, fixed: {}, follow: { towns: {}, followed: {} } }, council: { rewards: {}, arms: {} },
     };
 
     // ---- events (every key, automatically)
@@ -622,6 +632,18 @@ export function mergeRuns(runs) {
         issued, fixed, share, fixedShare,
         tvd: { t5VsT2T3: tvd(share['T5+'], share['T2-T3']), t5VsFixed: tvd(share['T5+'], fixedShare['T5+']), t4VsFixed: tvd(share.T4, fixedShare.T4) },
     };
+    // Council follow rate: of the town decisions taken while the kingdom council had a decree in
+    // force, the share that issued it (overall and by the council's decree).
+    const fTowns = sumObj(runs, (r) => r.decrees?.follow?.towns);
+    const fFollowed = sumObj(runs, (r) => r.decrees?.follow?.followed);
+    const fN = Object.values(fTowns).reduce((a, x) => a + x, 0);
+    const fK = Object.values(fFollowed).reduce((a, x) => a + x, 0);
+    S.decrees.councilFollow = {
+        towns: fN,
+        followed: fK,
+        rate: round(fK / Math.max(1, fN), 3),
+        byArm: Object.fromEntries(Object.entries(fTowns).map(([arm, n]) => [arm, { towns: n, rate: round((fFollowed[arm] || 0) / Math.max(1, n), 3) }])),
+    };
     // Council reward per T5+ kingdom (at least COUNCIL_TREND_MIN updates): the mean reward, the OLS slope
     // of reward over its updates, the share of kingdoms whose slope is non-negative, and the mean of
     // (second-half mean - first-half mean); arms the council played at war and at peace.
@@ -695,6 +717,8 @@ export function formatSummary(S) {
     const fmtShare = (o) => Object.entries(o ?? {}).sort((a, b) => b[1] - a[1]).map(([k, x]) => `${k} ${(x * 100).toFixed(0)}%`).join(' ');
     for (const band of ['T2-T3', 'T4', 'T5+']) L.push(`decrees ${band}: issued ${fmtShare(Dc.share[band])} | fixed chain ${fmtShare(Dc.fixedShare[band])}`);
     L.push(`decrees distance (TVD): T5+ vs T2-T3 ${Dc.tvd.t5VsT2T3}, T5+ vs fixed chain ${Dc.tvd.t5VsFixed}, T4 vs fixed chain ${Dc.tvd.t4VsFixed}`);
+    const Fw = Dc.councilFollow;
+    L.push(`council follow rate: ${Fw.followed}/${Fw.towns} town decisions issued the council's decree (${(Fw.rate * 100).toFixed(1)}%); by decree ${Object.entries(Fw.byArm).sort((a, b) => b[1].towns - a[1].towns).map(([k, x]) => `${k} ${(x.rate * 100).toFixed(0)}% of ${x.towns}`).join(', ')}`);
     const Cc = S.council;
     L.push(`council: ${Cc.kingdoms} T5+ kingdoms with a trend (${Cc.updates} updates), mean reward ${Cc.meanReward}, mean slope ${Cc.meanSlope}, non-negative slope ${(Cc.nonNegativeSlopeShare * 100).toFixed(0)}%, second-half minus first-half ${Cc.meanHalfChange}; arms ${JSON.stringify(Cc.arms)}`);
     L.push(`culture non-zero cells at year ${S.cultureCells.year}: ${S.cultureCells.meanPerSeed} per seed, ${S.cultureCells.meanPerVillage} per village (by seed ${S.cultureCells.bySeed.join(',')})`);

@@ -78,7 +78,7 @@ export default function register(test) {
         assert.match(formatSummary(S), /goals/);
         // State policy (civ-intel T7): decrees issued by era band and what the fixed chain would have
         // issued, their distance, and the council's reward trend per T5+ kingdom.
-        for (const k of ['issued', 'fixed', 'share', 'fixedShare', 'tvd']) assert.ok(k in S.decrees, `decrees.${k}`);
+        for (const k of ['issued', 'fixed', 'share', 'fixedShare', 'tvd', 'councilFollow']) assert.ok(k in S.decrees, `decrees.${k}`);
         assert.ok(Object.values(S.decrees.issued.T1 ?? {}).reduce((n, x) => n + x, 0) > 0, 'T1 decrees counted');
         for (const k of ['kingdoms', 'updates', 'meanReward', 'meanSlope', 'nonNegativeSlopeShare', 'meanHalfChange']) assert.ok(k in S.council, `council.${k}`);
         assert.match(formatSummary(S), /decrees/);
@@ -145,6 +145,36 @@ export default function register(test) {
         assert.ok(S.council.meanSlope > 0);
         assert.equal(S.council.nonNegativeSlopeShare, 1);
         assert.equal(S.council.meanHalfChange, 0.3, 'second half mean 0.2 - first half mean -0.1');
+    });
+
+    test('civSoak: the council follow rate counts town decisions under a council decree and those that issued it', () => {
+        class V {
+            constructor(k, d) {
+                this.kingdomId = k;
+                this.d = d;
+            }
+            evaluateDecree() {
+                this.activeDecree = this.d;
+                return this.d;
+            }
+        }
+        // Kingdom 1's council chose prepare_war; kingdom 2 has no council decree in force.
+        const ai = { _kingdomEra: () => 5, _councilArm: (k) => (k === 1 ? 'prepare_war' : null) };
+        const R = {};
+        const restore = hookDecrees(V.prototype, R);
+        new V(1, 'prepare_war').evaluateDecree(null, ai);
+        new V(1, 'prepare_war').evaluateDecree(null, ai);
+        new V(1, 'survive_famine').evaluateDecree(null, ai);
+        new V(2, 'expand_realm').evaluateDecree(null, ai);
+        new V(1, 'expand_realm').evaluateDecree(null, { _kingdomEra: () => 5 }); // an AI without a council
+        restore();
+        assert.deepEqual(R.decrees.follow, { towns: { prepare_war: 3 }, followed: { prepare_war: 2 } });
+        const S = mergeRuns([{ ...fakeRun(), decrees: R.decrees }, { ...fakeRun(), decrees: { issued: {}, fixed: {}, follow: { towns: { maritime_venture: 1 }, followed: {} } } }, fakeRun()]);
+        assert.equal(S.decrees.councilFollow.towns, 4);
+        assert.equal(S.decrees.councilFollow.followed, 2);
+        assert.equal(S.decrees.councilFollow.rate, 0.5);
+        assert.deepEqual(S.decrees.councilFollow.byArm, { prepare_war: { towns: 3, rate: 0.667 }, maritime_venture: { towns: 1, rate: 0 } });
+        assert.match(formatSummary(S), /council follow rate: 2\/4/);
     });
 
     test('civSoak: the goal hooks count progress within self_pursuit windows and completions by era and kind', () => {
