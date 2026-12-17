@@ -78,7 +78,12 @@ Từ ngọn lửa trại hồng hoang đến những siêu đô thị tinh quang
   - **Hoang dã hồng hoang (`T1 → T2`)** — mỗi chạng vạng, một bầy **sói lớn** rình quanh làng `T1` (làng `T2` thỉnh thoảng), vồ những người đi lẻ ngoài rìa làng; làng chưa có canh gác nên chỉ báo động khi bầy vào tới lõi làng. Từ `T3`, thú hoang lùi xa. Làng dưới 4 người được tha.
   - **Văn hóa truyền đời** — làng giữ một **trí nhớ chung**; trẻ sơ sinh thừa hưởng từ `0%` (`T1`) đến `95%` (`T6`). Lửa trại, Thư viện, Học viện làm văn hóa học nhanh gấp `1.25 → 2` lần. Mỗi cái chết từ `T2` trở đi thành **bài học máu** `💡` cho người xung quanh.
   - **Ý chí tự do (`T5 → T6`)** — kẻ hiếu hòa giữa Tổng lực chiến tranh, kẻ lười giữa Mở mang bờ cõi có thể **bất tuân chiếu chỉ** `✦` để theo đuổi điều riêng — nhưng không bao giờ khi làng đang bị tấn công.
-  - **Trực giác MLP** `12 → 16 → 9` cho `T3 → T6`, huấn luyện ngoại tuyến bằng **Evolution Strategies tất định**; tất cả chỉ tốn **~0.01 ms/tick**.
+  - **Trực giác MLP** `12 → 16 → 9` cho `T3 → T6`, huấn luyện ngoại tuyến bằng **Evolution Strategies tất định** (mỗi đóng góp bị kẹp `±0.15` để trực giác không lấn át tình huống thật); tất cả chỉ tốn **~0.01 ms/tick**.
+- **Tâm Trí Độc Lập Của Từng Cư Dân (`mind.js`)**: mỗi người mang một **lòng trung thành** (`0 → 100`) với quân vương và quê hương, đổi theo từng nhịp `4` giây — chiếu chỉ có hợp tính mình không, bụng đói hay no, thuế nặng hay nhẹ, quân vương giỏi hay dở, thân nhân có tử trận, lễ hội có tưng bừng.
+  - **Bất tuân & ly hương** — kẻ bất mãn dễ **cãi chiếu chỉ** hơn; ai trung thành dưới `20` có thể **bỏ xứ** sang một thành cùng giống loài yên ổn hơn `🚶`.
+  - **Ước nguyện riêng** — người trưởng thành tự đặt một mục tiêu đời mình, mở dần theo thời đại: *nuôi gia đình, báo thù cho người thân* (`T1`), *thám hiểm* (`T2`), *thành bậc thầy tay nghề, rèn thánh vật, dẫn đoàn đi lập thuộc địa* (`T3`), *leo lên hàng quý tộc, mưu đoạt ngai vàng* (`T5`). Lúc rảnh, họ **theo đuổi ước nguyện** thay vì đi dạo vô định.
+  - **Ký ức xã hội** — mỗi người nhớ `4` gương mặt thân thiết nhất (cùng làm, cùng chiến đấu, cùng huyết thống); hôn nhân chọn người **hợp nhau nhất** chứ không phải người đầu tiên gặp, và cha mẹ **che chở con thơ** chạy trú ẩn.
+  - **Kẻ nổi loạn có lý do** — người theo phe nổi dậy, kẻ cướp ngôi, đoàn khai hoang đều được chọn theo **lòng trung thành thấp và tham vọng cao**; một thành trì trung thành sẽ không nổi loạn. Từ `T5`, bậc hiền triết bất mãn có thể **dâng sớ phản đối** chiếu chỉ trái với nhu cầu của dân `📜`.
 
 ---
 
@@ -92,8 +97,28 @@ Chiến tranh trong **RE.Rinascita** là những **chiến dịch tổ chức b�
   - **Dwarf**: *Bức Tường Thép*, *Công Binh Phá Hầm*, *Pháo Cổ Tự Tầm Xa*, *Búa Đe Nghiền Nát*, *Thiết Giáp Xung Kích*.
   - **Orc**: *Làn Sóng WAAAGH!*, *Biệt Kích Đốt Phá*, *Mũi Nhọn Cuồng Chiến*, *Bầy Sói Cắn Hậu*, *Chiến Ca Huyết Tế* — và một đạo quân Orc qua tám chiến dịch **chẳng bao giờ đánh mãi một bài**.
 - **6 Học Thuyết Phòng Thủ Chủ Động**: *Tử Thủ Pháo Đài*, *Xuất Thành Phản Công*, *Du Kích Tiêu Hao*, *Tổng Động Viên Dân Quân*, *Sơ Tán Phân Tán* (thành vô vọng, không đồng minh, dân tản về nơi trú ẩn) và *Cầu Viện Liên Minh*.
-- **Chính Trị Đại Đế Chế**: 5 nấc quan hệ ngoại giao, giao thương đặc sản liên tộc, hôn nhân hoàng gia, **3 Học Thuyết Đế Chế** (*Bá Quyền Huyết Chiến · Bành Trướng · Ngoại Giao*) nay **thuận theo bản tính từng giống loài** — Orc làm bá chủ, Tiên Tộc chuộng ngoại giao, Con Người chẳng bao giờ xưng bá. **Liên minh răn đe**: kẻ xâm lược đứng trước một khối đồng minh lớn hơn sẽ ít dám xuất quân. Và **Huyết Thù (`Blood Feud`)** vẫn khước từ hòa ước đến hơi thở cuối cùng.
+- **Chính Trị Đại Đế Chế**: 5 nấc quan hệ ngoại giao, giao thương đặc sản liên tộc, hôn nhân hoàng gia, **3 Học Thuyết Đế Chế** (*Bá Quyền Huyết Chiến · Bành Trướng · Ngoại Giao*) nay **thuận theo bản tính từng giống loài** — Orc làm bá chủ, Tiên Tộc chuộng ngoại giao, Con Người chẳng bao giờ xưng bá. **Liên minh răn đe**: kẻ xâm lược đứng trước một khối đồng minh lớn hơn sẽ ít dám xuất quân. Và **Huyết Thù (`Blood Feud`)** khước từ hòa ước suốt bao năm — chỉ nguôi đi sau một cuộc hưu chiến thật dài.
 - **Công Thành & Chiếm Đóng (`captureProgress 0 → 100%`)**: Thành thất thủ **đổi cờ, đồng hóa dân sống sót** và giữ lại quân đồn trú thay vì xóa trắng bản đồ.
+
+#### Trí Tuệ Chiến Tranh Theo Thời Đại & Hòa Ước Có Điều Khoản (`diplomacy.js`)
+- **Ước lượng sức mạnh** — bộ lạc `T1 → T2` chỉ đoán quân địch qua dân số với sai số `±40%`; từ `T3`, **tin trinh sát** cho con số sát thực (tin cũ thì mờ dần); từ `T5`, cộng cả **đồng minh của đối phương**.
+- **Chọn mục tiêu có toan tính** — thời hồng hoang đánh láng giềng gần nhất; từ `T3` cân **lợi ích** (của cải, đất đai, cảng biển, mạch quặng, mối thù) × **cơ hội thắng** ÷ khoảng cách — một thành giàu mà yếu đáng đánh hơn một thành gần mà mạnh; từ `T5` biết **thừa cơ** kẻ đang sa lầy ở mặt trận khác và tránh mở mặt trận thứ hai. Mọi giống loài (không riêng Orc) đều có thể khởi binh **vì đất, vì vàng, vì báo thù hay vì thời cơ**.
+- **Sổ chiến tranh** — mỗi cuộc chiến ghi thương vong, thành mất của từng bên và điểm chiến tranh; **kẻ kiệt sức cầu hòa, kẻ thắng ra giá**: cống nạp một lần hoặc hằng năm trong `N` năm, **cắt nhượng một thành biên giới**, hoặc hòa trắng. Mọi hòa ước kèm **hưu chiến** dài dần theo thời đại; huyết thù cũng có ngày nguôi sau một hưu chiến dài.
+
+#### Bộ Máy Nhà Nước — Chính Thể, Ngân Khố, Ổn Định & Chiếm Đóng (`statecraft.js`)
+- **Chính thể theo giống loài và thời đại** — tù trưởng bộ lạc (`T1`); quân chủ (Người), hội đồng trưởng lão (Tiên), vương hầu công hội (Lùn), lãnh chúa chiến tranh (Orc) từ `T2`; từ `T4` có thể **cải cách**: cộng hòa thương nhân hay quân chủ chuyên chế, giáo hội tinh tú, cộng hòa công hội, đế chế bầy đàn. Chính thể định **luật kế vị, trọng số chiếu chỉ, nguy cơ đảo chính và nổi loạn, sức chịu thuế**.
+- **Ngân khố & thuế** — thuế thu theo số thợ × thuế suất × năng suất thời đại; chi cho **lương quân**, mỗi đợt xuất binh, cống nạp và công trình công. Quân không được trả lương thì **mất sĩ khí**, thuế nặng thì **lòng dân lung lay**.
+- **Ổn định** dao động theo tử trận, mất thành, nạn đói, thuế, lễ hội và tài cầm quyền — **đảo chính** và **nổi loạn** nay thực sự xảy ra.
+- **Chiếm đóng có hậu quả** — tỉnh bị chiếm mang **bất ổn** (`0 → 100`), bị một **tổng đốc** của kẻ chiếm cai quản; bất ổn giảm theo quân đồn trú, thời gian và thuế nhẹ — hoặc bùng thành **khởi nghĩa** đưa tỉnh về cố quốc hay giành độc lập.
+
+#### Hiệp Ước Theo Thời Đại (`treaties.js`)
+- **Bất tương xâm** (`T2`), **liên minh phòng thủ** (`T3` — đồng minh **hưởng ứng lời kêu gọi** khi bị tấn công), **hôn nhân hoàng tộc** (`T4` — trao đổi một quý tộc, tạo quyền thừa kế), **chư hầu** (`T5` — nộp cống hằng năm, được che chở, không được tự tuyên chiến, và **nổi dậy giành độc lập** khi bá chủ suy yếu hay sa vào chiến tranh).
+- Đề nghị được cân theo lòng tin, tương quan sức mạnh, kẻ thù chung, học thuyết và chính thể; **bội ước** mất lòng tin với cả thiên hạ và lung lay ổn định trong nước.
+
+#### Hội Đồng Quốc Gia Biết Học (`council.js`)
+- Từ `T4`, chiếu chỉ không còn theo một chuỗi cố định: hội đồng **chấm điểm 7 chiếu chỉ** theo nhu cầu của thành (lương thực, giặc dã, ngân khố, bất ổn, thế trận) nhân trọng số của chính thể.
+- Từ `T5`, mỗi vương quốc có một **hội đồng tự học** (*contextual bandit*): nhìn bối cảnh (thời chiến? nạn đói? ngân khố cạn? lòng dân bất an?), thử một quốc sách, rồi chấm kết quả sau vài chu kỳ (dân số, ngân khố, lãnh thổ trừ tử vong và bất ổn) — và **những gì nó học được về chiến tranh** nghiêng cán cân khi tuyên chiến, cầu hòa hay ký hiệp ước. Inspector hiện *"hội đồng chuộng …"*.
+- Mọi biến cố chính trị — tuyên chiến kèm lý do, hòa ước kèm điều khoản, cắt nhượng, cải cách, khởi nghĩa, lời kêu gọi đồng minh, bội ước, ly hương — đều vào **Biên Niên Sử** (`VI / EN / IT`) và được lưu trong bản lưu.
 
 ---
 
@@ -111,7 +136,7 @@ Chiến tranh trong **RE.Rinascita** là những **chiến dịch tổ chức b�
   - **Tính khí từng loài** — **Kraken** đánh chìm thuyền bè; **Bộ Xương** mạnh lên lúc nửa đêm, yếu đi dưới nắng và tìm bóng râm khi trời sáng; **Mộc Tinh** dập lửa rừng và trừng phạt kẻ đốn cây trong lùm của nó; **Heo Rừng** mặc kệ người cho tới khi bị đánh; **Kỳ Lân** che chở cừu non trước nanh sói và chữa lành đồng loại.
   - **Săn bắn** — thợ săn đuổi kịp con hươu đang chạy và **mang thịt về làng**, nhưng tha cho loài đã chạm ngưỡng tuyệt chủng.
 - **67 Quyền Năng Trên Thanh Hoàng Gia**: Sáu học phái (*Kiến Tạo, Tài Nguyên, Vương Quốc, Sinh Vật, Huyền Thoại, Đại Họa*) trên **thanh công cụ mới** — mỗi nút kèm tên, lời giải và phím tắt — với VFX bốn tầng: vụ nổ, nhát chém, tia chớp, thiên thạch, UFO và âm thanh **Lo-Fi BGM + SFX Web Audio API**.
-- **Biên Niên Sử Nhấp Tọa Độ & Inspector Sâu**: Nhấp vào bất kỳ biến cố lịch sử nào để ống kính bay thẳng tới chiến trường; đánh dấu Nhân vật Yêu thích (`★`), đổi tên (`✎`), soi **Binh chủng, Chiến thuật công/thủ, Gia đình, Công hội, Thánh vật, Sĩ khí**; bảng **Đo lường Nhận thức** (`🧠`) cho từng cư dân; an toàn dữ liệu với **`SaveManager v7`** (lưu cả trí nhớ học được, đọc được mọi bản lưu từ `v1`) và **Autosave 60 giây**.
+- **Biên Niên Sử Nhấp Tọa Độ & Inspector Sâu**: Nhấp vào bất kỳ biến cố lịch sử nào để ống kính bay thẳng tới chiến trường; đánh dấu Nhân vật Yêu thích (`★`), đổi tên (`✎`), soi **Binh chủng, Chiến thuật công/thủ, Gia đình, Công hội, Thánh vật, Sĩ khí**, cùng **lòng trung thành và ước nguyện** của từng cư dân, **chính thể, ngân khố, bất ổn, hiệp ước và quốc sách hội đồng** của từng thành; bảng **Đo lường Nhận thức** (`🧠`) cho từng cư dân; an toàn dữ liệu với **`SaveManager v8`** (lưu cả trí nhớ học được, hiệp ước, sổ chiến tranh, chính thể, ngân khố, lòng trung thành, ước nguyện và hội đồng quốc gia; đọc được mọi bản lưu từ `v1`) và **Autosave 60 giây**.
 
 ---
 
@@ -145,9 +170,10 @@ Dẫu chở nặng một thế giới nơi từng cư dân, từng con thú đ�
 
 - **Kiến trúc mô-đun sạch trong `js/`**:
   - `simulationAI.js` (chính trị · chiến dịch · gia đình · hạm đội · bản sắc chủng tộc), `entity.js` (FSM công dân, sinh vật & chiến đấu), `warfare.js` (20 chiến thuật công · 6 học thuyết thủ · `ArmyGroup`), `race.js` (thông số tính khí từng loài), `village.js` & `building.js` (quy hoạch đô thị · 90 công trình · diện tích nhiều ô), `techTree.js`, `vessel.js`.
-  - `simContext.js` (bộ sinh ngẫu nhiên theo hạt giống), `saveManager.js` (`v7`), `i18n.js` (`VI/EN/IT`).
+  - `simContext.js` (bộ sinh ngẫu nhiên theo hạt giống), `saveManager.js` (`v8`), `i18n.js` (`VI/EN/IT`).
+  - `diplomacy.js` (ước lượng sức mạnh · chọn mục tiêu · sổ chiến tranh · hòa ước có điều khoản), `statecraft.js` (chính thể · ngân khố · ổn định · chiếm đóng), `treaties.js` (hiệp ước theo thời đại), `mind.js` (lòng trung thành · ước nguyện · ký ức xã hội), `council.js` (hội đồng quốc gia chấm điểm & tự học).
   - `rlBrain.js` (bộ não học tăng cường: 216 trạng thái × 9 ý định), `rlMlp.js` + `rlMlpWeights.js` (trực giác MLP `12 → 16 → 9` cho `T3 → T6`).
-  - `tools/trainRlMlp.mjs` (huấn luyện MLP bằng Evolution Strategies tất định), `tools/rlSoak.mjs` (đo tử vong theo thời kỳ & chi phí RL).
+  - `tools/trainRlMlp.mjs` (huấn luyện MLP bằng Evolution Strategies tất định), `tools/rlSoak.mjs` (đo tử vong theo thời kỳ & chi phí RL), `tools/civSoak.mjs` (chạy song song nhiều thế giới không đồ họa hàng trăm năm để đo chiến tranh, hòa ước, nội loạn, hiệp ước, ước nguyện và quốc sách — kết quả trong [`docs/civ-soak.md`](./docs/civ-soak.md)).
   - `renderer.js`, `render/` (*atlas nhân vật · sinh vật · công trình · đường sá*), `art/` (họa sư công trình), `title/` (cổng đón điện ảnh), `vfx.js`.
 - **Tối ưu Khung Hình Mượt Như Lụa**:
   - Địa hình chia thành **mảnh `256 px`** (nướng ở độ phân giải gấp đôi cho họa tiết `32 px`) — chỉ vẽ lại mảnh vừa đổi thay.
@@ -169,7 +195,7 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **212 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v7, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5` và bộ não học `revo_v29`):
+Khởi chạy **348 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia):
 
 ```bash
 npm test
@@ -180,6 +206,12 @@ Huấn luyện lại trực giác MLP (`train:rl` là ngân sách đầy đủ c
 ```bash
 npm run train:rl:quick
 node tools/rlSoak.mjs --seeds=4 --years=50
+```
+
+Đo sử thi văn minh trên nhiều hạt giống (mỗi hạt giống một tiến trình, in bảng tóm tắt và ghi JSON):
+
+```bash
+node tools/civSoak.mjs --seeds 11-22 --years 400 --out soak.json
 ```
 
 Đo nhịp tim hiệu năng trực tiếp trong Console trình duyệt:
