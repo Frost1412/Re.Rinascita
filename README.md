@@ -83,7 +83,7 @@ Từ ngọn lửa trại hồng hoang đến những siêu đô thị tinh quang
   - **Bất tuân & ly hương** — kẻ bất mãn dễ **cãi chiếu chỉ** hơn; ai trung thành dưới `20` có thể **bỏ xứ** sang một thành cùng giống loài yên ổn hơn `🚶`.
   - **Ước nguyện riêng** — người trưởng thành tự đặt một mục tiêu đời mình, mở dần theo thời đại: *nuôi gia đình, báo thù cho người thân* (`T1`), *thám hiểm* (`T2`), *thành bậc thầy tay nghề, rèn thánh vật, dẫn đoàn đi lập thuộc địa* (`T3`), *leo lên hàng quý tộc, mưu đoạt ngai vàng* (`T5`). Lúc rảnh, họ **theo đuổi ước nguyện** thay vì đi dạo vô định.
   - **Ký ức xã hội** — mỗi người nhớ `4` gương mặt thân thiết nhất (cùng làm, cùng chiến đấu, cùng huyết thống); hôn nhân chọn người **hợp nhau nhất** chứ không phải người đầu tiên gặp, và cha mẹ **che chở con thơ** chạy trú ẩn.
-  - **Kẻ nổi loạn có lý do** — người theo phe nổi dậy, kẻ cướp ngôi, đoàn khai hoang đều được chọn theo **lòng trung thành thấp và tham vọng cao**; một thành trì trung thành sẽ không nổi loạn. Từ `T5`, bậc hiền triết bất mãn có thể **dâng sớ phản đối** chiếu chỉ trái với nhu cầu của dân `📜`.
+  - **Kẻ nổi loạn có lý do** — người theo phe nổi dậy, kẻ cướp ngôi, đoàn khai hoang đều được chọn theo **lòng trung thành thấp và tham vọng cao**; chỉ người trung thành dưới `45` mới theo **khởi nghĩa**, nên một tỉnh bị chiếm mà dân vẫn trung thành sẽ không khởi nghĩa. Từ `T5`, bậc hiền triết bất mãn có thể **dâng sớ phản đối** chiếu chỉ trái với nhu cầu của dân `📜`.
 
 ---
 

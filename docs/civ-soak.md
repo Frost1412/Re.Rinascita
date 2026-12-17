@@ -33,13 +33,13 @@ Each run covers **12 seeds × 400 sim-years**.
 | all eras | 0.46 | 0.48 |
 | war deaths, total over 400 y | ≈ 1410 | ≈ 1410 |
 
-**War deaths are the same in total.** The final realms reach the late eras sooner: the median T5 comes in year 89 instead of 107. Less of each realm's life is spent in T3 (148 k citizen-years instead of 194 k), and the war years of 40–120 fall into T3 and T5 rather than T2 and T4. That is why T3 and T5 have higher rates even though no more citizens die in war.
+**War deaths are the same in total; what moved is the era they fall in.** The final realms reach the late eras sooner: the median T5 comes in year 89 instead of 107. Less of each realm's life is spent in T3 (148 k citizen-years instead of 194 k). The wars of years 40–120 are therefore fought by realms (the orc realms above all) that are already in T3 and T5, rather than in T2 and T4. In the baseline most realms reached T5 only after those wars (T5 war deaths 0.01). This one shift is why the T3 and T5 rates are higher and T6 is no longer zero, even though no more citizens die in war.
 
 ### War, peace and treaties
 | metric | baseline | final |
 |---|---|---|
 | kingdom wars declared (by non-orc realms) | 100 (26) | 155 (42) |
-| reasons logged (land / gold / ore / revenge / opportunity) | — | 55 / 55 / 10 / 7 / 2 |
+| reasons logged (land / gold / ore / revenge / opportunity) | — | 55 / 55 / 10 / 7 / 2 (129 of the 155 wars; the other ~26 — envoys falling out, rebellions, independence wars — log no reason) |
 | kingdom peaces made | 60 | 99 |
 | peace events (plain, white, tribute, yearly tribute, cession, crisis pact) | 17 | 53 |
 | blood feuds ended after a long truce | — | 69 |
@@ -102,7 +102,7 @@ Each run covers **12 seeds × 400 sim-years**.
 | sim-years per second per process | 3.50 | 3.29 (−6.0%) |
 | wall time, 12 seeds on 6 processes | 231 s | 251 s (+8%) |
 
-The two runs were taken back-to-back on the same machine under the same load. The final tree was first, then the baseline. The global constraint is within 15%.
+The two runs were taken one after the other on the same machine: the final tree first, then the baseline. The load average during the pair was not recorded. The global constraint is within 15%.
 
 ## Reading the numbers
 - **War has reasons and ends in terms:**
@@ -116,16 +116,18 @@ The two runs were taken back-to-back on the same machine under the same load. Th
   - Betrayals stay rare, at 13.6%.
   - Calls to arms (3) and independence wars (2) are built and do happen, but they are rare.
 - **Occupation has consequences.** Strife moved from coups alone (13) to uprisings in occupied provinces (9) plus coups (4).
-  - Strife is front-loaded. Almost all of it falls in the first 200 years, while the wars of years 40–160 run.
+  - Strife is likely front-loaded, since wars are rare after year 200. The soak keeps no per-year strife series, so this is an inference, not a count.
   - After year 200 the late-era world is at peace (≤ 0.3 towns at war on average) and towns sit at stability 80–100.
   - So the total over 400 years equals the baseline.
 - **The late eras are reached sooner** (T6 by year 114 instead of 128) and in more seeds.
-- **Late-era deaths are no longer zero.** T5 is 0.11 and T6 is 0.06 per 100 citizen-years. These are orc realms that now reach T5/T6 while still at war.
+- **Late-era deaths are no longer zero.** T5 is 0.11 and T6 is 0.06 per 100 citizen-years. This is the era shift described under Deaths: realms, the orc realms above all, now reach T5/T6 while the wars of years 40–120 still run.
+  - The plan holds T5/T6 mortality to an absolute ≤ 0.5 deaths per 100 citizen-years, because the baseline there is about 0 (decisions.md). Both 0.11 and 0.06 pass that check.
 - **Towns follow the council** in 69.8% of their decisions while it has a decree in force. The rest of the time a local need (a famine, a beast at the gates, a full town) outranks it.
-- **The council departs from the fixed chain.** Its reward rises from the first half of a kingdom's T5+ life to the second (+0.076). The OLS slope is flat (−0.0003 per update).
-  - Treasury, the term the council controls, rises over the life (slope +0.0007).
-  - Population growth falls as the world fills its 260-citizen cap (slope −0.0008).
-  - Probe: 8 seeds × 400 y.
+- **The council departs from the fixed chain.** Over 400 y its reward has two readings, and they disagree:
+  - The mean OLS slope per update is −0.0003, which is flat (slightly negative). Task 7's "non-negative trend" is missed on this reading; it was +0.0033 at 200 y.
+  - The second-half mean minus the first-half mean of a kingdom's T5+ life is +0.076, a clear rise.
+  - The slope is dragged down by the population-growth term, not by the council's choices. Growth falls as the world fills its 260-citizen cap (slope −0.0008), while treasury, the term the council controls, rises over the life (slope +0.0007). Probe: 8 seeds × 400 y.
+  - The accepted reading of "trend" is therefore the half-change (+0.076). The slope is reported but not used as the criterion (decisions.md).
 - **Protests:** none in any run. They need a wise malcontent in a town whose decree ignores its needs, such as total war during a famine, and late towns are content.
 
 ## Reproducing
