@@ -191,6 +191,31 @@ export default function register(test) {
         assert.ok(stranger.loyalty > s0 + 3, `festival ${s0} → ${stranger.loyalty}`);
     });
 
+    test('T3/T6 an old-age death is no war death, even when a foe last hurt the man: no ledger, stability or vengeance', () => {
+        const { w, ai } = flatWorld();
+        const v = addVillage(ai, new Village('human', 30, 30, w), 10, 3);
+        const foe = addVillage(ai, new Village('orc', 80, 80, w), 10, 3);
+        ai._setKingdomRelation(v.kingdomId, foe.kingdomId, 'war');
+        v.stability = 60;
+        const [father, son] = people(ai, v, 2);
+        son.parentIds = [father.id];
+        son.lastHitVillageId = foe.id;
+        son.age = son.maxAge; // died of old age (entity.js sets dead at age >= maxAge)
+        ai._recordWarDeath(son);
+        const w0 = ai._warLedger(v.kingdomId, foe.kingdomId);
+        assert.deepEqual(w0.deaths, [0, 0], 'not booked in the war ledger');
+        assert.equal(w0.score, 0, 'the war score does not swing');
+        assert.equal(v.stability, 60, 'the town is not shaken');
+        assert.equal(father.mind.grief, 0, 'no war grief');
+        assert.notEqual(father.goal?.kind, 'avenge', 'no vengeance sworn');
+        // The same man struck down before his time still counts.
+        son.age = son.maxAge * 0.5;
+        ai._recordWarDeath(son);
+        const w1 = ai._warLedger(v.kingdomId, foe.kingdomId);
+        assert.equal(w1.deaths[0] + w1.deaths[1], 1, 'a war death is booked');
+        assert.equal(father.mind.grief, 1);
+    });
+
     test('T6 defiance scales with low loyalty: a disloyal T5 citizen may defy any decree; the loyal draw no dice', () => {
         const lazy = (loyalty) => ({ personality: 'lazy', loyalty });
         assert.ok(defianceChance(lazy(10), 'expand_realm') > defianceChance(lazy(LOYALTY_DEFAULT), 'expand_realm'));
@@ -246,6 +271,34 @@ export default function register(test) {
         lonely.loyalty = 0;
         minds(ai2, v2, lonely, 3, 0.0);
         assert.equal(lonely.villageId, v2.id);
+    });
+
+    test('T6 emigration goes by the citizen\'s own race: a conquered elf in an orc-held town leaves for an elf town, not deeper into the orc realm', () => {
+        const { w, ai } = flatWorld();
+        const held = addVillage(ai, new Village('orc', 30, 30, w), 10, 3); // the province took its captor's race
+        held.formerKingdomId = 999;
+        held.stability = 10;
+        const orcTown = addVillage(ai, new Village('orc', 60, 30, w), 6, 3);
+        const elfTown = addVillage(ai, new Village('elf', 30, 70, w), 6, 3);
+        orcTown.stability = 95;
+        orcTown.maxPop = 30;
+        elfTown.stability = 70;
+        elfTown.maxPop = 30;
+        const e = new Entity('elf', held.centerX, held.centerY + 1, held.id);
+        e.age = e.maxAge * 0.3;
+        e.role = 'worker';
+        e.hunger = 0;
+        e.personality = null;
+        ai._registerEntity(e);
+        e.loyalty = 0;
+        minds(ai, held, e, 1, 0.0);
+        assert.equal(e.villageId, elfTown.id, 'to its own people');
+        // An orc of that town (no conquered local) would go to the orc town.
+        const [orc] = people(ai, held, 1);
+        orc.loyalty = 0;
+        minds(ai, held, orc, 1, 0.0);
+        assert.equal(orc.villageId, orcTown.id);
+        assert.deepEqual(ai.checkInvariants(), []);
     });
 
     test('T6 rebels and uprisings by loyalty: the least loyal defect; only the disloyal rise and the loyal locals stay', () => {
@@ -700,6 +753,32 @@ export default function register(test) {
             assert.throws(() => SaveManager.deserialize(engine(w4, ai4), s), /Corrupt save/, String(mutate));
             assert.deepEqual(ai4.villages, [keep], 'live world untouched');
         }
+    });
+
+    test('T6 vengeance on a fallen realm is given up: dropped on load when the killers\' kingdom does not map, and at runtime once it is gone', () => {
+        const { w, ai } = flatWorld(60);
+        const v = addVillage(ai, new Village('human', 30, 30, w), 10, 3);
+        const [a, b] = people(ai, v, 2);
+        a.goal = { kind: 'avenge', progress: 0.2, target: 4242 }; // a kingdom that no longer owns a town
+        b.goal = { kind: 'avenge', progress: 0.2, target: v.kingdomId };
+        const save = JSON.parse(JSON.stringify(SaveManager.serialize(engine(w, ai))));
+        const { w: w2, ai: ai2 } = flatWorld(60);
+        SaveManager.deserialize(engine(w2, ai2), save);
+        const byName = (n) => ai2.entities.find((e) => e.name === n);
+        assert.equal(byName(a.name).goal, null, 'no target-less avenger after a load');
+        assert.equal(byName(b.name).goal?.target, ai2.villages[0].kingdomId, 'a live target is kept');
+
+        // Runtime: the killers' kingdom dies; the avenger lets the oath go at its next mind window.
+        const { w: w3, ai: ai3 } = flatWorld();
+        const home = addVillage(ai3, new Village('human', 30, 30, w3), 10, 3);
+        const foe = addVillage(ai3, new Village('orc', 80, 80, w3), 10, 3);
+        const [avenger] = people(ai3, home, 1);
+        avenger.goal = { kind: 'avenge', progress: 0.2, target: foe.kingdomId };
+        minds(ai3, home, avenger, 1);
+        assert.equal(avenger.goal?.kind, 'avenge', 'kept while the foe lives');
+        ai3._removeVillage(foe);
+        minds(ai3, home, avenger, 1);
+        assert.equal(avenger.goal, null, 'dropped once the realm is gone');
     });
 
     test('T6 visibility: every new event, goal and inspector key exists in en, vi and it', () => {

@@ -15,6 +15,7 @@ import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 import { councilFavours, CTX_WAR } from './council.js';
+import { TICKS_PER_YEAR } from './world.js?v=32.0';
 
 const TAB_CATEGORIES = Object.freeze({
     genesis: ['genesis'],
@@ -691,7 +692,7 @@ function init() {
                         for (const { t: tr, other: k } of ai._treatiesOf?.(village.kingdomId) ?? []) {
                             const other = ai._kingdomLead(k);
                             if (!other) continue;
-                            const left = `${Math.ceil((tr.until - ai.aiTick) / 120)} ${t('insp.yearsLeft')}`;
+                            const left = `${Math.ceil((tr.until - ai.aiTick) / TICKS_PER_YEAR)} ${t('insp.yearsLeft')}`;
                             const isVassal = tr.type === 'vassal' && tr.terms?.vassal === village.kingdomId;
                             const role = isVassal ? `${t('insp.vassalOf')} ` : '';
                             const tag = tr.type === 'vassal' && !isVassal ? ` (${t('insp.vassals')})` : '';

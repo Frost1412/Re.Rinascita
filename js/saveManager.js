@@ -949,13 +949,15 @@ export class SaveManager {
         SaveManager._fitFootprints(villages, tileType, W, H);
 
         // Kingdoms: villages saved under one kingdom id stay one kingdom. Its id is the founding
-        // village's new id while that village is still in the kingdom, else the first village left.
+        // village's new id while that village is still in the kingdom, else the first of its own towns
+        // left (not an occupied province), else the first village left.
         const kingdomIdMap = new Map();
         for (let i = 0; i < savedVillages.length; i++) {
             const oldK = savedVillages[i].kingdomId;
             if (!Number.isInteger(oldK) || kingdomIdMap.has(oldK)) continue;
-            const founderIdx = savedVillages.findIndex((o) => o.id === oldK && o.kingdomId === oldK);
-            kingdomIdMap.set(oldK, villages[founderIdx >= 0 ? founderIdx : i].id);
+            let leadIdx = savedVillages.findIndex((o) => o.id === oldK && o.kingdomId === oldK);
+            if (leadIdx < 0) leadIdx = savedVillages.findIndex((o) => o.kingdomId === oldK && absent(o.formerKingdomId));
+            kingdomIdMap.set(oldK, villages[leadIdx >= 0 ? leadIdx : i].id);
         }
         const mapKingdom = (oldK) => (absent(oldK) ? null : (kingdomIdMap.get(oldK) ?? null));
 
@@ -1125,9 +1127,12 @@ export class SaveManager {
             restoreEntityRl(e, se, version);
             if (Number.isInteger(se.loyalty)) e.loyalty = se.loyalty;
             if (isObj(se.goal)) {
-                e.goal = { kind: se.goal.kind, progress: se.goal.progress };
                 const target = mapKingdom(se.goal.target);
-                if (target != null) e.goal.target = target;
+                // Vengeance on a kingdom that no longer exists is dropped, not widened to "anyone".
+                if (!(se.goal.kind === 'avenge' && !absent(se.goal.target) && target == null)) {
+                    e.goal = { kind: se.goal.kind, progress: se.goal.progress };
+                    if (target != null) e.goal.target = target;
+                }
             }
             rawLinks.push({ e, spouse: se.spouseId, parents: Array.isArray(se.parentIds) ? se.parentIds : [], affinity: Array.isArray(se.affinity) ? se.affinity : [] });
             entities.push(e);

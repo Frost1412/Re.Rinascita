@@ -17,8 +17,7 @@
 import { governmentOf, successionScore } from './statecraft.js';
 import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
-
-const TICKS_PER_YEAR = 120;
+import { TICKS_PER_YEAR } from './world.js?v=32.0';
 
 /** Treaty types a realm can propose, and the era (of both sides; the overlord's for a vassalage) they need. */
 export const TREATY_ERA = Object.freeze({ nap: 2, alliance: 3, marriage: 4, vassal: 5 });
@@ -567,6 +566,7 @@ export const TreatyMethods = {
     /** Wars joined for kA or kB against the other (call to arms) end with their peace: a white truce. */
     _endAlliedWars(kA, kB) {
         for (const [key, w] of Array.from(this.wars.entries())) {
+            if (!this.wars.has(key)) continue; // already ended by a nested peace
             if (w.callFor !== kA && w.callFor !== kB) continue;
             const foe = w.callFor === kA ? kB : kA;
             const [x, y] = treatyKingdoms(key);
@@ -640,6 +640,8 @@ export const TreatyMethods = {
     /** A vassal rises: its oath is broken and it goes to war with its overlord, whose allies are called to arms. */
     _riseForIndependence(key, vassal, lord) {
         this._endTreaty(key, 'independence');
+        // A truce sworn with the oath (fealty mid-war) ends too: no war under a truce, no feud healed by it.
+        this._endTreaty(treatyKey(vassal.kingdomId, lord.kingdomId), 'void');
         this._adjustKingdomTrust(lord.kingdomId, vassal.kingdomId, -50);
         this._adjustKingdomTrust(vassal.kingdomId, lord.kingdomId, -50);
         this._setKingdomRelation(vassal.kingdomId, lord.kingdomId, 'war');

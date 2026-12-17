@@ -3333,7 +3333,7 @@ export class AISystem {
         return false;
     }
 
-    /** True while a truce between kingdoms kA and kB holds. */
+    /** True while a truce between kingdoms kA and kB holds. Kept for the tests (the sim reads _bindingTreaty). */
     _hasTruce(kA, kB) {
         const t = this.treaties.get(treatyKey(kA, kB));
         return Boolean(t && t.type === 'truce' && t.until > this.aiTick);
@@ -3416,12 +3416,20 @@ export class AISystem {
         }
     }
 
-    /** The village that speaks for a kingdom: its founding village, else its first village. */
+    /**
+     * The village that speaks for a kingdom: its founding village, else its first own town (not an
+     * occupied province), else its first village.
+     */
     _kingdomLead(kingdomId) {
         const founder = this.villageMap.get(kingdomId);
         if (founder && founder.kingdomId === kingdomId) return founder;
-        for (const v of this.villages) if (v.kingdomId === kingdomId) return v;
-        return null;
+        let first = null;
+        for (const v of this.villages) {
+            if (v.kingdomId !== kingdomId) continue;
+            if (v.formerKingdomId == null) return v;
+            first ??= v;
+        }
+        return first;
     }
 
     /** Kingdom kA's trust toward kingdom kB (every village of a kingdom holds the same value). */

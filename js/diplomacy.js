@@ -17,8 +17,9 @@ import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
 import { STAB_WAR_DEATH } from './statecraft.js';
 import { BETRAYAL_ODDS } from './treaties.js';
+import { TICKS_PER_YEAR } from './world.js?v=32.0';
 
-export const TICKS_PER_YEAR = 120;
+export { TICKS_PER_YEAR }; // one year of AI ticks (world.js), re-exported for the diplomacy tests
 
 // ---- power (soldier-equivalents: _combatPower() / POWER_SCALE)
 export const POWER_SCALE = 1000;
@@ -418,9 +419,11 @@ export const DiplomacyMethods = {
 
     /**
      * A citizen died; when the arms that last hurt it belong to a kingdom at war with its own, the
-     * death counts in that war's ledger (and the war score swings to the killer's side).
+     * death counts in that war's ledger (and the war score swings to the killer's side). Old age is
+     * no war death, whoever last hurt the man: no ledger, stability or vengeance follows it.
      */
     _recordWarDeath(e) {
+        if (e.age >= e.maxAge) return;
         if (e.lastHitVillageId == null || e.villageId == null) return;
         const victim = this.villageMap.get(e.villageId);
         const killer = this.villageMap.get(e.lastHitVillageId);

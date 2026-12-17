@@ -279,6 +279,25 @@ export default function register(test) {
         assert.equal(ai.wars.get(treatyKey(ally.kingdomId, strong.kingdomId)).callFor, weak.kingdomId);
     });
 
+    test('T5 allied wars end once: a war already closed by a nested peace is not truced again', () => {
+        const { w, ai, a: V, b: B } = twoRealms(3, 'human', 'dwarf');
+        const G = addVillage(ai, new Village('orc', 45, 80, w), 20, 3);
+        for (const [x, y] of [[V, G], [G, B], [B, V]]) atWar(ai, x, y);
+        // Ledger order matters: the G–B war (fought for V) is reached first; its peace ends the B–V war
+        // (fought for G) in the nested call, which the outer loop must then skip.
+        ai._warLedger(G.kingdomId, B.kingdomId).callFor = V.kingdomId;
+        ai._warLedger(B.kingdomId, V.kingdomId).callFor = G.kingdomId;
+        const signed = [];
+        const sign = ai._signTruce.bind(ai);
+        ai._signTruce = (kA, kB, ...rest) => {
+            signed.push(treatyKey(kA, kB));
+            return sign(kA, kB, ...rest);
+        };
+        ai._signTruce(V.kingdomId, G.kingdomId);
+        assert.equal(V.isAtWarWith(B.id) || G.isAtWarWith(B.id) || V.isAtWarWith(G.id), false, 'every war ends');
+        assert.equal(new Set(signed).size, signed.length, `each pair truced once: ${signed}`);
+    });
+
     test('T5 royal marriage: nobles change courts, trust grows, a married-in noble claims the throne; it ends when both spouses die', () => {
         const { w, ai, a, b } = twoRealms(4, 'human', 'human');
         a.government = 'monarchy';
@@ -453,6 +472,26 @@ export default function register(test) {
         assert.ok(withRandom(() => ai._proposeTreaty('vassal', lord, weak, { to: 0.6 })));
         assert.equal(lord.isAtWarWith(weak.id), false, 'the war ends');
         assert.ok(ai._hasTruce(lord.kingdomId, weak.kingdomId), 'with a truce');
+    });
+
+    test('T5 an independence war ends the pair\'s truce: no blood feud "heals" while that war runs', () => {
+        const { w, ai, a: lord, b: weak } = twoRealms(5, 'orc', 'human');
+        lord.population = 80;
+        people(ai, lord, 25, 'soldier');
+        weak.population = 5;
+        atWar(ai, lord, weak);
+        lord.bloodFeuds.add(weak.kingdomId);
+        weak.bloodFeuds.add(lord.kingdomId);
+        assert.ok(withRandom(() => ai._proposeTreaty('vassal', lord, weak, { to: 0.6 })), 'fealty sworn mid-war');
+        assert.ok(ai._hasTruce(lord.kingdomId, weak.kingdomId), 'the oath came with a truce');
+        const key = treatyKey(lord.kingdomId, weak.kingdomId, 'vassal');
+        ai._riseForIndependence(key, weak, lord);
+        assert.ok(weak.isAtWarWith(lord.id), 'independence war');
+        assert.equal(ai._hasTruce(lord.kingdomId, weak.kingdomId), false, 'the truce is over');
+        ai.aiTick += 2400; // FEUD_HEAL_TICKS: long enough for a truce to heal a feud
+        withRandom(() => ai._updateTreaties(), 0.99);
+        assert.equal(eventKeys(w).includes('event.feudEnded'), false, 'no feud ends during the war');
+        assert.ok(weak.bloodFeuds.has(lord.kingdomId), 'the feud stands');
     });
 
     test('T5 betrayal: breaking a treaty costs trust with every realm and stability; a ruthless strong realm may betray a weak rich partner', () => {

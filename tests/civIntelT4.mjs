@@ -516,6 +516,31 @@ export default function register(test) {
         assert.equal(membersOf(ai, winner).filter((e) => e.role === 'leader').length <= 1, true, 'one ruler');
     });
 
+    test('T4 a realm that lost its founding town is led by one of its own towns, not an occupied province (live and on load)', () => {
+        const { w, ai } = flatWorld();
+        const captor = addVillage(ai, new Village('orc', 15, 15, w), 12);
+        people(ai, captor, 4);
+        const elves = addVillage(ai, new Village('elf', 15, 100, w));
+        people(ai, elves, 2);
+        const town = colonyOf(ai, elves, 100, 100, w, 6);
+        people(ai, town, 6);
+        ai._setKingdomRelation(captor.kingdomId, elves.kingdomId, 'war');
+        ai._conquerVillage(town, captor, membersOf(ai, town));
+        const colony = colonyOf(ai, captor, 60, 60, w, 6); // after the province in village order
+        people(ai, colony, 3);
+        const K = captor.kingdomId;
+        ai._removeVillage(captor);
+        assert.equal(town.kingdomId, K);
+        assert.ok(town.formerKingdomId != null, 'the town is an occupied province');
+        assert.equal(ai._kingdomLead(K), colony, 'the realm\'s own town speaks for it');
+        const ai2 = reload(JSON.parse(JSON.stringify(SaveManager.serialize(engine(w, ai)))));
+        const at = (v) => ai2.villages[ai.villages.indexOf(v)];
+        assert.equal(at(colony).kingdomId, at(colony).id, 'the kingdom id is remapped to its own town');
+        assert.equal(at(town).kingdomId, at(colony).id, 'the province stays in the realm');
+        assert.notEqual(at(town).kingdomId, at(town).id);
+        assert.deepEqual(ai2.checkInvariants(), []);
+    });
+
     test('T4 save: government, treasury, unrest, former kingdom and governor round-trip; v7 saves get defaults; bad values are rejected', () => {
         const { w, ai } = flatWorld();
         const captor = addVillage(ai, new Village('orc', 15, 15, w), 12);

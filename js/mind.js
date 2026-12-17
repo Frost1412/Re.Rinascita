@@ -337,6 +337,9 @@ export const MindMethods = {
         } else if (g.kind === 'throne') {
             if (this.role === 'leader') return this._completeGoal(ai, village);
             if (this.caste !== 'noble') return this._dropGoal();
+        } else if (g.kind === 'avenge') {
+            // The killers' kingdom is gone (no town left): the oath can never be kept.
+            if (g.target != null && ai._kingdomLead && !ai._kingdomLead(g.target)) return this._dropGoal();
         } else if (g.kind === 'found_colony') {
             // Ready (supplies gathered) in a crowded town: it calls the expedition itself and goes first.
             if (g.progress >= 1 && this.role !== 'leader' && isCrowded(village)) ai._callColony?.(village);
@@ -512,8 +515,8 @@ export const MindMethods = {
     },
 
     /**
-     * Deeply disloyal (below LOYALTY_EMIGRATE), the citizen may leave for a friendlier town of its race:
-     * at peace with home, clearly more stable, with room, not an occupied province, within reach by
+     * Deeply disloyal (below LOYALTY_EMIGRATE), the citizen may leave for a friendlier town of its own
+     * race (the citizen's, which a conquered town need not share): at peace with home, clearly more stable, with room, not an occupied province, within reach by
      * land. True when it left.
      */
     _tryEmigrate(ai, village) {
@@ -523,7 +526,7 @@ export const MindMethods = {
         if (simRandom() >= EMIGRATE_CHANCE) return false;
         const options = [];
         for (const o of ai.villages) {
-            if (o === village || o.race !== village.race || village.isAtWarWith(o.id) || o.formerKingdomId != null) continue;
+            if (o === village || o.race !== this.race || village.isAtWarWith(o.id) || o.formerKingdomId != null) continue;
             if ((o.stability ?? 75) < (village.stability ?? 75) + EMIGRATE_STABILITY_GAP) continue;
             if ((o.population ?? 0) >= (o.maxPop ?? Infinity)) continue;
             const d = dist(o.centerX, o.centerY, village.centerX, village.centerY);
@@ -534,8 +537,6 @@ export const MindMethods = {
         const dest = options.map((x) => x[1]).find((o) => !ai._crossesDeepWater?.(village.centerX, village.centerY, o.centerX, o.centerY));
         if (!dest) return false;
         const from = village.name;
-        const camp = ai.getCampaign?.(this.campaignId);
-        if (camp) camp.memberIds = camp.memberIds.filter((id) => id !== this.id);
         this.villageId = dest.id;
         this.homeBuildingId = null;
         this.workBuildingId = null;
@@ -545,7 +546,7 @@ export const MindMethods = {
         this.path = [];
         this.x = dest.centerX + 0.5 + ((this.id % 5) - 2) * 0.4;
         this.y = dest.centerY + 1.5;
-        if (this.role === 'leader' || this.role === 'scout') this.role = 'worker';
+        if (this.role === 'scout') this.role = 'worker';
         this.loyalty = LOYALTY_NEWCOMER;
         this.memory.intent = 'emigrate';
         this.memory.intentReason = `Left ${from}`;
