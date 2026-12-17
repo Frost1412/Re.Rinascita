@@ -16,6 +16,8 @@ import { Building, BUILDING_DEFS, BuildingType, getFootprint, syncBuildingTiles 
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
 import { N_STATES, N_ACTIONS, RL_SOURCES as RL_SOURCE_LIST, packSparseInt16, unpackSparseInt16, LOYALTY_DEFAULT } from './rlBrain.js';
+import { N_CONTEXTS, N_ARMS, createCouncil } from './council.js';
+import { DECREE_IDS } from './statecraft.js';
 import { IdCounters, createSimRng, withSimIds, withSimRng, windAngleForSeed } from './simContext.js';
 import { GOVERNMENTS, governmentFor, DEAD_REALM } from './statecraft.js';
 import { GOAL_KINDS, AFFINITY_SLOTS, AFFINITY_MAX } from './mind.js';
@@ -45,6 +47,10 @@ const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
  * Also v8 (civ-intel T5, optional): treaty types nap / alliance / marriage (terms.spouses: [{ id, from }],
  * the nobles exchanged) / vassal (terms: overlord, vassal, next tribute as ticks from now, paid), and a
  * war's `callFor` (the kingdom an ally was called to arms for). Older saves have none of them.
+ * Also v8 (civ-intel T7, optional): `councils`, each fifth-era kingdom council (council.js) as
+ * { kingdom, arm (the realm's decree or null), q: sparse [idx, value·256, ...] and n: sparse [idx,
+ * visits, ...] over context x decree, updates, rewardSum }. The open horizon is not saved: a load
+ * starts a fresh one. Older saves load with no councils.
  */
 export const SAVE_VERSION = 8;
 /** First save version whose building positions are footprint anchors. */
@@ -55,6 +61,39 @@ const RL_BLOCK_VERSION = 1;
 const RL_SOURCES = new Set(RL_SOURCE_LIST);
 const TREATY_TYPES = new Set(['truce', 'nap', 'alliance', 'marriage', 'vassal']);
 const TREATY_TERM_KINDS = new Set(['white', 'tribute', 'cession']);
+const COUNCIL_CELLS = N_CONTEXTS * N_ARMS;
+
+/** Non-zero visit counts of a council as a flat [idx, visits, ...] array. */
+function packCounts(n) {
+    const out = [];
+    for (let i = 0; i < n.length; i++) if (n[i] > 0) out.push(i, n[i]);
+    return out;
+}
+
+/**
+ * Validates a saved council (`ctx`): an object with an integer kingdom, a known decree or none in
+ * force, sparse values ([idx, value·256] pairs: in-range integer cells, Int16 integers) and visits
+ * ([idx, visits]: in-range cells, 1..65535), a non-negative integer count of updates and a finite
+ * reward sum.
+ */
+function validateCouncil(sc, ctx) {
+    if (!isObj(sc)) fail(`${ctx} is not an object`);
+    if (!Number.isInteger(sc.kingdom)) fail(`${ctx}.kingdom is not a kingdom id`);
+    if (!absent(sc.arm) && !DECREE_IDS.includes(sc.arm)) fail(`${ctx}.arm "${sc.arm}" is not a decree`);
+    const pairs = (key, ok) => {
+        const a = sc[key];
+        if (absent(a)) return;
+        if (!Array.isArray(a) || a.length % 2 !== 0) fail(`${ctx}.${key} must be [cell, value] pairs`);
+        for (let i = 0; i < a.length; i += 2) {
+            if (!Number.isInteger(a[i]) || a[i] < 0 || a[i] >= COUNCIL_CELLS || !ok(a[i + 1])) fail(`${ctx}.${key} has a bad pair at ${i}`);
+        }
+    };
+    pairs('q', (v) => Number.isInteger(v) && v >= -32767 && v <= 32767);
+    pairs('n', (v) => Number.isInteger(v) && v >= 1 && v <= 65535);
+    const updates = int(sc, 'updates', ctx, 0);
+    if (updates < 0) fail(`${ctx}.updates is negative`);
+    num(sc, 'rewardSum', ctx, 0);
+}
 
 /** Treaty terms as saved: the next yearly instalment (tribute or vassal tribute) as ticks from now. */
 function saveTerms(t, now) {
@@ -520,6 +559,15 @@ export class SaveManager {
                 score: wr.score,
                 ...(wr.callFor != null ? { callFor: wr.callFor } : {}),
             })),
+            // Kingdom councils (fifth era on): learned values and visits, sparse; the decree in force.
+            councils: Array.from(ai.councils ?? [], ([k, c]) => ({
+                kingdom: k,
+                arm: c.arm ?? null,
+                q: packSparseInt16(c.q),
+                n: packCounts(c.n),
+                updates: c.updates,
+                rewardSum: Number(c.rewardSum.toFixed(4)),
+            })),
         };
     }
 
@@ -811,6 +859,8 @@ export class SaveManager {
             num(sw, 'score', ctx, 0);
             if (!absent(sw.callFor) && !Number.isInteger(sw.callFor)) fail(`${ctx}.callFor is not a kingdom id`);
         }
+        const savedCouncils = arr(data, 'councils', 'save');
+        for (let i = 0; i < savedCouncils.length; i++) validateCouncil(savedCouncils[i], `councils[${i}]`);
 
         // ================== Build (validation passed; construct fresh objects) ==================
         const villageIdMap = new Map();
@@ -990,6 +1040,20 @@ export class SaveManager {
             wars.push({ kingdoms: [kA, kB].sort((a, b) => a - b), age: num(sw, 'age', 'war', 0), deaths: pair(sw.deaths), lost: pair(sw.lost), score: (flip ? -1 : 1) * num(sw, 'score', 'war', 0), callFor });
         }
 
+        // Kingdom councils of kingdoms that are still there (one per kingdom; the open horizon restarts).
+        const councils = [];
+        for (const sc of savedCouncils) {
+            const k = mapKingdom(sc.kingdom);
+            if (k === null || councils.some(([x]) => x === k)) continue;
+            const c = createCouncil();
+            unpackSparseInt16(sc.q ?? [], c.q);
+            for (let i = 0; i + 1 < (sc.n ?? []).length; i += 2) c.n[sc.n[i]] = sc.n[i + 1];
+            c.arm = absent(sc.arm) ? null : sc.arm;
+            c.updates = sc.updates ?? 0;
+            c.rewardSum = sc.rewardSum ?? 0;
+            councils.push([k, c]);
+        }
+
         // ---- Entities ----
         const entityIdMap = new Map();
         const entities = [];
@@ -1125,6 +1189,7 @@ export class SaveManager {
             vessels,
             treaties,
             wars,
+            councils,
         };
     }
 
@@ -1240,6 +1305,7 @@ export class SaveManager {
             if (wr.callFor != null) ledger.callFor = wr.callFor;
             ai.wars?.set(treatyKey(wr.kingdoms[0], wr.kingdoms[1]), ledger);
         }
+        for (const [k, c] of state.councils ?? []) ai.councils?.set(k, c);
         for (const e of state.entities) {
             ai.entities.push(e);
             ai.entityMap.set(e.id, e);

@@ -12,7 +12,8 @@ import {
 } from './building.js';
 import { MAX_TECH_TIER, TECH_THRESHOLDS, getTechNode } from './techTree.js';
 import { simRandom, nextSimId } from './simContext.js';
-import { DECREE_TAX, decreeOrder, successionScore } from './statecraft.js';
+import { DECREE_TAX, decreeWeights, successionScore, TREASURY_RESERVE, ERA_PRODUCTIVITY } from './statecraft.js';
+import { COUNCIL_ERA, BANDIT_ERA, decreeNeeds, scoreDecrees, pickScored, fixedChainPick } from './council.js';
 import { createCulturalBrain, RL_BASE_TRANSFER, RL_INTENT_JOB_BONUS, RL_SCHOOL_MULT } from './rlBrain.js';
 
 /** Ticks between refreshes of the school-driven culture transfer rate (10 s at 20 ticks/s). */
@@ -1417,13 +1418,12 @@ export class Village {
     }
 
     /**
-     * Evaluates kingdom state and issues the reigning King's active royal decree: the applicable decree
-     * the government weighs highest (see decreeWeights in statecraft.js); emergencies weigh most under
-     * every government. Each decree sets its tax; an army the treasury could not pay pushes the tax up
-     * a step (never in a famine).
+     * Whether each of the 7 decrees applies to this town now (the old fixed chain's tests), as lazy
+     * checks: a beast at the gates, famine, war, a rival (trust <= -25), buildings missing for the next
+     * tier or a full town, a coast without a harbour; a golden age always applies.
      */
-    evaluateDecree(world, ai = null) {
-        const applies = {
+    _decreeApplies(world, ai = null) {
+        return {
             crisis_defense: () => (ai ? Boolean(ai.findNearestPredator?.({ id: -1, race: this.race, x: this.centerX + 0.5, y: this.centerY + 0.5 }, 10)) : false),
             survive_famine: () => this.resources.food < Math.max(12, this.population * 2.5),
             total_war: () => this.isAtWar(),
@@ -1435,12 +1435,56 @@ export class Village {
             maritime_venture: () => this._hasCoastTile(world) && this.countBuildings(BuildingType.HARBOR) === 0,
             golden_renaissance: () => true,
         };
-        let decree = 'golden_renaissance';
-        for (const id of decreeOrder(this.government)) {
-            if (applies[id]()) {
-                decree = id;
-                break;
-            }
+    }
+
+    /** The decree the old fixed chain issues now: the first applicable one in the government's order. */
+    fixedChainDecree(world, ai = null) {
+        return fixedChainPick(this._decreeApplies(world, ai), this.government);
+    }
+
+    /**
+     * Needs of the 7 decrees for this town (decreeNeeds in council.js): its food against the famine
+     * line, a beast at the gates, war and the realm's worst war margin, its worst rival, buildings
+     * missing or a full town, a coast without a harbour, stability, unrest and a low treasury.
+     */
+    decreeNeeds(world, ai = null) {
+        const applies = this._decreeApplies(world, ai);
+        let minTrust = 0;
+        for (const tr of this.trust.values()) if (tr < minTrust) minTrust = tr;
+        const era = Math.max(1, Math.min(6, Math.round(this.techLevel ?? 1)));
+        const atWar = this.isAtWar();
+        return decreeNeeds({
+            predator: applies.crisis_defense(),
+            foodRatio: this.resources.food / Math.max(12, this.population * 2.5),
+            atWar,
+            warMargin: atWar && ai?._kingdomWarMargin ? ai._kingdomWarMargin(this.kingdomId) : 0,
+            minTrust,
+            missing: this.getMissingBuildingsForNextTier().length > 0,
+            crowd: this.population / Math.max(1, this.maxPop - 1),
+            coastNoHarbour: this.countBuildings(BuildingType.HARBOR) === 0 && this._hasCoastTile(world),
+            stability: this.stability ?? 75,
+            unrest: this.unrest ?? 0,
+            treasuryLow: Boolean(this.unpaidArmy) || (this.treasury ?? 0) < 0.5 * TREASURY_RESERVE * ERA_PRODUCTIVITY[era],
+        });
+    }
+
+    /**
+     * Evaluates kingdom state and issues the reigning King's active royal decree. Below the fourth era
+     * (of the kingdom) the fixed chain: the applicable decree the government weighs highest (see
+     * decreeWeights in statecraft.js), emergencies first under every government. From the fourth era
+     * the council's scored option set: each decree's need times the government's weight (council.js);
+     * from the fifth the decree the kingdom council chose for the realm is pulled up (COUNCIL_PULL).
+     * Each decree sets its tax; an army the treasury could not pay pushes the tax up a step (never in
+     * a famine).
+     */
+    evaluateDecree(world, ai = null) {
+        const era = ai?._kingdomEra ? ai._kingdomEra(this.kingdomId) : (this.techLevel ?? 1);
+        let decree;
+        if (era >= COUNCIL_ERA) {
+            const arm = era >= BANDIT_ERA ? (ai?._councilArm?.(this.kingdomId) ?? null) : null;
+            decree = pickScored(scoreDecrees(this.decreeNeeds(world, ai), decreeWeights(this.government), arm));
+        } else {
+            decree = this.fixedChainDecree(world, ai);
         }
         this.activeDecree = decree;
         this.taxRate = DECREE_TAX[decree];

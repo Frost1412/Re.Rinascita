@@ -98,8 +98,9 @@ export function governmentFor(race, era = 1) {
 }
 
 /**
- * Decree weights of a government: { decreeId: weight } over the 7 DECREE_IDS. The village issues the
- * applicable decree with the highest weight (ties in DECREE_IDS order). Task 7's council reads this.
+ * Decree weights of a government: { decreeId: weight } over the 7 DECREE_IDS. Below the fourth era the
+ * village issues the applicable decree with the highest weight (ties in DECREE_IDS order); from the
+ * fourth the council (council.js) scores each decree as weight x need.
  */
 export function decreeWeights(government) {
     return governmentOf(government).decrees;

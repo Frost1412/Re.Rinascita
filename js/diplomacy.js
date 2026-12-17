@@ -318,7 +318,7 @@ export const DiplomacyMethods = {
         if (this._overlordOf(v.kingdomId) != null) return null;
         const out = {};
         let pick = this._pickWarTarget(v, saturated, out);
-        if (out.bound && (!pick || out.bound.score > pick.score) && this._betrayalScore(v, out.bound) > 0 && simRandom() < BETRAYAL_ODDS) {
+        if (out.bound && (!pick || out.bound.score > pick.score) && this._betrayalScore(v, out.bound, this._treatyBias(v.kingdomId, 'betrayal')) > 0 && simRandom() < BETRAYAL_ODDS) {
             pick = { ...out.bound, betray: true };
         }
         if (!pick) return null;
@@ -329,7 +329,8 @@ export const DiplomacyMethods = {
         // Diplomats only march on a grudge.
         if (v.doctrine === 'diplomatic' && pick.reason !== 'revenge' && this._kingdomTrust(v.kingdomId, pick.target.kingdomId) > -25) return null;
         const deter = eraOf(v) >= 5 ? 1 : this._allianceDeterrence(v, pick.target);
-        const odds = appetite.odds * (0.5 + (RACES[v.race]?.aggression ?? 0.35)) * this._warChanceMult(v) * deter;
+        // Fifth era on, the council's learned value of war: wars that paid off embolden it, costly ones hold it back.
+        const odds = appetite.odds * (0.5 + (RACES[v.race]?.aggression ?? 0.35)) * this._warChanceMult(v) * deter * (1 + this._councilWarBias(v.kingdomId));
         return simRandom() < odds ? pick : null;
     },
 
@@ -503,14 +504,18 @@ export const DiplomacyMethods = {
             const popL = this._kingdomPopulation(L.kingdomId);
             const popW = this._kingdomPopulation(W.kingdomId);
             const proudLoser = L.doctrine === 'blood_hegemon' && popL >= PROUD_MIN_POP;
-            if (eL < PEACE_OFFER_EXHAUSTION + (proudLoser ? PROUD_EXTRA : 0)) continue;
+            // Fifth era on, each council's learned value of war (council.js): a loser whose wars paid
+            // off holds out longer, one whose wars cost it sues sooner; a winner asks more or less.
+            const biasL = this._councilWarBias(L.kingdomId);
+            const biasW = this._councilWarBias(W.kingdomId);
+            if (eL < PEACE_OFFER_EXHAUSTION + (proudLoser ? PROUD_EXTRA : 0) + biasL) continue;
             if (this.villages.some((v) => v.kingdomId === L.kingdomId && v.capturingKingdomId === W.kingdomId && (v.captureProgress || 0) >= 5)) continue;
             // A fresh winner that crushes the loser (CRUSHING_BALANCE) takes everything instead.
             if ((aLoses ? -balanceA : balanceA) >= CRUSHING_BALANCE && eW < PEACE_OFFER_EXHAUSTION) continue;
 
             const feud = W.bloodFeuds?.has(L.kingdomId) || L.bloodFeuds?.has(W.kingdomId);
             const docAdj = W.doctrine === 'blood_hegemon' ? 0.1 : W.doctrine === 'diplomatic' ? -0.1 : 0.05;
-            const demand = clamp(0.15 + 0.6 * Math.abs(standingA) + docAdj + (feud ? 0.15 : 0) - 0.5 * eW, 0, 1);
+            const demand = clamp(0.15 + 0.6 * Math.abs(standingA) + docAdj + (feud ? 0.15 : 0) - 0.5 * eW + 0.5 * biasW, 0, 1);
             const marginW = this._warMargin(w, W.kingdomId, L.kingdomId);
             const offer = this._peaceOffer(L, W, demand, marginW);
             const strong = popL >= PROUD_MIN_POP && popW >= PROUD_MIN_POP;

@@ -14,6 +14,7 @@ import { getIcon, eventIcon } from './icons.js?v=10.0';
 import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
+import { councilFavours, CTX_WAR } from './council.js';
 
 const TAB_CATEGORIES = Object.freeze({
     genesis: ['genesis'],
@@ -670,6 +671,16 @@ function init() {
                         return `<div class="insp-row"><span>${t('insp.unrest')}</span><strong style="color:#ff9f1c">${Math.round(village.unrest)}%${former ? ` · ${former.kingdomName}` : ''}${governor ? ` · ${t('insp.governor')}: ${governor.name}` : ''}</strong></div>`;
                     })() : ''}
                     <div class="insp-row"><span>${t('insp.decree')}</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)} · ${t('insp.tax')}: ${t(`tax.${village.taxRate || 'normal'}`)}</strong></div>
+                    ${(() => {
+                        // Kingdom council (fifth era on): the decree it learned to favour in the realm's
+                        // present state and when at war (else the decree in force), and its lessons.
+                        const c = engine.ai._councilOf?.(village.kingdomId);
+                        if (!c) return '';
+                        const now = councilFavours(c, c.ctx) ?? c.arm;
+                        const war = (c.ctx & CTX_WAR) ? null : councilFavours(c, c.ctx | CTX_WAR);
+                        if (!now) return '';
+                        return `<div class="insp-row"><span>${t('insp.council')}</span><strong>${t(`decree.${now}`)}${war ? ` · ${t('insp.councilAtWar')}: ${t(`decree.${war}`)}` : ''} · ${c.updates} ${t('insp.councilLessons')}</strong></div>`;
+                    })()}
                     <div class="insp-row"><span>${t('insp.doctrine')}</span><strong>${t(`doctrine.${village.doctrine || 'expansionist'}`)}</strong></div>
                     ${(() => {
                         // Treaties of this village's kingdom: ☮ truce (💰 = with tribute), 🕊 NAP, 🛡 alliance,

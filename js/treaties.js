@@ -56,6 +56,12 @@ export const INDEPENDENCE_BUSY = 0.65;
 export const VASSAL_TRIBUTE_SHARE = 0.25;
 /** Odds a vassal that wants its freedom rises in a given pass. */
 export const INDEPENDENCE_ODDS = 0.5;
+/**
+ * How each treaty decision reads the council's learned value of war (fifth era on, council.js): its
+ * bias term is this sign x _councilWarBias. A realm whose wars cost it wants pacts and fealty more and
+ * breaks or rises less; one whose wars paid off the other way round. An overlord's wish is unmoved.
+ */
+export const TREATY_WAR_BIAS = Object.freeze({ nap: -1, alliance: -0.5, marriage: -0.5, vassal: -1, overlord: 0, independence: 1, betrayal: 1 });
 /** A realm smaller than this cannot answer a call to arms. */
 export const CALL_MIN_POP = 6;
 /** Trust each other realm loses in a traitor; trust the betrayed loses on top of the war's own drop. */
@@ -310,6 +316,12 @@ export const TreatyMethods = {
         return -1.1 + 2 * (pick.winP - 0.7) + 0.2 * (pick.gain - 2) + ruthless - bond + taste(v, 'betrayal') + governmentTaste(v.government, 'betrayal') + bias;
     },
 
+    /** Bias term of kingdom k's treaty `decision` (a TREATY_WAR_BIAS key) from its council's learned value of war. */
+    _treatyBias(k, decision) {
+        const sign = TREATY_WAR_BIAS[decision] ?? 0;
+        return sign === 0 ? 0 : sign * (this._councilWarBias?.(k) ?? 0);
+    },
+
     // ================= proposals =================
 
     /** A kingdom's era: that of its most advanced town. */
@@ -346,8 +358,8 @@ export const TreatyMethods = {
 
     /**
      * Envoys of `from` propose `type` to `to` (both kingdom leads); for a vassalage `from` is the
-     * overlord. `to` accepts when its own score is positive (bias terms: { from, to }). Logs the
-     * outcome; returns the treaty formed or null.
+     * overlord. `to` accepts when its own score is positive (bias terms: { from, to }; a side left out
+     * gets its council's, _treatyBias). Logs the outcome; returns the treaty formed or null.
      */
     _proposeTreaty(type, from, to, bias = {}) {
         if (!this._treatyPossible(type, from, to)) return null;
@@ -356,10 +368,12 @@ export const TreatyMethods = {
             alliance: (s, o, b) => this._allianceScore(s, o, b),
             marriage: (s, o, b) => this._marriageScore(s, o, b),
         };
-        const mine = type === 'vassal' ? this._overlordScore(from, to, bias.from ?? 0) : scoreOf[type](from, to, bias.from ?? 0);
+        const biasFrom = bias.from ?? this._treatyBias(from.kingdomId, type === 'vassal' ? 'overlord' : type);
+        const biasTo = bias.to ?? this._treatyBias(to.kingdomId, type);
+        const mine = type === 'vassal' ? this._overlordScore(from, to, biasFrom) : scoreOf[type](from, to, biasFrom);
         if (!(mine > 0)) return null;
         if (type === 'vassal' && (this._overlordOf(from.kingdomId) != null || this._overlordOf(to.kingdomId) != null || this._hasVassal(to.kingdomId))) return null;
-        const theirs = type === 'vassal' ? this._vassalScore(to, from, bias.to ?? 0) : scoreOf[type](to, from, bias.to ?? 0);
+        const theirs = type === 'vassal' ? this._vassalScore(to, from, biasTo) : scoreOf[type](to, from, biasTo);
         const mark = TREATY_MARK[type];
         if (!(theirs > 0)) {
             this.world.logEvent('☮', 'event.treatyRefused', `${mark} ${from.kingdomName} → ${to.kingdomName}`, to.centerX, to.centerY);
@@ -424,10 +438,10 @@ export const TreatyMethods = {
                     if (type === 'vassal') {
                         if (this._kingdomPower(b.kingdomId) > this._kingdomPower(a.kingdomId)) [from, to] = [b, a];
                         if (this._kingdomEra(from.kingdomId) < TREATY_ERA.vassal) continue;
-                        if (this._overlordScore(from, to) <= 0) continue;
+                        if (this._overlordScore(from, to, this._treatyBias(from.kingdomId, 'overlord')) <= 0) continue;
                     } else {
-                        const sa = this[`_${type}Score`](a, b);
-                        const sb = this[`_${type}Score`](b, a);
+                        const sa = this[`_${type}Score`](a, b, this._treatyBias(a.kingdomId, type));
+                        const sb = this[`_${type}Score`](b, a, this._treatyBias(b.kingdomId, type));
                         if (Math.max(sa, sb) <= 0) continue;
                         if (sb > sa) [from, to] = [b, a];
                     }
@@ -591,15 +605,16 @@ export const TreatyMethods = {
             const vassal = t.terms.vassal === kA ? a : b;
             const lord = vassal === a ? b : a;
             this._payVassalTribute(t, vassal, lord);
-            if (this._independenceScore(vassal, lord) > 0 && simRandom() < INDEPENDENCE_ODDS) {
+            if (this._independenceScore(vassal, lord, this._treatyBias(vassal.kingdomId, 'independence')) > 0 && simRandom() < INDEPENDENCE_ODDS) {
                 this._riseForIndependence(key, vassal, lord);
                 return;
             }
         }
         if (t.until > this.aiTick) return;
-        const renew = t.type === 'nap' ? this._napScore(a, b) > 0 && this._napScore(b, a) > 0
-            : t.type === 'alliance' ? this._allianceScore(a, b) > 0 && this._allianceScore(b, a) > 0
-            : t.type === 'vassal' ? this._vassalScore(t.terms.vassal === kA ? a : b, t.terms.vassal === kA ? b : a) > -0.2
+        const bias = (v) => this._treatyBias(v.kingdomId, t.type);
+        const renew = t.type === 'nap' ? this._napScore(a, b, bias(a)) > 0 && this._napScore(b, a, bias(b)) > 0
+            : t.type === 'alliance' ? this._allianceScore(a, b, bias(a)) > 0 && this._allianceScore(b, a, bias(b)) > 0
+            : t.type === 'vassal' ? this._vassalScore(t.terms.vassal === kA ? a : b, t.terms.vassal === kA ? b : a, bias(t.terms.vassal === kA ? a : b)) > -0.2
             : false;
         if (renew) this._renewTreaty(key);
         else this._endTreaty(key, 'expired');

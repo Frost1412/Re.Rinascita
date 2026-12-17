@@ -33,6 +33,7 @@ import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
 import { DiplomacyMethods, WAR_REASON_EVENTS } from './diplomacy.js';
 import { StatecraftMethods, governmentOf, STAB_FESTIVAL, STAB_TOWN_LOST, STAB_TOWN_CEDED } from './statecraft.js';
 import { TreatyMethods } from './treaties.js';
+import { CouncilMethods } from './council.js';
 import { MindAIMethods, colonistScore, topBy, addAffinity, affinityOf, isKin, loyaltyOf, AFFINITY_MARRIAGE, AFFINITY_KIN, LOYALTY_REBEL } from './mind.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
@@ -160,6 +161,14 @@ export class AISystem {
          * @type {Map<string, {since: number, deaths: number[], lost: number[], score: number, rejectedAt: number}>}
          */
         this.wars = new Map();
+        /**
+         * Kingdom councils (civ-intel T7, council.js), fifth era on: kingdom id -> { q, n (learned value
+         * and visits per context x decree), arm (the realm's decree), ctx, pending (the open horizon),
+         * updates, rewardSum }. Citizens each kingdom lost before old age since the start (the reward's
+         * deaths term; not saved: a load opens a fresh horizon).
+         */
+        this.councils = new Map();
+        this._councilDeaths = new Map();
         this.warfareTimer = 0;
         /** @type {{t: number, fn: () => void}[]} Pending timed simulation events (see scheduleSimEvent) */
         this.simEvents = [];
@@ -264,6 +273,9 @@ export class AISystem {
     }
 
     _removeEntity(entity, index = -1) {
+        if (entity.rl && entity.villageId != null && !entity.isAlive() && entity.age < entity.maxAge) {
+            this._councilDeath(this.villageMap.get(entity.villageId)?.kingdomId);
+        }
         const i = index >= 0 && this.entities[index] === entity ? index : this.entities.indexOf(entity);
         if (i >= 0) this.entities.splice(i, 1);
         if (this.entityMap.get(entity.id) === entity) this.entityMap.delete(entity.id);
@@ -630,6 +642,8 @@ export class AISystem {
         this.campaigns.clear();
         this.treaties.clear();
         this.wars.clear();
+        this.councils.clear();
+        this._councilDeaths.clear();
         this.warfareTimer = 0;
         this._speciesCounts.clear();
         this._buildingSig = null;
@@ -1735,6 +1749,7 @@ export class AISystem {
         this.diplomacyTimer += dt;
         if (this.diplomacyTimer >= 10.0) {
             this.diplomacyTimer = 0;
+            this._updateCouncils();
             this._updateTreaties();
             this._updateDiplomacy();
             this._updateTreatyProposals();
@@ -4589,3 +4604,4 @@ Object.assign(AISystem.prototype, DiplomacyMethods);
 Object.assign(AISystem.prototype, StatecraftMethods);
 Object.assign(AISystem.prototype, TreatyMethods);
 Object.assign(AISystem.prototype, MindAIMethods);
+Object.assign(AISystem.prototype, CouncilMethods);
