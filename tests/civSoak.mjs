@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
-import { runSeed, mergeRuns, formatSummary, hookConquests, hookTreaties } from '../tools/civSoak.mjs';
+import { runSeed, mergeRuns, formatSummary, hookConquests, hookTreaties, hookGoals } from '../tools/civSoak.mjs';
+import { MacroAction } from '../js/rlBrain.js';
 
 /** A minimal raw run for mergeRuns. */
 const fakeRun = () => ({
@@ -20,7 +21,11 @@ export default function register(test) {
         const takeDamage = Entity.prototype.takeDamage;
         const setRelation = Village.prototype.setRelation;
         const rlTick = Entity.prototype._rlTick;
+        const advanceGoal = Entity.prototype._advanceGoal;
+        const completeGoal = Entity.prototype._completeGoal;
         const run = runSeed({ seed: 11, years: 2 });
+        assert.equal(Entity.prototype._advanceGoal, advanceGoal, 'goal progress hook removed');
+        assert.equal(Entity.prototype._completeGoal, completeGoal, 'goal completion hook removed');
         assert.equal(Entity.prototype.takeDamage, takeDamage, 'damage hook removed');
         assert.equal(Village.prototype.setRelation, setRelation, 'relation hook removed');
         assert.equal(Entity.prototype._rlTick, rlTick, 'decision hook removed');
@@ -61,6 +66,65 @@ export default function register(test) {
             assert.ok(k in S.treaties, `treaties.${k}`);
         }
         assert.match(formatSummary(S), /treaties/);
+        // Citizens' minds (civ-intel T6): active goals among adults by era, self_pursuit windows that
+        // advanced a goal, goal completions by kind, emigrations and protests.
+        for (const k of ['activeShare', 'activeShareT5T6', 'selfPursuitWindows', 'selfPursuitAdvanced', 'selfPursuitAdvanceShare', 'completed', 'completedTotal']) {
+            assert.ok(k in S.goals, `goals.${k}`);
+        }
+        assert.ok('emigrations' in S && 'protests' in S);
+        assert.ok(S.goals.activeShare.T1 >= 0 && S.goals.activeShare.T1 <= 1, 'T1 adults sampled');
+        assert.match(formatSummary(S), /goals/);
+    });
+
+    test('civSoak: the goal hooks count progress within self_pursuit windows and completions by era and kind', () => {
+        class Fake {
+            constructor() {
+                this.goal = { kind: 'master', progress: 0 };
+            }
+            _advanceGoal(d) {
+                this.goal.progress += d;
+            }
+            _completeGoal() {
+                this.goal = null;
+            }
+        }
+        const adv = Fake.prototype._advanceGoal;
+        const R = {};
+        const hooks = hookGoals(Fake.prototype, R, () => 'T5');
+        const a = new Fake();
+        const b = new Fake();
+        const c = new Fake();
+        a._advanceGoal(0.1);
+        b._advanceGoal(0); // no progress: not an advance
+        c._completeGoal();
+        hooks.decision(a, MacroAction.SELF_PURSUIT, 'T5');
+        hooks.decision(b, MacroAction.SELF_PURSUIT, 'T5');
+        hooks.decision(c, MacroAction.FOLLOW_DECREE, 'T5'); // not a self_pursuit window
+        hooks.decision(a, MacroAction.SELF_PURSUIT, 'T5'); // nothing since the last decision
+        assert.deepEqual(R.goals.spWindows, { T5: 3 });
+        assert.deepEqual(R.goals.spAdvanced, { T5: 1 });
+        assert.deepEqual(R.goals.completed, { T5: { master: 1 } });
+        hooks.restore();
+        assert.equal(Fake.prototype._advanceGoal, adv, 'restored');
+        // A prototype without the goal methods (before civ-intel T6) is left alone.
+        class Bare {}
+        hookGoals(Bare.prototype, {}, () => 'T1').restore();
+        assert.equal('_advanceGoal' in Bare.prototype, false);
+
+        const run = (goals, events = {}) => ({ ...fakeRun(), goals, events });
+        const S = mergeRuns([
+            run({ adults: { T5: 10, T6: 10 }, active: { T5: 6, T6: 5 }, spWindows: { T5: 8 }, spAdvanced: { T5: 2 }, completed: { T5: { master: 2 } } }, { 'event.emigration': 3 }),
+            run({ adults: { T1: 4 }, active: { T1: 1 }, spWindows: {}, spAdvanced: {}, completed: { T6: { relic: 1 } } }, { 'event.protest': 2 }),
+        ]);
+        assert.equal(S.goals.activeShareT5T6, 0.55);
+        assert.equal(S.goals.activeShare.T1, 0.25);
+        assert.equal(S.goals.selfPursuitWindows, 8);
+        assert.equal(S.goals.selfPursuitAdvanced, 2);
+        assert.equal(S.goals.selfPursuitAdvanceShare, 0.25);
+        assert.deepEqual(S.goals.completed, { master: 2, relic: 1 });
+        assert.equal(S.goals.completedTotal, 3);
+        assert.equal(S.emigrations, 3);
+        assert.equal(S.protests, 2);
     });
 
     test('civSoak: the treaty hooks count formations, renewals, ends by reason and betrayals', () => {

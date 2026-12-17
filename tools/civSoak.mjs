@@ -8,7 +8,9 @@
  * time), the village culture tables' non-zero cells at year 100 (or the last year when shorter), internal
  * strife (rebellions, coups, uprisings), government reforms, the fewest villages per seed, the population
  * plateau (mean over the second half), treaties (formed / renewed / broken / expired by type, calls to
- * arms, betrayals, seeds with each type) and speed (sim-years per second).
+ * arms, betrayals, seeds with each type), the citizens' minds (share of adults with an active goal by era,
+ * self_pursuit windows that advanced a goal, goal completions by kind, emigrations, protests) and speed
+ * (sim-years per second).
  *
  *   node tools/civSoak.mjs --seeds 11-22 --years 200 [--preset continents] [--jobs N] [--out file.json]
  *
@@ -27,7 +29,7 @@ import { World } from '../js/world.js';
 import { AISystem } from '../js/simulationAI.js';
 import { Entity } from '../js/entity.js';
 import { Village } from '../js/village.js';
-import { MACRO_ACTION_IDS } from '../js/rlBrain.js';
+import { MACRO_ACTION_IDS, MacroAction } from '../js/rlBrain.js';
 
 export const TICKS_PER_YEAR = 120;
 const TICK_DT = 1 / 20;
@@ -111,6 +113,56 @@ export function hookTreaties(ai, R) {
             return renew(key, ...rest);
         };
     }
+}
+
+/**
+ * Counts citizens' goals into R.goals (civ-intel T6): `proto._advanceGoal` raising a goal's progress or
+ * `proto._completeGoal` marks the citizen as having advanced its goal (completions are also counted
+ * by era (`eraOf(entity)`) and kind); `decision(e, prevAction, era)`, called whenever citizen `e`
+ * takes a decision, closes its last window — counted in spWindows (and spAdvanced when the goal
+ * advanced during it) when that window's action was SELF_PURSUIT. Prototypes without the goal
+ * methods (before T6) are left untouched. `restore()` removes the hooks.
+ */
+export function hookGoals(proto, R, eraOf) {
+    const G = (R.goals ||= { adults: {}, active: {}, spWindows: {}, spAdvanced: {}, completed: {} });
+    const advanced = new WeakSet();
+    const own = (k) => Object.prototype.hasOwnProperty.call(proto, k);
+    const saved = { adv: [own('_advanceGoal'), proto._advanceGoal], done: [own('_completeGoal'), proto._completeGoal] };
+    if (typeof saved.adv[1] === 'function') {
+        const orig = saved.adv[1];
+        proto._advanceGoal = function soakAdvanceGoal(...args) {
+            const goal = this.goal;
+            const before = goal?.progress ?? 0;
+            const out = orig.apply(this, args);
+            if (this.goal !== goal || (this.goal?.progress ?? 0) > before) advanced.add(this);
+            return out;
+        };
+    }
+    if (typeof saved.done[1] === 'function') {
+        const orig = saved.done[1];
+        proto._completeGoal = function soakCompleteGoal(...args) {
+            if (this.goal) {
+                inc2(G.completed, eraOf(this) ?? '?', this.goal.kind);
+                advanced.add(this);
+            }
+            return orig.apply(this, args);
+        };
+    }
+    return {
+        decision(e, prevAction, era) {
+            if (prevAction === MacroAction.SELF_PURSUIT && era) {
+                inc(G.spWindows, era);
+                if (advanced.has(e)) inc(G.spAdvanced, era);
+            }
+            advanced.delete(e);
+        },
+        restore() {
+            for (const [k, [had, fn]] of [['_advanceGoal', saved.adv], ['_completeGoal', saved.done]]) {
+                if (had) proto[k] = fn;
+                else delete proto[k];
+            }
+        },
+    };
 }
 
 /**
@@ -214,12 +266,17 @@ export function runSeed({ seed, years, preset = 'continents' }) {
     };
     hookConquests(ai, R);
     hookTreaties(ai, R);
+    const goals = hookGoals(Entity.prototype, R, (e) => eraKey(ai.villageMap.get(e.villageId)));
     // ---- decisions: the macro-action each citizen picks, counted when it is picked
     const rlTick = Entity.prototype._rlTick;
     Entity.prototype._rlTick = function soakRlTick(dt, aiSys, village, ...rest) {
         const before = this.rl?.decisions ?? 0;
+        const prevAction = this.rl?.action ?? -1;
         const out = rlTick.call(this, dt, aiSys, village, ...rest);
-        if (this.rl && this.rl.decisions > before) inc2(R.decisions, eraKey(village), MACRO_ACTION_IDS[this.rl.action] ?? 'none');
+        if (this.rl && this.rl.decisions > before) {
+            inc2(R.decisions, eraKey(village), MACRO_ACTION_IDS[this.rl.action] ?? 'none');
+            goals.decision(this, prevAction, eraKey(village));
+        }
         return out;
     };
     const cultureYear = Math.min(CULTURE_CELLS_YEAR, years);
@@ -243,6 +300,10 @@ export function runSeed({ seed, years, preset = 'continents' }) {
             if (!era) continue;
             inc2(R.actions, era, MACRO_ACTION_IDS[e.rl.action] ?? 'none');
             inc2(R.sources, era, e.rl.lastSource || '?');
+            if (!e.isChild()) {
+                inc(R.goals.adults, era);
+                if (e.goal) inc(R.goals.active, era);
+            }
         }
     };
 
@@ -292,6 +353,7 @@ export function runSeed({ seed, years, preset = 'continents' }) {
         Entity.prototype.takeDamage = takeDamage;
         Village.prototype.setRelation = setRelation;
         Entity.prototype._rlTick = rlTick;
+        goals.restore();
     }
     R.simSec = (performance.now() - t0) / 1000;
     R.simYearsPerSec = years / Math.max(1e-9, R.simSec);
@@ -464,6 +526,30 @@ export function mergeRuns(runs) {
     S.forageSafeShareT6 = S.decisionShare.T6?.forage_safe ?? 0;
     S.followDecreeShareT5 = S.decisionShare.T5?.follow_decree ?? 0;
 
+    // Citizens' minds: share of sampled adults with an active goal by era (and over T5–T6 together),
+    // self_pursuit windows that advanced the citizen's goal, completions by kind, emigrations, protests.
+    const adults = sumObj(runs, (r) => r.goals?.adults);
+    const active = sumObj(runs, (r) => r.goals?.active);
+    const spWindows = sumObj(runs, (r) => r.goals?.spWindows);
+    const spAdvanced = sumObj(runs, (r) => r.goals?.spAdvanced);
+    const total = (o) => Object.values(o).reduce((n, x) => n + x, 0);
+    const completedByEra = sumObj2(runs, (r) => r.goals?.completed);
+    const completed = {};
+    for (const kinds of Object.values(completedByEra)) for (const [k, n] of Object.entries(kinds)) inc(completed, k, n);
+    S.goals = {
+        activeShare: Object.fromEntries(ERAS.filter((e) => adults[e]).map((e) => [e, round((active[e] || 0) / adults[e], 3)])),
+        activeShareT5T6: round(((active.T5 || 0) + (active.T6 || 0)) / Math.max(1, (adults.T5 || 0) + (adults.T6 || 0)), 3),
+        selfPursuitWindows: total(spWindows),
+        selfPursuitAdvanced: total(spAdvanced),
+        selfPursuitAdvanceShare: round(total(spAdvanced) / Math.max(1, total(spWindows)), 3),
+        selfPursuitByEra: Object.fromEntries(Object.entries(spWindows).map(([e, n]) => [e, { windows: n, advanced: spAdvanced[e] || 0 }])),
+        completed,
+        completedByEra,
+        completedTotal: total(completed),
+    };
+    S.emigrations = S.events['event.emigration'] || 0;
+    S.protests = S.events['event.protest'] || 0;
+
     // Culture tables: non-zero (state, action) cells summed over the living villages at CULTURE_CELLS_YEAR.
     const cult = runs.map((r) => r.culture).filter(Boolean);
     const cells = cult.reduce((n, c) => n + c.cells, 0);
@@ -494,6 +580,8 @@ export function formatSummary(S) {
     }
     L.push('');
     L.push(`decisions: forage_safe at T6 ${(S.forageSafeShareT6 * 100).toFixed(1)}%, follow_decree at T5 ${(S.followDecreeShareT5 * 100).toFixed(1)}%`);
+    const G = S.goals;
+    L.push(`goals: active among adults ${Object.entries(G.activeShare).map(([e, x]) => `${e} ${(x * 100).toFixed(1)}%`).join(' ')} (T5–T6 ${(G.activeShareT5T6 * 100).toFixed(1)}%); self_pursuit windows advancing a goal ${G.selfPursuitAdvanced}/${G.selfPursuitWindows} (${(G.selfPursuitAdvanceShare * 100).toFixed(1)}%); completed ${G.completedTotal} ${JSON.stringify(G.completed)}; emigrations ${S.emigrations}, protests ${S.protests}`);
     L.push(`culture non-zero cells at year ${S.cultureCells.year}: ${S.cultureCells.meanPerSeed} per seed, ${S.cultureCells.meanPerVillage} per village (by seed ${S.cultureCells.bySeed.join(',')})`);
     L.push('');
     L.push(`first era year (median): ${Object.entries(S.firstEraYearMedian).map(([k, v]) => `${k} ${v ?? '-'}`).join('  ')}`);
