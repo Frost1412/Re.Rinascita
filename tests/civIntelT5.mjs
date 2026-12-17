@@ -80,8 +80,7 @@ function twoRealms(era = 3, raceA = 'human', raceB = 'dwarf') {
     const { w, ai } = flatWorld();
     const a = addVillage(ai, new Village(raceA, 20, 20, w), 20, era);
     const b = addVillage(ai, new Village(raceB, 70, 20, w), 20, era);
-    people(ai, a, 5);
-    people(ai, b, 5);
+    for (const v of [a, b]) for (const [i, e] of people(ai, v, 5).entries()) if (i < 2) e.caste = 'noble';
     trust(ai, a, b, 80);
     return { w, ai, a, b };
 }
@@ -284,13 +283,13 @@ export default function register(test) {
         const { w, ai, a, b } = twoRealms(4, 'human', 'human');
         a.government = 'monarchy';
         b.government = 'monarchy';
-        const [na] = membersOf(ai, a);
-        na.caste = 'noble';
         const t0 = ai._kingdomTrust(a.kingdomId, b.kingdomId);
         const t = withRandom(() => ai._proposeTreaty('marriage', a, b));
         assert.ok(t, 'married');
-        assert.equal(na.villageId, b.id, 'a\'s noble went to b\'s court');
         const spouses = t.terms.spouses;
+        const na = ai.entityMap.get(spouses.find((s) => s.from === a.kingdomId).id);
+        assert.equal(na.caste, 'noble', 'a noble is married off');
+        assert.equal(na.villageId, b.id, 'a\'s noble went to b\'s court');
         assert.equal(spouses.length, 2);
         const nb = ai.entityMap.get(spouses.find((s) => s.from === b.kingdomId).id);
         assert.equal(nb.villageId, a.id, 'and b\'s to a\'s');
@@ -321,6 +320,69 @@ export default function register(test) {
         kill(nb);
         withRandom(() => ai._updateTreaties());
         assert.equal(ai.treaties.has(key), false, 'ends with the last spouse');
+    });
+
+    test('T5 royal marriage: the heir stays home, a realm without a spare noble cannot marry, and the move ends old ties', () => {
+        const { ai, a, b } = twoRealms(4, 'human', 'human');
+        a.government = 'monarchy';
+        const [ruler, heir, other] = membersOf(ai, a);
+        ruler.role = 'leader';
+        a.leaderId = ruler.id;
+        heir.caste = 'noble';
+        other.caste = 'noble';
+        heir.parentIds = [ruler.id]; // the ruler's child: the heir apparent
+        for (const m of membersOf(ai, a)) {
+            m.leaderStats = { stewardship: 5, wisdom: 5, warfare: 5, diplomacy: 5 };
+            m.level = 1;
+        }
+        heir.leaderStats.wisdom = 9; // the abler one too
+        assert.equal(ai._marriageNoble(a), other, 'the heir is not sent away');
+        // The noble's ties at home: a spouse and a governor post.
+        const wife = membersOf(ai, a).find((m) => m !== ruler && m !== heir && m !== other);
+        other.spouseId = wife.id;
+        wife.spouseId = other.id;
+        a.governorId = other.id;
+        ai._moveToCourt(other, b);
+        assert.equal(other.spouseId, null, 'the old marriage is dissolved');
+        assert.equal(wife.spouseId, null, 'on both sides');
+        assert.equal(a.governorId, null, 'and the governor post is left');
+        // No spare noble: no marriage.
+        for (const m of membersOf(ai, b)) m.caste = 'worker';
+        assert.equal(ai._marriageNoble(b), null, 'only a noble is married off');
+        assert.equal(ai._treatyPossible('marriage', a, b), false);
+        assert.equal(withRandom(() => ai._proposeTreaty('marriage', a, b, { from: 5, to: 5 })), null);
+    });
+
+    test('T5 vassalage: an overlord at war elsewhere is a reason to rise on its own, weighed by its strength and the vassal\'s trust', () => {
+        const { w, ai, a: lord, b: vassal } = twoRealms(5, 'orc', 'human');
+        const third = addVillage(ai, new Village('elf', 100, 100, w), 10, 3);
+        lord.population = 40;
+        people(ai, lord, 10, 'soldier');
+        vassal.population = 12;
+        people(ai, vassal, 5, 'soldier');
+        ai._formTreaty('vassal', lord.kingdomId, vassal.kingdomId, { overlord: lord.kingdomId, vassal: vassal.kingdomId, nextPayment: 1e9, paid: 0 });
+        trust(ai, lord, vassal, 0);
+        const ratio = withRandom(() => ai._kingdomPower(lord.kingdomId, vassal) / ai._kingdomPower(vassal.kingdomId));
+        assert.ok(ratio >= 2, `the overlord is not weak (${ratio.toFixed(2)}x)`);
+        const peace = withRandom(() => ai._independenceScore(vassal, lord));
+        assert.ok(peace <= 0, 'at peace and strong: loyal');
+        atWar(ai, lord, third);
+        const war = withRandom(() => ai._independenceScore(vassal, lord));
+        assert.ok(war > 0, 'at war elsewhere: the vassal rises');
+        trust(ai, lord, vassal, 90);
+        assert.ok(withRandom(() => ai._independenceScore(vassal, lord)) <= 0, 'unless it trusts its overlord');
+        trust(ai, lord, vassal, 0);
+        people(ai, lord, 60, 'soldier');
+        lord.population = 120;
+        assert.ok(withRandom(() => ai._independenceScore(vassal, lord)) < war, 'a far stronger overlord holds it better');
+        withRandom(() => ai._updateTreaties(), 0.01);
+        assert.equal(ai._treaty(lord.kingdomId, vassal.kingdomId, 'vassal') != null, withRandom(() => ai._independenceScore(vassal, lord)) <= 0);
+        lord.population = 40;
+        for (const e of membersOf(ai, lord).slice(20)) kill(e);
+        ai._powerTable = null;
+        withRandom(() => ai._updateTreaties(), 0.01);
+        assert.ok(vassal.isAtWarWith(lord.id), 'independence war while the overlord is busy');
+        assert.ok(eventKeys(w).includes('event.independenceWar'));
     });
 
     test('T5 vassalage: yearly tribute from the treasury, no wars of its own, the overlord defends it, and it rises when the overlord is weak and busy', () => {
@@ -364,7 +426,8 @@ export default function register(test) {
         atWar(ai, lord, third);
         vassal.population = 20;
         people(ai, vassal, 10, 'soldier');
-        assert.ok(withRandom(() => ai._independenceScore(vassal, lord)) > 0, 'weak and busy');
+        const busy = withRandom(() => ai._independenceScore(vassal, lord));
+        assert.ok(busy > 0, 'weak and busy');
         const calm = (() => {
             ai._signTruce(lord.kingdomId, third.kingdomId);
             const sc = withRandom(() => ai._independenceScore(vassal, lord));
@@ -373,7 +436,7 @@ export default function register(test) {
         })();
         assert.ok(calm > 0, 'weak alone is enough against an overlord it does not trust');
         trust(ai, lord, vassal, 100);
-        assert.ok(withRandom(() => ai._independenceScore(vassal, lord)) < calm, 'trust holds it back');
+        assert.ok(withRandom(() => ai._independenceScore(vassal, lord)) < busy, 'trust holds it back');
         trust(ai, lord, vassal, 0);
         withRandom(() => ai._updateTreaties(), 0.01);
         assert.equal(ai._treaty(lord.kingdomId, vassal.kingdomId, 'vassal'), null, 'the oath is broken');

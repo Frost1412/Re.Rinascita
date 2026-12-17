@@ -14,7 +14,7 @@
  * term) from trust, the power ratio, shared enemies, doctrine and government. Every treaty but a truce
  * bars war unless broken: a betrayal costs the traitor trust with every realm and stability at home.
  */
-import { governmentOf } from './statecraft.js';
+import { governmentOf, successionScore } from './statecraft.js';
 import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
 
@@ -48,6 +48,10 @@ export const NAP_MIN_TRUST = -40;
 export const VASSAL_POWER_RATIO = 2.5;
 /** A vassal whose overlord is less than this many times as strong sees it as weak. */
 export const VASSAL_WEAK_RATIO = 1.5;
+/** Above this many times the vassal's strength an overlord is not weakening (each step beyond holds it better). */
+export const VASSAL_RISE_RATIO = 2;
+/** Weight of an overlord's war elsewhere in a vassal's wish to rise (+0.2 when it is losing that war). */
+export const INDEPENDENCE_BUSY = 0.65;
 /** Share of each vassal town's treasury paid to the overlord every year. */
 export const VASSAL_TRIBUTE_SHARE = 0.25;
 /** Odds a vassal that wants its freedom rises in a given pass. */
@@ -272,8 +276,10 @@ export const TreatyMethods = {
 
     /**
      * How much vassal `self` wants to rise against overlord `other` (> 0: yes): the overlord has grown
-     * weak (under VASSAL_WEAK_RATIO times the vassal's strength: enough on its own unless the vassal
-     * trusts it), or it is at war elsewhere (more so when it is losing that war) and not much stronger.
+     * weak (under VASSAL_WEAK_RATIO times the vassal's strength), or it is at war elsewhere (more so
+     * when losing that war). Either is enough on its own against an overlord the vassal does not
+     * trust; an overlord far stronger than VASSAL_RISE_RATIO holds its vassal better, and trust holds
+     * it back.
      */
     _independenceScore(self, other, bias = 0) {
         const own = Math.max(1e-6, this._kingdomPower(self.kingdomId));
@@ -283,9 +289,10 @@ export const TreatyMethods = {
             const [x, y] = treatyKingdoms(key);
             const foe = x === other.kingdomId ? y : y === other.kingdomId ? x : null;
             if (foe === null || foe === self.kingdomId) continue;
-            busy = Math.max(busy, 0.35 + (this._warMargin(w, other.kingdomId, foe) < 0 ? 0.25 : 0));
+            busy = Math.max(busy, INDEPENDENCE_BUSY + (this._warMargin(w, other.kingdomId, foe) < 0 ? 0.2 : 0));
         }
-        return -0.6 + busy + (ratio < VASSAL_WEAK_RATIO ? 0.7 : ratio < 2 ? 0.25 : 0) + ((other.stability ?? 75) < 30 ? 0.15 : 0) -
+        const power = ratio < VASSAL_WEAK_RATIO ? 0.7 : ratio < VASSAL_RISE_RATIO ? 0.25 : -0.08 * Math.min(5, ratio - VASSAL_RISE_RATIO);
+        return -0.6 + busy + power + ((other.stability ?? 75) < 30 ? 0.15 : 0) -
             Math.max(0, this._kingdomTrust(self.kingdomId, other.kingdomId)) / 250 + taste(self, 'independence') + bias;
     },
 
@@ -433,24 +440,33 @@ export const TreatyMethods = {
 
     // ================= marriage =================
 
-    /** The noble lead village `v` would marry off: an adult noble (else any adult) that is not ruling, marching or at sea. */
+    /**
+     * The noble lead village `v` would marry off: its ablest adult noble that is not ruling, not the
+     * heir (whom the government's succession law would crown next), not marching nor at sea. Null
+     * when it has no such noble: then it cannot marry.
+     */
     _marriageNoble(v) {
+        const people = (v._members ?? this.entities).filter((e) => e.villageId === v.id && e.isAlive() && !e.isChild?.());
+        const law = (e) => successionScore(v.government, v.race, e, v.leaderId ?? v.lastLeaderId);
+        let heir = null;
+        for (const e of people) if (e.id !== v.leaderId && e.role !== 'leader' && (!heir || law(e) > law(heir))) heir = e;
         let best = null;
-        let bestRank = -Infinity;
-        for (const e of v._members ?? this.entities) {
-            if (e.villageId !== v.id || !e.isAlive() || e.isChild?.() || e.role === 'leader' || e.role === 'soldier') continue;
-            if (e.campaignId != null || e.onVesselId != null || e.id === v.leaderId) continue;
-            const rank = (e.caste === 'noble' ? 100 : 0) + e.getLeaderScore();
-            if (rank > bestRank) {
-                bestRank = rank;
-                best = e;
-            }
+        for (const e of people) {
+            if (e.caste !== 'noble' || e === heir || e.role === 'leader' || e.role === 'soldier' || e.id === v.leaderId) continue;
+            if (e.campaignId != null || e.onVesselId != null) continue;
+            if (!best || e.getLeaderScore() > best.getLeaderScore()) best = e;
         }
         return best;
     },
 
-    /** Noble `e` moves to the court of lead village `v`. */
+    /** Noble `e` moves to the court of lead village `v`, leaving any post and marriage at home. */
     _moveToCourt(e, v) {
+        for (const o of this.villages) if (o.governorId === e.id) o.governorId = null;
+        if (e.spouseId != null) {
+            const spouse = this.entityMap.get(e.spouseId);
+            if (spouse?.spouseId === e.id) spouse.spouseId = null;
+            e.spouseId = null;
+        }
         e.villageId = v.id;
         e.homeBuildingId = null;
         e.workBuildingId = null;
