@@ -14,6 +14,8 @@ import { getIcon, eventIcon } from './icons.js?v=10.0';
 import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
+import { councilFavours, CTX_WAR } from './council.js';
+import { TICKS_PER_YEAR } from './world.js?v=32.0';
 
 const TAB_CATEGORIES = Object.freeze({
     genesis: ['genesis'],
@@ -103,8 +105,12 @@ function init() {
     const eventVariantFor = (textKey) => {
         if (
             textKey === 'event.war' ||
+            textKey.startsWith('event.warFor') || textKey === 'event.warRevenge' || textKey === 'event.warOpportunity' ||
             textKey === 'event.coup' ||
             textKey === 'event.rebellion' ||
+            textKey === 'event.uprising' ||
+            textKey === 'event.betrayal' ||
+            textKey === 'event.independenceWar' ||
             textKey === 'event.conquest' ||
             textKey === 'event.rulerDied' ||
             textKey === 'event.weakRuler' ||
@@ -113,6 +119,8 @@ function init() {
         ) return 'war';
         if (
             textKey === 'event.peace' ||
+            textKey.startsWith('event.peace') && textKey !== 'event.peaceRejected' ||
+            textKey === 'event.feudEnded' ||
             textKey === 'event.blessed' ||
             textKey === 'event.goldenRuler' ||
             textKey === 'event.succession' ||
@@ -619,6 +627,8 @@ function init() {
                     ${entity.memory?.intentReason ? `<div class="insp-row"><span>${t('insp.intent')}</span><strong>${entity.memory.intentReason}</strong></div>` : ''}
                     ${entity.memory ? `<div class="insp-row"><span>${t('insp.fatigueMorale')}</span><strong>${Math.round(entity.memory.fatigue ?? 0)}% / ${Math.round(entity.memory.morale ?? 70)}%</strong></div>` : ''}
                     ${entity.raceDef?.isCivilized ? `<div class="insp-row"><span>${t('insp.family')}</span><strong>${entity.spouseName ? `♥ ${entity.spouseName}` : (entity.isChild?.() ? t('insp.child') : t('insp.single'))}${entity.childrenCount > 0 ? ` · ${entity.childrenCount} ${t('insp.children')}` : ''}</strong></div>` : ''}
+                    ${entity.rl ? `<div class="insp-row"><span>${t('insp.loyalty')}</span><strong>${Math.round(entity.loyalty ?? 65)}%</strong></div>` : ''}
+                    ${entity.goal ? `<div class="insp-row"><span>${t('insp.goal')}</span><strong>${t(`goal.${entity.goal.kind}`)} · ${Math.round((entity.goal.progress ?? 0) * 100)}%</strong></div>` : ''}
                     ${entity.guild ? `<div class="insp-row"><span>${t('insp.guild')}</span><strong>${t(`guild.${entity.guild}`)}${entity.clanName ? ` · ${entity.clanName}` : ''}</strong></div>` : ''}
                     ${entity.relic ? `<div class="insp-row"><span>${t('insp.relic')}</span><strong style="color:#ffd166">⚔ ${entity.relic.name} (+${entity.relic.atkBonus} · ${entity.relic.villageName} Y${entity.relic.year})</strong></div>` : ''}
                     <div class="insp-row"><span>${t('insp.gear')}</span><strong>${t(`gear.${entity.getGearTier?.(engine.ai) || 'wood'}`)}</strong></div>
@@ -652,9 +662,57 @@ function init() {
                     <div class="insp-row"><span>${t('insp.meat')}</span><strong>${village.resources.meat ?? 0}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
+                    <div class="insp-row"><span>${t('insp.government')}</span><strong>${t(`gov.${village.government || 'tribal_chiefdom'}`)}</strong></div>
                     <div class="insp-row"><span>${t('insp.stability')}</span><strong>${Math.round(village.stability ?? 75)}% · #${village.successionCount ?? 1}</strong></div>
+                    <div class="insp-row"><span>${t('insp.treasury')}</span><strong${village.unpaidArmy ? ' style="color:#ff595e"' : ''}>💰 ${Math.floor(village.treasury ?? 0)}${village.unpaidArmy ? ` · ${t('insp.unpaid')}` : ''}</strong></div>
+                    ${(village.unrest ?? 0) > 0.5 ? (() => {
+                        // Occupation unrest: the kingdom the province was taken from and the captor's governor.
+                        const former = village.formerKingdomId != null ? engine.ai._kingdomLead(village.formerKingdomId) : null;
+                        const governor = village.governorId != null ? engine.ai.entityMap.get(village.governorId) : null;
+                        return `<div class="insp-row"><span>${t('insp.unrest')}</span><strong style="color:#ff9f1c">${Math.round(village.unrest)}%${former ? ` · ${former.kingdomName}` : ''}${governor ? ` · ${t('insp.governor')}: ${governor.name}` : ''}</strong></div>`;
+                    })() : ''}
                     <div class="insp-row"><span>${t('insp.decree')}</span><strong>${t(`decree.${village.activeDecree || 'expand_realm'}`)} · ${t('insp.tax')}: ${t(`tax.${village.taxRate || 'normal'}`)}</strong></div>
+                    ${(() => {
+                        // Kingdom council (fifth era on): the decree it learned to favour in the realm's
+                        // present state and when at war (else the decree in force), and its lessons.
+                        const c = engine.ai._councilOf?.(village.kingdomId);
+                        if (!c) return '';
+                        const now = councilFavours(c, c.ctx) ?? c.arm;
+                        const war = (c.ctx & CTX_WAR) ? null : councilFavours(c, c.ctx | CTX_WAR);
+                        if (!now) return '';
+                        return `<div class="insp-row"><span>${t('insp.council')}</span><strong>${t(`decree.${now}`)}${war ? ` · ${t('insp.councilAtWar')}: ${t(`decree.${war}`)}` : ''} · ${c.updates} ${t('insp.councilLessons')}</strong></div>`;
+                    })()}
                     <div class="insp-row"><span>${t('insp.doctrine')}</span><strong>${t(`doctrine.${village.doctrine || 'expansionist'}`)}</strong></div>
+                    ${(() => {
+                        // Treaties of this village's kingdom: ☮ truce (💰 = with tribute), 🕊 NAP, 🛡 alliance,
+                        // 💍 royal marriage, 👑 vassalage (which side is the vassal); years left.
+                        const ai = engine.ai;
+                        const marks = { truce: '☮', nap: '🕊', alliance: '🛡', marriage: '💍', vassal: '👑' };
+                        const rows = [];
+                        for (const { t: tr, other: k } of ai._treatiesOf?.(village.kingdomId) ?? []) {
+                            const other = ai._kingdomLead(k);
+                            if (!other) continue;
+                            const left = `${Math.ceil((tr.until - ai.aiTick) / TICKS_PER_YEAR)} ${t('insp.yearsLeft')}`;
+                            const isVassal = tr.type === 'vassal' && tr.terms?.vassal === village.kingdomId;
+                            const role = isVassal ? `${t('insp.vassalOf')} ` : '';
+                            const tag = tr.type === 'vassal' && !isVassal ? ` (${t('insp.vassals')})` : '';
+                            rows.push(`<span title="${t(`treaty.${tr.type}`)}">${marks[tr.type] ?? ''} ${role}${other.kingdomName}${tag}${tr.terms?.tributeFrom != null ? ' 💰' : ''} (${left})</span>`);
+                        }
+                        return rows.length ? `<div class="insp-row"><span>${t('insp.treaties')}</span><strong>${rows.join(', ')}</strong></div>` : '';
+                    })()}
+                    ${(() => {
+                        // Wars of this village's kingdom from the war ledger: dead and towns lost, ours / theirs.
+                        const ai = engine.ai;
+                        const rows = [];
+                        for (const [key, wr] of ai.wars ?? []) {
+                            const ks = key.split(':').map(Number);
+                            const side = ks.indexOf(village.kingdomId);
+                            if (side < 0) continue;
+                            const other = ai._kingdomLead(ks[1 - side]);
+                            if (other) rows.push(`${other.kingdomName} ⚔ ${wr.deaths[side]}/${wr.deaths[1 - side]} · ${wr.lost[side]}/${wr.lost[1 - side]}`);
+                        }
+                        return rows.length ? `<div class="insp-row"><span>${t('insp.wars')}</span><strong>${rows.join(', ')}</strong></div>` : '';
+                    })()}
                     ${village.activeTactic ? `<div class="insp-row"><span>${t('insp.tactic')}</span><strong style="color:#ff9f1c">⚔ ${t(`tactic.${village.activeTactic}`)}</strong></div>` : ''}
                     ${village.activeDefense ? `<div class="insp-row"><span>${t('insp.defense')}</span><strong style="color:#72efdd">🛡 ${t(`defense.${village.activeDefense}`)}</strong></div>` : ''}
                     ${(village.captureProgress || 0) > 1 ? `<div class="insp-row"><span>${t('insp.capture')}</span><strong style="color:#ff595e">${Math.round(village.captureProgress)}%</strong></div>` : ''}

@@ -229,9 +229,8 @@ export function registerTask4(test) {
         const t6 = createEntityBrain();
         inheritCulture(t6, culture, 6);
         assert.equal(t6.cultureShare, 0.95);
-        assert.ok(Math.abs(t6.personalQ.get(10) - 1.9) < 1e-6);
-        assert.ok(Math.abs(t6.personalQ.get(50) + 3.8) < 1e-6);
-        assert.equal(t6.personalQ.size, 2);
+        // The 95% weighs the village culture at scoring; it is not copied into personal Q as well.
+        assert.equal(t6.personalQ.size, 0);
     });
 
     test('RL schools: a constructed academy doubles the culture transfer rate (refreshed every 10 s)', () => {
@@ -255,6 +254,7 @@ export function registerTask4(test) {
         const far = citizen(ai, 25, 40, v);
         victim.rl.lastState = 7;
         victim.rl.lastAction = MacroAction.HUNT_HIGH_REWARD;
+        victim.rl.decidedAtTick = ai.aiTick; // decided just now
         victim.hp = 0;
         ai.step(0.05);
         assert.equal(victim.isAlive(), false);
@@ -274,6 +274,7 @@ export function registerTask4(test) {
             const victim = citizen(ai, 25, 27, v);
             victim.rl.lastState = 7;
             victim.rl.lastAction = MacroAction.HUNT_HIGH_REWARD;
+            victim.rl.decidedAtTick = ai.aiTick;
             if (oldAge) victim.age = victim.maxAge + 1;
             victim.hp = 0;
             ai.step(0.05);
@@ -346,7 +347,7 @@ export function registerTask6(test) {
         assert.equal(s.rl.defying, false);
         assert.equal(s.rl.lastState, -1);
         const old = citizen(ai, 25, 27, v);
-        Object.assign(old.rl, { lastState: 7, lastAction: 2, evalTimer: -30 });
+        Object.assign(old.rl, { lastState: 7, lastAction: 2, evalTimer: -30, decidedAtTick: ai.aiTick - 34 * 20, windowSec: 4 });
         old.hp = 0;
         ai.step(0.05);
         assert.equal(v.rlCulture.lessonsLearned, 0, 'a decision 30 s stale teaches nothing');

@@ -2,8 +2,9 @@
  * revo_v29 — the citizen's learning mind: a hierarchical intent selector that sits above the
  * citizen FSM (entity.js). Each decision window (3–5 s) it reads a coarse state (216 cells), picks
  * one of 9 macro-actions by ε-greedy over
- *   (1 − β_self)·share·Q_culture + β_self·Q_personal + w_mlp·MLP_prior + instinct
- * and learns from the window's reward by one TD step. How sharp the mind is depends on the
+ *   (1 − β_self)·share·Q_culture + β_self·Q_personal + clamp(w_mlp·MLP_prior, ±0.15) + instinct
+ * and learns from the window's reward by one TD step on the Q part alone (instinct and the MLP prior
+ * steer the choice, they are not what is learned). How sharp the mind is depends on the
  * village's era (ERA_COGNITIVE_PROFILE). Pure module: no DOM, every random draw via simRandom().
  */
 import { simRandom } from './simContext.js';
@@ -69,19 +70,51 @@ export function encodeState({ hp, hunger, threat, urgency, decreeFit }) {
 
 /** Era from which a citizen may refuse a decree that clashes with its personality (spec §4, T5–T6). */
 export const RL_FREE_WILL_ERA = 5;
-/** Decrees each personality finds unbearable (decreeFit 0 from RL_FREE_WILL_ERA). */
+/**
+ * Decrees each personality clashes with, and how strongly (the chance, per decision window, that
+ * the citizen finds the decree unbearable today). A pacifist never bears total war; a lazy citizen
+ * grumbles at the everyday peacetime decrees but mostly does the work.
+ */
 const DECREE_CLASH = Object.freeze({
-    pacifist: Object.freeze(['total_war', 'prepare_war']),
-    lazy: Object.freeze(['expand_realm', 'golden_renaissance']),
-    coward: Object.freeze(['total_war', 'crisis_defense']),
-    explorer: Object.freeze(['survive_famine']),
-    greedy: Object.freeze(['survive_famine']),
+    pacifist: Object.freeze({ total_war: 1, prepare_war: 0.6 }),
+    lazy: Object.freeze({ expand_realm: 0.2, golden_renaissance: 0.2 }),
+    coward: Object.freeze({ total_war: 0.8, crisis_defense: 0.8 }),
+    explorer: Object.freeze({ survive_famine: 0.4 }),
+    greedy: Object.freeze({ survive_famine: 0.5 }),
 });
 
-/** 1 when the decree sits fine with the personality, 0 when it clashes — always 1 before T5. */
+/** 1 when the decree sits fine with the personality, 0 when they clash at all — always 1 before T5. */
 export function decreeFitFor(personality, decree, era) {
     if (era < RL_FREE_WILL_ERA) return 1;
-    return DECREE_CLASH[personality]?.includes(decree) ? 0 : 1;
+    return (DECREE_CLASH[personality]?.[decree] ?? 0) > 0 ? 0 : 1;
+}
+
+/** How strongly `personality` clashes with `decree`, in [0, 1] (0: no clash), whatever the era. */
+export function decreeClash(personality, decree) {
+    return DECREE_CLASH[personality]?.[decree] ?? 0;
+}
+
+/** Loyalty (0–100) of a citizen to its ruler and town at birth (civ-intel T6, see mind.js). */
+export const LOYALTY_DEFAULT = 65;
+/** Below this loyalty a citizen may defy any decree, clash or not. */
+export const LOYALTY_DEFY = 35;
+/** Chance that a citizen with no loyalty at all finds a clash-free decree unbearable. */
+export const DISLOYAL_DEFIANCE = 0.6;
+
+/**
+ * Chance in [0, 1] that citizen `e` finds `decree` unbearable this decision window (decreeFit 0,
+ * eligible to defy). The personality's clash strength c is sharpened by low loyalty L and dulled by
+ * high loyalty: 1 − (1 − c)^k with k = max(0.5, (100 − L) / (100 − LOYALTY_DEFAULT)), so at the
+ * default loyalty it is c, an unbearable decree (c = 1) stays unbearable. Below LOYALTY_DEFY any
+ * decree may be defied, up to DISLOYAL_DEFIANCE at loyalty 0.
+ */
+export function defianceChance(e, decree) {
+    const c = decreeClash(e?.personality, decree);
+    const L = Number.isFinite(e?.loyalty) ? e.loyalty : LOYALTY_DEFAULT;
+    const k = Math.max(0.5, (100 - L) / (100 - LOYALTY_DEFAULT));
+    const clash = c > 0 ? 1 - (1 - c) ** k : 0;
+    const disloyal = L < LOYALTY_DEFY ? (DISLOYAL_DEFIANCE * (LOYALTY_DEFY - L)) / LOYALTY_DEFY : 0;
+    return 1 - (1 - clash) * (1 - disloyal);
 }
 
 const PERSONALITY_DRIVE = Object.freeze({
@@ -165,14 +198,27 @@ export function computeBiologicalBias(c, a) {
     return b;
 }
 
+/** Largest push (either way) the MLP prior may give one action: a nudge, never an override. */
+export const MLP_CONTRIB_CLAMP = 0.15;
+
+/**
+ * Score terms of action `a`. `c.mlp` holds the normalised prior (predictMlpPrior: z-scored over
+ * the 9 actions); its contribution w_mlp·z is clamped to ±MLP_CONTRIB_CLAMP.
+ */
 function parts(c, p, a) {
     const k = c.state * N_ACTIONS + a;
     const share = c.cultureShare >= 0 ? c.cultureShare : p.inherit;
     return {
         cult: (1 - p.betaSelf) * share * (c.qCult ? c.qCult[k] : 0),
         pers: p.betaSelf * (c.personalQ?.get(k) ?? 0),
-        mlp: p.wMlp > 0 && c.mlp ? p.wMlp * c.mlp[a] : 0,
+        mlp: p.wMlp > 0 && c.mlp ? clamp(p.wMlp * c.mlp[a], -MLP_CONTRIB_CLAMP, MLP_CONTRIB_CLAMP) : 0,
     };
+}
+
+/** The learned part of score(s, a): (1 − β)·share·Q_culture + β·Q_personal (what TD updates). */
+function qPart(c, p, a) {
+    const q = parts(c, p, a);
+    return q.cult + q.pers;
 }
 
 /** score(s, a) for every action into `out` (spec §5.1). */
@@ -189,8 +235,9 @@ const _mask = new Uint8Array(N_ACTIONS);
 const _scores = new Float32Array(N_ACTIONS);
 
 /**
- * ε-greedy choice over the allowed actions. Returns { action, source, score, best } where `score`
- * is the chosen action's score and `best` the best allowed score (the TD bootstrap for this state).
+ * ε-greedy choice over the allowed actions. Returns { action, source, score, best, q }: `score` is
+ * the chosen action's full score, `best` the best allowed full score, `q` the chosen action's
+ * Q-only score (the TD step's prediction for this window).
  */
 export function selectAction(c) {
     const p = profileFor(c.era);
@@ -211,37 +258,50 @@ export function selectAction(c) {
         let pick = Math.min(allowed - 1, Math.floor(simRandom() * allowed));
         for (let a = 0; a < N_ACTIONS; a++) {
             if (!_mask[a]) continue;
-            if (pick-- === 0) return { action: a, source: 'instinct', score: _scores[a], best };
+            if (pick-- === 0) return { action: a, source: 'instinct', score: _scores[a], best, q: qPart(c, p, a) };
         }
     }
-    return { action: bestA, source: sourceOf(c, p, bestA), score: best, best };
+    return { action: bestA, source: sourceOf(c, p, bestA), score: best, best, q: qPart(c, p, bestA) };
 }
+
+/** A personal term must lead and reach this much to call a choice the citizen's own will. */
+export const SELF_WILL_MIN = 0.15;
 
 function sourceOf(c, p, a) {
     if (c.era <= 1) return 'instinct';
-    if (a === MacroAction.SELF_PURSUIT) return 'self_will';
     const q = parts(c, p, a);
-    const m = Math.max(Math.abs(q.cult), Math.abs(q.pers), Math.abs(q.mlp));
+    const cult = Math.abs(q.cult);
+    const pers = Math.abs(q.pers);
+    const mlp = Math.abs(q.mlp);
+    const m = Math.max(cult, pers, mlp);
     if (m < 1e-6) return 'instinct';
-    if (m === Math.abs(q.mlp)) return 'mlp_guided';
-    if (m === Math.abs(q.pers)) return 'self_will';
+    if (pers === m) return pers > SELF_WILL_MIN ? 'self_will' : 'instinct';
+    if (mlp === m) return 'mlp_guided';
     return 'culture';
 }
 
-/** Best allowed score for context `c` (TD bootstrap) without choosing. */
+/** Best allowed Q-only score for context `c` (the TD bootstrap max_a' Q(s', a')) without choosing. */
 export function bestAllowedScore(c) {
+    const p = profileFor(c.era);
     getActionMask(c, _mask);
-    scoreActions(c, _scores);
     let best = -Infinity;
-    for (let a = 0; a < N_ACTIONS; a++) if (_mask[a] && _scores[a] > best) best = _scores[a];
+    for (let a = 0; a < N_ACTIONS; a++) {
+        if (!_mask[a]) continue;
+        const q = qPart(c, p, a);
+        if (q > best) best = q;
+    }
     return best === -Infinity ? 0 : best;
 }
 
-/** One TD step (spec §5.3): personal Q by α·err, the village culture by α·transfer·err (clamped). */
+/**
+ * One TD step (spec §5.3) on Q-only values (`maxNext`, `prevScore` from bestAllowedScore /
+ * selectAction().q): personal Q by α·err — only while the era weighs the self (β_self > 0) — and
+ * the village culture by α·transfer·err (clamped).
+ */
 export function tdUpdate(personalQ, culture, s, a, r, maxNext, prevScore, p, transfer) {
     const k = s * N_ACTIONS + a;
     const err = r + p.gamma * maxNext - prevScore;
-    personalQ.set(k, (personalQ.get(k) ?? 0) + p.alpha * err);
+    if (p.betaSelf > 0) personalQ.set(k, (personalQ.get(k) ?? 0) + p.alpha * err);
     if (culture) {
         const before = culture.qTable[k];
         const after = clamp(before + p.alpha * transfer * err, -CULTURE_CLAMP, CULTURE_CLAMP);
@@ -261,17 +321,39 @@ export const RL_SCHOOL_MULT = Object.freeze({ campfire: 1.25, library: 1.5, acad
 /** Culture penalty written where a citizen died (spec §6 "blood lesson"). */
 export const RL_BLOOD_LESSON = -4.5;
 export const RL_LESSON_RADIUS = 8;
+/** A death this long after its decision window closed still blames that decision. */
+export const RL_LESSON_GRACE_SECONDS = 2;
 export const RL_INSIGHT_SECONDS = 2.5;
 
-/** Birth: the child takes the era's inheritance share and starts from share × the village culture. */
+/**
+ * Birth: the child takes the era's inheritance share of the village culture. That share already
+ * weighs Q_culture at scoring, so the child's personal Q starts empty (copying the culture into it
+ * as well would count the culture twice).
+ */
 export function inheritCulture(rl, culture, era) {
     if (!rl) return;
-    const share = profileFor(era).inherit;
-    rl.cultureShare = share;
+    rl.cultureShare = profileFor(era).inherit;
     rl.personalQ.clear();
-    if (!culture || share <= 0) return;
-    const q = culture.qTable;
-    for (let i = 0; i < q.length; i++) if (q[i] !== 0) rl.personalQ.set(i, share * q[i]);
+}
+
+/**
+ * A new village (colony, rebels, refuge, homeland) or a conquered province takes its mother's /
+ * captor's culture scaled by the inheritance share of `era` (the mother's / captor's era). Cells
+ * the source has never learned keep the target's own value.
+ */
+export function inheritVillageCulture(target, source, era) {
+    if (!target || !source || target === source) return;
+    const share = profileFor(era).inherit;
+    if (share <= 0) return;
+    const dst = target.qTable;
+    const src = source.qTable;
+    for (let i = 0; i < dst.length; i++) {
+        if (src[i] !== 0) dst[i] = clamp(share * src[i], -CULTURE_CLAMP, CULTURE_CLAMP);
+    }
+    let visited = 0;
+    for (let i = 0; i < dst.length; i++) if (dst[i] !== 0) visited++;
+    target.visited = visited;
+    target.avgMastery = visited / N_CELLS;
 }
 
 /** Death at era >= 2 after a decision: the village learns to fear that (state, action). */
@@ -337,7 +419,7 @@ export function unpackSparseInt16(arr, target) {
 /** Per-citizen learning state (entity.rl). cultureShare −1 = not yet set (taken from the era on first use). */
 export function createEntityBrain() {
     return {
-        personalQ: new Map(), lastState: -1, lastAction: -1, lastScore: 0, evalTimer: 0, action: -1,
+        personalQ: new Map(), lastState: -1, lastAction: -1, lastScore: 0, evalTimer: 0, action: -1, decidedAtTick: -Infinity, windowSec: 0,
         lastSource: 'instinct', insightFlash: 0, insightType: null, cultureShare: -1,
         hpAtEval: 1, hungerAtEval: 0, prevHpRatio: 1, civic: 0, intrinsic: 0, kills: 0, studied: false, provoked: false, decisions: 0, defying: false,
     };

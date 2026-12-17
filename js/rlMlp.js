@@ -1,8 +1,8 @@
 /**
  * revo_v29 Tiny MLP prior (spec §6.1): 12 features → 16 tanh → 9 linear logits, one weight set per
  * era T3..T6, trained offline by tools/trainRlMlp.mjs and shipped in rlMlpWeights.js. The brain adds
- * wMlp · logits[a] to score(s, a); the MLP itself never learns in the browser (culture and personal
- * Q do that online).
+ * clamp(wMlp · z[a], ±0.15) of the normalised logits (predictMlpPrior) to score(s, a); the MLP
+ * itself never learns in the browser (culture and personal Q do that online).
  */
 import { RL_MLP_WEIGHTS } from './rlMlpWeights.js';
 
@@ -51,6 +51,23 @@ export function predictMlpLogits(x, era, out) {
         for (let h = 0; h < MLP_HIDDEN; h++) z += w2[row + h] * _hidden[h];
         out[o] = z;
     }
+    return true;
+}
+
+/**
+ * The prior the brain scores with: logits for `x` z-normalised over the 9 actions (mean 0, unit
+ * spread; all zeros when the logits are flat), so w_mlp weighs how much better an action looks than
+ * the others, not the raw logit scale. False (zeros) when there is no prior.
+ */
+export function predictMlpPrior(x, era, out) {
+    if (!predictMlpLogits(x, era, out)) return false;
+    let mean = 0;
+    for (let o = 0; o < MLP_OUT; o++) mean += out[o];
+    mean /= MLP_OUT;
+    let v = 0;
+    for (let o = 0; o < MLP_OUT; o++) v += (out[o] - mean) ** 2;
+    const sd = Math.sqrt(v / MLP_OUT);
+    for (let o = 0; o < MLP_OUT; o++) out[o] = sd > 1e-6 ? (out[o] - mean) / sd : 0;
     return true;
 }
 

@@ -300,7 +300,7 @@ export default function register(test) {
         assert.ok(bought, 'tribute accepted');
         assert.equal(h.isAtWarWith(o.id), false);
         assert.ok(o.resources.gold > 0 && h.resources.gold < 60, 'gold changed hands');
-        assert.ok(h.truces.get(o.kingdomId) > ai.aiTick && o.truces.get(h.kingdomId) > ai.aiTick, 'truce on both sides');
+        assert.ok(ai._hasTruce(h.kingdomId, o.kingdomId) && ai._hasTruce(o.kingdomId, h.kingdomId), 'truce on both sides');
 
         // A bigger side does not pay.
         atWar(h, o);

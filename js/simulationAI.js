@@ -3,11 +3,11 @@
  * Diplomacy, Village Founding, Population Growth, and Watchtower Defense.
  */
 
-import { TileType } from './config.js';
+import { CONFIG, TileType } from './config.js';
 import { RACES, RaceId, MEAT_FAUNA_RACES, WILD_BREEDING_RACES, habitatCrossesDeepWater, raceBehavior, raceCulture, homelandScore, PERSONALITY_DEFS } from './race.js';
 const MEAT_FAUNA_SET = new Set(MEAT_FAUNA_RACES);
 import { Building, BUILDING_DEFS, BuildingType, buildingAtTile, buildingCenter, buildingDoorPoint, getFootprint, occupyFootprint, releaseFootprint, syncBuildingTiles } from './building.js';
-import { Village } from './village.js';
+import { Village, trustTier, treatyKey, treatyKingdoms } from './village.js';
 import { Entity, EntityState, BOSS_THREAT_MULT } from './entity.js';
 import { Vessel } from './vessel.js';
 import { dist, isTileWalkable } from './pathfinding.js';
@@ -28,8 +28,13 @@ import {
     routeCrossesDeepWater,
 } from './warfare.js';
 import { simRandom, IdCounters, activateSimIds, activateSimRng } from './simContext.js';
-import { applyBloodLesson, inheritCulture, RL_INSIGHT_SECONDS, RL_LESSON_RADIUS } from './rlBrain.js';
+import { applyBloodLesson, inheritCulture, inheritVillageCulture, RL_INSIGHT_SECONDS, RL_LESSON_GRACE_SECONDS, RL_LESSON_RADIUS } from './rlBrain.js';
 import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
+import { DiplomacyMethods, WAR_REASON_EVENTS } from './diplomacy.js';
+import { StatecraftMethods, governmentOf, STAB_FESTIVAL, STAB_TOWN_LOST, STAB_TOWN_CEDED } from './statecraft.js';
+import { TreatyMethods } from './treaties.js';
+import { CouncilMethods } from './council.js';
+import { MindAIMethods, colonistScore, topBy, addAffinity, affinityOf, isKin, loyaltyOf, AFFINITY_MARRIAGE, AFFINITY_KIN, LOYALTY_REBEL } from './mind.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
@@ -62,6 +67,8 @@ export const DIASPORA_MAX_SETTLERS = 14;
 export const EXODUS_MIN_ADULTS = 1;
 /** A last town overrun down to this many people sends its refugees away. */
 export const EXODUS_POP = 8;
+/** Rebels secede only while the world has fewer villages than this (as many as colonies may found). */
+export const REBELLION_WORLD_CAP = 18;
 /**
  * Buying peace from a bigger enemy kingdom. Trade-first realms (humans) offer tribute once a war has
  * run TRIBUTE_AFTER_SECONDS (war timer) at the base price; any other realm that is not a blood
@@ -77,7 +84,7 @@ export const TRIBUTE_BASE = 10;
 export const TRIBUTE_PER_OWN_HEAD = 1.2;
 /** What a tribute is paid in, in order. */
 export const TRIBUTE_GOODS = Object.freeze(['gold', 'iron', 'food', 'stone']);
-/** Ticks a bought truce holds: neither side may declare war on the other meanwhile. */
+/** Reference truce length (a T2 truce); truces are as long as TRUCE_TICKS_BY_ERA (diplomacy.js) gives for the pair's era. */
 export const TRUCE_TICKS = 2000;
 /** Imperial war odds against a target whose alliance (allies, or a trader's pact partners) outnumbers the aggressor. */
 export const ALLIANCE_DETERRENCE = 0.4;
@@ -86,6 +93,15 @@ export const RAID_PLUNDER_SECONDS = 20;
 /** Ticks between two raids of a village, and how long a raided market's caravans stay home. */
 export const RAID_COOLDOWN_TICKS = 600;
 export const RAID_CARAVAN_TICKS = 600;
+/** Harbour trade: food shipped per sale, food the seller keeps back, gold the buyer pays, trust gained. */
+export const HARBOR_TRADE_FOOD = 4;
+const HARBOR_TRADE_FOOD_RESERVE = 16;
+export const HARBOR_TRADE_GOLD = 2;
+const HARBOR_TRADE_TRUST = 1;
+/** Only kingdoms with a village this close (tiles) to a living boss monster join a crisis pact. */
+export const CRISIS_PACT_RADIUS = 24;
+/** Mythic bosses whose presence near two warring kingdoms forces a crisis pact. */
+const BOSS_RACES = new Set([RaceId.DRAGON, RaceId.KRAKEN, RaceId.CRABZILLA]);
 
 export class AISystem {
     /**
@@ -130,6 +146,29 @@ export class AISystem {
         this.vessels = [];
         /** @type {Map<number, ArmyGroup>} Active coordinated war campaigns */
         this.campaigns = new Map();
+        /**
+         * Treaties between kingdoms, keyed by the kingdom pair and type (treatyKey in village.js):
+         * { type, since, until (aiTick), terms }. Types: truce (terms of a bought truce name its tribute),
+         * nap, alliance, marriage (terms.spouses), vassal (terms.overlord / vassal / nextPayment / paid)
+         * — see treaties.js.
+         * @type {Map<string, {type: string, since: number, until: number, terms: object|null}>}
+         */
+        this.treaties = new Map();
+        /**
+         * War ledger, keyed like truces: { since (aiTick), deaths: [a, b], lost: [a, b] (towns),
+         * score (positive: the lower kingdom id is winning), rejectedAt, callFor? (the kingdom an ally
+         * joined this war for: it ends with that kingdom's peace) } — see diplomacy.js, treaties.js.
+         * @type {Map<string, {since: number, deaths: number[], lost: number[], score: number, rejectedAt: number}>}
+         */
+        this.wars = new Map();
+        /**
+         * Kingdom councils (civ-intel T7, council.js), fifth era on: kingdom id -> { q, n (learned value
+         * and visits per context x decree), arm (the realm's decree), ctx, pending (the open horizon),
+         * updates, rewardSum }. Citizens each kingdom lost before old age since the start (the reward's
+         * deaths term; not saved: a load opens a fresh horizon).
+         */
+        this.councils = new Map();
+        this._councilDeaths = new Map();
         this.warfareTimer = 0;
         /** @type {{t: number, fn: () => void}[]} Pending timed simulation events (see scheduleSimEvent) */
         this.simEvents = [];
@@ -217,8 +256,11 @@ export class AISystem {
      */
     _rlBloodLesson(e) {
         const v = this.villageMap.get(e.villageId);
-        // Only a death inside (or just after) the decision window teaches: older choices are not to blame.
-        if (!v || e.rl.evalTimer < -2 || !applyBloodLesson(v.rlCulture, e.rl.lastState, e.rl.lastAction, v.techLevel ?? 1)) return;
+        // Only a death inside (or just after) the decision window teaches: older choices are not to
+        // blame. Timed on the AI clock — the window timer itself stops while reflexes skip _rlTick.
+        const sinceDecision = (this.aiTick - e.rl.decidedAtTick) / CONFIG.TICK_RATE;
+        if (!v || !(sinceDecision <= e.rl.windowSec + RL_LESSON_GRACE_SECONDS)) return;
+        if (!applyBloodLesson(v.rlCulture, e.rl.lastState, e.rl.lastAction, v.techLevel ?? 1)) return;
         const r2 = RL_LESSON_RADIUS * RL_LESSON_RADIUS;
         for (const o of this.entities) {
             if (o === e || !o.rl || o.villageId !== v.id || !o.isAlive()) continue;
@@ -231,6 +273,9 @@ export class AISystem {
     }
 
     _removeEntity(entity, index = -1) {
+        if (entity.rl && entity.villageId != null && !entity.isAlive() && entity.age < entity.maxAge) {
+            this._councilDeath(this.villageMap.get(entity.villageId)?.kingdomId);
+        }
         const i = index >= 0 && this.entities[index] === entity ? index : this.entities.indexOf(entity);
         if (i >= 0) this.entities.splice(i, 1);
         if (this.entityMap.get(entity.id) === entity) this.entityMap.delete(entity.id);
@@ -444,6 +489,12 @@ export class AISystem {
             for (const k of Array.from(v.trust.keys())) if (!live.has(k)) v.trust.delete(k);
             for (const k of Array.from(v.bloodFeuds)) if (!live.has(k)) v.bloodFeuds.delete(k);
         }
+        for (const store of [this.treaties, this.wars]) {
+            for (const key of Array.from(store.keys())) {
+                const [kA, kB] = treatyKingdoms(key);
+                if (!live.has(kA) || !live.has(kB)) store.delete(key);
+            }
+        }
     }
 
     /**
@@ -564,6 +615,12 @@ export class AISystem {
                 if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) out.push(`village ${v.id} resource ${k}=${val}`);
             }
         }
+        for (const key of this.treaties.keys()) {
+            if (!treatyKingdoms(key).every((k) => liveKingdoms.has(k))) out.push(`treaty ${key} -> dead kingdom`);
+        }
+        for (const key of this.wars.keys()) {
+            if (!treatyKingdoms(key).every((k) => liveKingdoms.has(k))) out.push(`war ledger ${key} -> dead kingdom`);
+        }
         for (const [cid, camp] of this.campaigns) {
             if (!this.villageMap.has(camp.villageId)) out.push(`campaign ${cid} from missing village ${camp.villageId}`);
             if (!this.villageMap.has(camp.targetVillageId)) out.push(`campaign ${cid} against missing village ${camp.targetVillageId}`);
@@ -583,6 +640,10 @@ export class AISystem {
         this.diplomacyTimer = 0;
         this.vessels = [];
         this.campaigns.clear();
+        this.treaties.clear();
+        this.wars.clear();
+        this.councils.clear();
+        this._councilDeaths.clear();
         this.warfareTimer = 0;
         this._speciesCounts.clear();
         this._buildingSig = null;
@@ -1050,10 +1111,13 @@ export class AISystem {
                         const key = (v.leaderRating ?? 5) >= 7 ? 'event.stateFuneral' : 'event.rulerDied';
                         this.world.logEvent('skull', key, `${v.name}: ${e.name}`, v.centerX, v.centerY);
                         this.audio?.playRoyalFuneral?.();
+                        // Remember the fallen ruler so the election can favour their children.
+                        v.lastLeaderId = e.id;
                         v.leaderId = null;
                     }
                 }
                 if (e.rl && e.villageId !== null && e.age < e.maxAge) this._rlBloodLesson(e);
+                if (e.raceDef.isCivilized) this._recordWarDeath(e);
                 if (e.infected && e.race !== RaceId.ZOMBIE && e.race !== RaceId.DEMON) {
                     newZombies.push({ x: e.x, y: e.y });
                 }
@@ -1111,6 +1175,7 @@ export class AISystem {
                         if (oldHall && !oldHall.ruined) oldHall.takeDamage(oldHall.maxHp + 10);
                         const garrison = conquerors.slice(0, Math.min(4, Math.max(2, Math.floor(conquerors.length * 0.35))));
                         for (const g of garrison) {
+                            g.occupierKingdomId = captor.kingdomId; // the captor's men, told apart from locals by origin
                             g.villageId = v.id;
                             g.campaignId = null;
                             g.homeBuildingId = null;
@@ -1161,7 +1226,7 @@ export class AISystem {
             }
             const curLeader = members.find((m) => m.role === 'leader') || null;
             if (!curLeader && members.length > 0) {
-                v.electNewLeader(members, this.world, v.leaderName !== '');
+                this._electWithClaims(v, members, v.leaderName !== '');
             } else if (curLeader) {
                 v.leaderId = curLeader.id;
                 v.leaderName = curLeader.name;
@@ -1218,17 +1283,15 @@ export class AISystem {
                 v.refreshRulerStatus(v.leaderRating);
 
                 // Royal Assassination / Coup when stability is critically low & ruler is weak!
-                // Coups: the race's temper (aggression) and the most ambitious challenger's coupMult.
-                let coupMult = 1;
-                for (const m of members) {
-                    if (m.id === curLeader?.id) continue;
-                    const cm = m.personality ? PERSONALITY_DEFS[m.personality]?.coupMult : null;
-                    if (cm && cm > coupMult) coupMult = cm;
-                }
-                const coupChance = 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult;
-                if (curLeader && v.leaderRating < 4.5 && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
+                // The government sets the odds and how weak a ruler must be (a warlord falls sooner).
+                const govt = governmentOf(v.government);
+                const coupChance = this._coupChance(v, members, curLeader);
+                if (curLeader && v.leaderRating < govt.coupRating && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
                     const challengers = members.filter((m) => m.id !== curLeader.id && !m.isChild());
-                    challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
+                    // The usurper: martial, ambitious, set on the throne, and no friend of the ruler.
+                    const claim = (m) => m.leaderStats.warfare + m.kills + (m.personality === 'ambitious' ? 4 : 0) +
+                        (m.goal?.kind === 'throne' ? 4 + 4 * m.goal.progress : 0) + Math.max(0, LOYALTY_REBEL - loyaltyOf(m)) / 10;
+                    challengers.sort((a, b) => claim(b) - claim(a));
                     const usurper = challengers[0];
                     if (usurper) {
                         this.world.logEvent('war', 'event.coup', `${v.name}: ${usurper.name} → ${curLeader.name}`);
@@ -1238,6 +1301,7 @@ export class AISystem {
                         curLeader.role = 'soldier';
                         curLeader.caste = 'worker';
                         curLeader.takeDamage(curLeader.maxHp * 0.6);
+                        if (v.governorId === curLeader.id) v.governorId = null; // the captor's governor is overthrown
                         usurper.role = 'leader';
                         usurper.caste = 'leader';
                         v.leaderId = usurper.id;
@@ -1252,40 +1316,14 @@ export class AISystem {
                 if (stab) v.stability = Math.min(100, v.stability + stab);
             }
 
-            // Civil War / Rebellion secession only when stability collapses critically (< 14) & world has room
-            if (v.stability < 14 && members.length >= 12 && this.villages.length < 12 && simRandom() < dt * 0.03) {
-                const rebelSpot = this.findNearestLandTile(v.centerX + (simRandom() < 0.5 ? 12 : -12), v.centerY + (simRandom() < 0.5 ? 10 : -10), 8);
-                if (rebelSpot && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
-                    const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
-                    this._ensureUniqueVillageName(rebelVillage);
-                    rebelVillage.setRelation(v.id, 'war');
-                    v.setRelation(rebelVillage.id, 'war');
-                    const defectors = members.filter((m) => m.role !== 'leader' && m.onVesselId == null).slice(0, 3);
-                    for (const d of defectors) {
-                        const camp = this.getCampaign(d.campaignId);
-                        if (camp) camp.memberIds = camp.memberIds.filter((mid) => mid !== d.id);
-                        d.villageId = rebelVillage.id;
-                        d.homeBuildingId = null;
-                        d.workBuildingId = null;
-                        d.campaignId = null;
-                        d.x = rebelSpot.x + 0.5;
-                        d.y = rebelSpot.y + 0.5;
-                        d.path = [];
-                    }
-                    this.villages.push(rebelVillage);
-                    this.villageMap.set(rebelVillage.id, rebelVillage);
-                    rebelVillage.electNewLeader(defectors, this.world, false);
-                    v.stability = 45;
-                    this.world.logEvent('war', 'event.rebellion', `${v.name} → ${rebelVillage.name}`);
-                }
-            }
+            this._tryRebellion(v, members, dt);
+            // civ-intel T4: the state day (government, treasury, stability, occupation unrest, uprisings).
+            this._stateTick(v, members, dt);
 
-            // Dynamic Military Mobilization: 25% peace -> 42% war -> 50% Blood Feud total war!
-            const inBloodFeud = v.bloodFeuds && v.bloodFeuds.size > 0 && v.isAtWar();
-            // Martial cultures (aggression) keep a bigger standing army in peace (orc 0.3, elf 0.2);
-            // at war every people mobilises alike.
-            const agg = RACES[v.race]?.aggression ?? 0.35;
-            const soldierRatio = inBloodFeud ? 0.50 : (v.isAtWar() ? 0.42 : 0.15 + agg * 0.2);
+            // Dynamic Military Mobilization: 25% peace -> 42% war -> 50% Blood Feud total war! Martial
+            // cultures (aggression) keep a bigger standing army in peace (orc 0.3, elf 0.2); at war every
+            // people mobilises alike; an unpaid army shrinks (see _levyRatio).
+            const soldierRatio = this._levyRatio(v);
             const targetSoldiers = Math.max(1, Math.floor(members.length * soldierRatio));
             let soldierCount = members.filter((m) => m.role === 'soldier').length;
             for (const m of members) {
@@ -1421,20 +1459,11 @@ export class AISystem {
                 }
             }
 
-            // Harbor Trade Routes: peaceful coastal kingdoms exchange gold & food!
+            // Harbor Trade Routes (see _tryHarborTrade)
             v.tradeTimer += dt;
             if (v.tradeTimer >= 18 && v.countActive(BuildingType.HARBOR) > 0) {
                 v.tradeTimer = 0;
-                const partner = this.villages.find((o) => o.id !== v.id && !v.isAtWarWith(o.id) && o.countActive(BuildingType.HARBOR) > 0);
-                if (partner) {
-                    v.resources.gold += 2;
-                    v.resources.food += 4;
-                    partner.resources.gold += 2;
-                    partner.resources.food += 4;
-                    this.vfx?.spawnText?.((v.centerX + 0.5) * this.world.tileSize, v.centerY * this.world.tileSize - 6, '+2g', '#ffd166', 1.1);
-                    this.audio?.playTradeBell?.();
-                    this.world.logEvent('village', 'event.trade', `${v.name} ↔ ${partner.name}`);
-                }
+                this._tryHarborTrade(v);
             }
 
             // v26.0 Realistic City Siege & Capture Progress (0..100%) — replaces impossible members.length <= 2!
@@ -1621,7 +1650,11 @@ export class AISystem {
                 v.festivalSeason = seasonKey;
                 v.addTech(6, this.world);
                 v.resources.food += 4;
-                for (const m of members) m.hp = Math.min(m.maxHp, m.hp + 12);
+                for (const m of members) {
+                    m.hp = Math.min(m.maxHp, m.hp + 12);
+                    if (m.mind) m.mind.joy++; // lifts loyalty at the next mind window (civ-intel T6)
+                }
+                this._shiftStability(v, STAB_FESTIVAL);
                 this.world.logEvent('festival', 'event.festival', `${v.name} (${curSeason})`);
             }
 
@@ -1671,7 +1704,7 @@ export class AISystem {
                             const camp = this.getCampaign(enemy.campaignId);
                             const docBonus = v.activeDefense ? (DEFENSIVE_DOCTRINES[v.activeDefense]?.towerBonus ?? 1) : 1;
                             const dmg = def.attackDamage * (v.techLevel >= 6 ? 1.35 : 1) * docBonus;
-                            enemy.takeDamage(dmg, { fromTower: true, tacticTowerResist: camp?.tactic?.towerResist || 0 });
+                            enemy.takeDamage(dmg, { fromTower: true, tacticTowerResist: camp?.tactic?.towerResist || 0, sourceVillageId: v.id });
                             b.attackCooldown = b.type === BuildingType.TURRET ? 1.15 : 1.4;
                         }
                     }
@@ -1716,7 +1749,10 @@ export class AISystem {
         this.diplomacyTimer += dt;
         if (this.diplomacyTimer >= 10.0) {
             this.diplomacyTimer = 0;
+            this._updateCouncils();
+            this._updateTreaties();
             this._updateDiplomacy();
+            this._updateTreatyProposals();
             this._updateImperialGeopolitics();
         }
         this.familyTimer += dt;
@@ -1736,6 +1772,84 @@ export class AISystem {
             this._runEngineeringAndCaravans();
         }
         this._updateVessels(dt);
+    }
+
+    /**
+     * Odds of a coup in `v` this roll: the race's temper (aggression), the most ambitious challenger's
+     * coupMult, the government's coupMult and (civ-intel T6) its backers — the share of malcontents
+     * (loyalty below LOYALTY_REBEL) among the grown subjects: x0.5 with none, x2 when all are.
+     */
+    _coupChance(v, members, curLeader) {
+        let coupMult = 1;
+        let adults = 0;
+        let malcontents = 0;
+        for (const m of members) {
+            if (m.id === curLeader?.id) continue;
+            const cm = m.personality ? PERSONALITY_DEFS[m.personality]?.coupMult : null;
+            if (cm && cm > coupMult) coupMult = cm;
+            if (m.isChild()) continue;
+            adults++;
+            if (loyaltyOf(m) < LOYALTY_REBEL) malcontents++;
+        }
+        const support = adults > 0 ? malcontents / adults : 0;
+        return 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult * governmentOf(v.government).coupMult * (0.5 + 1.5 * support);
+    }
+
+    /**
+     * Civil War / Rebellion: secession only when stability collapses critically (< 14) & the world has
+     * room (REBELLION_WORLD_CAP villages); the government sets the odds.
+     */
+    _tryRebellion(v, members, dt) {
+        if (v.stability < 14 && members.length >= 12 && this.villages.length < REBELLION_WORLD_CAP &&
+            simRandom() < dt * 0.03 * governmentOf(v.government).rebellionMult) {
+            const rebelSpot = this.findNearestLandTile(v.centerX + (simRandom() < 0.5 ? 12 : -12), v.centerY + (simRandom() < 0.5 ? 10 : -10), 8);
+            // The three least loyal (the most ambitious among equals) lead the secession.
+            const defectors = this._rebelParticipants(v, members, 3);
+            if (rebelSpot && defectors.length > 0 && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
+                const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
+                this._ensureUniqueVillageName(rebelVillage);
+                inheritVillageCulture(rebelVillage.rlCulture, v.rlCulture, v.techLevel);
+                for (const d of defectors) {
+                    const camp = this.getCampaign(d.campaignId);
+                    if (camp) camp.memberIds = camp.memberIds.filter((mid) => mid !== d.id);
+                    d.villageId = rebelVillage.id;
+                    d.homeBuildingId = null;
+                    d.workBuildingId = null;
+                    d.campaignId = null;
+                    d.x = rebelSpot.x + 0.5;
+                    d.y = rebelSpot.y + 0.5;
+                    d.path = [];
+                }
+                this.villages.push(rebelVillage);
+                this.villageMap.set(rebelVillage.id, rebelVillage);
+                // The rebels break with the whole kingdom, not just the town they left.
+                this._setKingdomRelation(rebelVillage.kingdomId, v.kingdomId, 'war');
+                rebelVillage.electNewLeader(defectors, this.world, false);
+                v.stability = 45;
+                this.world.logEvent('war', 'event.rebellion', `${v.name} → ${rebelVillage.name}`);
+            }
+        }
+    }
+
+    /**
+     * Harbor Trade Route: a coastal town ships food to a foreign harbour at peace, which pays in gold
+     * from its own stock (no sale when either side cannot spare it); trade builds trust. True on a sale.
+     */
+    _tryHarborTrade(v) {
+        const partner = this.villages.find((o) => o.kingdomId !== v.kingdomId && !v.isAtWarWith(o.id) && o.countActive(BuildingType.HARBOR) > 0);
+        if (partner && v.resources.food >= HARBOR_TRADE_FOOD + HARBOR_TRADE_FOOD_RESERVE && (partner.resources.gold || 0) >= HARBOR_TRADE_GOLD) {
+            v.resources.food -= HARBOR_TRADE_FOOD;
+            partner.resources.food += HARBOR_TRADE_FOOD;
+            partner.resources.gold -= HARBOR_TRADE_GOLD;
+            v.resources.gold += HARBOR_TRADE_GOLD;
+            this._adjustKingdomTrust(v.kingdomId, partner.kingdomId, HARBOR_TRADE_TRUST);
+            this._adjustKingdomTrust(partner.kingdomId, v.kingdomId, HARBOR_TRADE_TRUST);
+            this.vfx?.spawnText?.((v.centerX + 0.5) * this.world.tileSize, v.centerY * this.world.tileSize - 6, `+${HARBOR_TRADE_GOLD}g`, '#ffd166', 1.1);
+            this.audio?.playTradeBell?.();
+            this.world.logEvent('village', 'event.trade', `${v.name} ↔ ${partner.name}`);
+            return true;
+        }
+        return false;
     }
 
     /** Measures connected water body size (bounded BFS) to detect enclosed inland lakes! */
@@ -1868,8 +1982,8 @@ export class AISystem {
                 if (partner) {
                     v.resources.gold += 3;
                     partner.resources.gold += 3;
-                    v.adjustTrust(partner.kingdomId, 4);
-                    partner.adjustTrust(v.kingdomId, 4);
+                    this._adjustKingdomTrust(v.kingdomId, partner.kingdomId, 4);
+                    this._adjustKingdomTrust(partner.kingdomId, v.kingdomId, 4);
                     this.world.logEvent('trade', 'event.caravan', `${v.name} ↔ ${partner.name}`, v.centerX, v.centerY);
                 }
             }
@@ -2411,7 +2525,7 @@ export class AISystem {
                                 camp.anchorX = shore.x + 0.5;
                                 camp.anchorY = shore.y + 0.5;
                             }
-                            // 3 Naval Bombardment shots covering the landing!
+                            // One naval bombardment shot covers the landing.
                             const enemyCity = this.getVillage(s.targetVillageId);
                             if (enemyCity) {
                                 const bld = enemyCity.buildings.find((b) => b.constructed && !b.ruined);
@@ -2506,13 +2620,30 @@ export class AISystem {
             // A) Match one unmarried adult couple per cycle
             const singles = members.filter((m) => m.canMarry());
             if (singles.length >= 2) {
+                // civ-intel T6: the one closest to `a`'s heart (mutual affinity), not the first single
+                // (ties: the first, of the other gender when there is one). Never close kin.
                 const a = singles[0];
-                const b = singles.find((o) => o.id !== a.id && o.gender !== a.gender) || singles[1];
+                const eligible = singles.filter((o) => o.id !== a.id && !isKin(a, o));
+                let pool = eligible.filter((o) => o.gender !== a.gender);
+                if (pool.length === 0) pool = eligible;
+                let b = pool[0];
+                let bestBond = -1;
+                for (const o of pool) {
+                    const bond = affinityOf(a, o.id) + affinityOf(o, a.id);
+                    if (bond > bestBond) {
+                        bestBond = bond;
+                        b = o;
+                    }
+                }
                 if (b && b.id !== a.id) {
                     a.spouseId = b.id;
                     b.spouseId = a.id;
                     a.spouseName = b.name;
                     b.spouseName = a.name;
+                    addAffinity(a, b.id, AFFINITY_MARRIAGE);
+                    addAffinity(b, a.id, AFFINITY_MARRIAGE);
+                    a._goalAct?.('marry');
+                    b._goalAct?.('marry');
                     this.vfx?.spawnBurst?.(a.x * this.world.tileSize, a.y * this.world.tileSize - 6, 4, {
                         color: '#ff8fab',
                         minSpeed: 6,
@@ -2536,7 +2667,10 @@ export class AISystem {
                     const coupleB = entityById.get(coupleA.spouseId);
                     const cx = Math.max(0.5, Math.min(this.world.width - 0.5, (coupleA.x + coupleB.x) * 0.5));
                     const cy = Math.max(0.5, Math.min(this.world.height - 0.5, (coupleA.y + coupleB.y) * 0.5));
-                    const child = this._registerEntity(new Entity(v.race, cx, cy, v.id));
+                    // A child is of its parents' people (the mother's, else the father's), not of the
+                    // village's: a province that changed hands keeps bearing children of its own race.
+                    const mother = coupleA.gender === 'f' ? coupleA : coupleB.gender === 'f' ? coupleB : coupleA;
+                    const child = this._registerEntity(new Entity(mother.race, cx, cy, v.id));
                     if (!child) continue;
                     v.resources.food = Math.max(0, v.resources.food - 4);
                     child.age = 0;
@@ -2560,6 +2694,11 @@ export class AISystem {
                     }
                     coupleA.childrenCount++;
                     coupleB.childrenCount++;
+                    for (const parent of [coupleA, coupleB]) {
+                        addAffinity(parent, child.id, AFFINITY_KIN);
+                        addAffinity(child, parent.id, AFFINITY_KIN);
+                        parent._goalAct?.('child');
+                    }
                     this.vfx?.spawnBurst?.(cx * this.world.tileSize, cy * this.world.tileSize - 6, 5, {
                         color: '#ffd166',
                         minSpeed: 6,
@@ -2690,10 +2829,13 @@ export class AISystem {
         return best;
     }
 
-    /** Thriving kingdoms launch 10-crew Overseas Galleons OR 5-person Overland Pioneer Convoys (consolidated Great Empires: max 14 cities, 4/empire!). */
-    _tryOverseasColonization() {
-        if (!this.world.laws.expansion || this.villages.length >= 14) return;
-        for (const v of this.villages) {
+    /**
+     * Thriving kingdoms launch 10-crew Overseas Galleons OR 5-person Overland Pioneer Convoys (consolidated Great Empires: max 14 cities, 4/empire!).
+     * `only`: try that town alone (a would-be founder's call, civ-intel T6). True when an expedition set out.
+     */
+    _tryOverseasColonization(only = null) {
+        if (!this.world.laws.expansion || this.villages.length >= 14) return false;
+        for (const v of only ? [only] : this.villages) {
             const sameKingdomCount = this.villages.filter((o) => o.kingdomId === v.kingdomId).length;
             if (sameKingdomCount >= 4) continue;
             if (this.vessels.some((s) => s.villageId === v.id && s.kind === 'expedition')) continue;
@@ -2720,9 +2862,9 @@ export class AISystem {
             if (crossesSea && startWater) {
                 const canSail = v.hasBoats || v.techLevel >= 2 || v.countActive(BuildingType.HARBOR) > 0 || v.countActive(BuildingType.SHIPYARD) > 0;
                 if (!canSail || v.population < 12) continue;
-                const colonists = this.entities
-                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
-                    .slice(0, 10);
+                // civ-intel T6: the would-be founder first, then the least loyal and most restless.
+                const colonists = topBy(this.entities
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null), colonistScore, 10);
                 if (colonists.length < 10) continue;
                 v.resources.wood = Math.max(0, v.resources.wood - 10);
                 v.resources.food = Math.max(0, v.resources.food - 12);
@@ -2734,12 +2876,11 @@ export class AISystem {
                 for (const c of colonists) c.path = [{ x: startWater.x, y: startWater.y }];
                 this.vessels.push(ship);
                 this.world.logEvent('⛵', 'event.expedition', `${v.name}`, target.x, target.y);
-                return;
+                return true;
             } else if (!crossesSea) {
                 // Overland Pioneer Convoy (4-5 citizens march overland to settle empty forests/plains!)
-                const pioneers = this.entities
-                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
-                    .slice(0, 5);
+                const pioneers = topBy(this.entities
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null), colonistScore, 5);
                 if (pioneers.length < 4) continue;
                 const colony = this._settleExpedition({ passengers: pioneers.map((c) => c.id), targetLand: target }, v);
                 // Convoy supplies are only spent once the colony actually exists
@@ -2747,9 +2888,10 @@ export class AISystem {
                     v.resources.wood = Math.max(0, v.resources.wood - 10);
                     v.resources.food = Math.max(0, v.resources.food - 12);
                 }
-                return;
+                return !!colony;
             }
         }
+        return false;
     }
 
     /**
@@ -2835,14 +2977,18 @@ export class AISystem {
         if (!best) return null;
         const home = new Village(race, best.x, best.y, w);
         this._ensureUniqueVillageName(home);
+        // Adults first (they lead the exodus), then the children who come with them.
+        const settlers = [...adults, ...people.filter((e) => e.isChild())].slice(0, DIASPORA_MAX_SETTLERS);
+        // They carry what they learned in the town most of them lived in (their fallen city, or the
+        // foreign town that sheltered the exiles).
+        const mother = this._mostCommonVillage(settlers);
+        if (mother) inheritVillageCulture(home.rlCulture, mother.rlCulture, mother.techLevel);
         for (const other of this.villages) {
             home.setRelation(other.id, 'peace');
             other.setRelation(home.id, 'peace');
         }
         this.villages.push(home);
         this.villageMap.set(home.id, home);
-        // Adults first (they lead the exodus), then the children who come with them.
-        const settlers = [...adults, ...people.filter((e) => e.isChild())].slice(0, DIASPORA_MAX_SETTLERS);
         for (const e of settlers) {
             const camp = e.campaignId != null ? this.campaigns.get(e.campaignId) : null;
             if (camp) camp.memberIds = camp.memberIds.filter((id) => id !== e.id);
@@ -2869,6 +3015,23 @@ export class AISystem {
         return home;
     }
 
+    /** The village most of `people` belong to (first in their order on a tie), or null. */
+    _mostCommonVillage(people) {
+        const count = new Map();
+        let best = null;
+        let bestN = 0;
+        for (const e of people) {
+            if (e.villageId == null) continue;
+            const n = (count.get(e.villageId) || 0) + 1;
+            count.set(e.villageId, n);
+            if (n > bestN) {
+                bestN = n;
+                best = e.villageId;
+            }
+        }
+        return best != null ? this.villageMap.get(best) ?? null : null;
+    }
+
     _settleExpedition(ship, homeVillage) {
         const tgt = ship.targetLand || { x: Math.floor(ship.tx), y: Math.floor(ship.ty) };
         const w = this.world;
@@ -2890,9 +3053,11 @@ export class AISystem {
         colony.bloodFeuds = new Set(homeVillage.bloodFeuds);
         colony.dynastyName = homeVillage.dynastyName;
         colony.taxRate = homeVillage.taxRate;
+        colony.government = homeVillage.government;
         if (Array.isArray(homeVillage.tacticHistory)) colony.tacticHistory = [...homeVillage.tacticHistory];
         if (homeVillage.tacticRecord) colony.tacticRecord = JSON.parse(JSON.stringify(homeVillage.tacticRecord));
         colony.lastTacticId = homeVillage.lastTacticId ?? null;
+        inheritVillageCulture(colony.rlCulture, homeVillage.rlCulture, homeVillage.techLevel);
 
         // Inherit diplomacy of parent kingdom (never self-war!)
         for (const other of this.villages) {
@@ -2917,7 +3082,11 @@ export class AISystem {
         }
         this.villages.push(colony);
         this.villageMap.set(colony.id, colony);
-        if (settlers.length > 0) colony.electNewLeader(settlers, w, false);
+        // civ-intel T6: a settler who set out to found a colony leads it, and has fulfilled its goal.
+        const founders = settlers.filter((e) => e.goal?.kind === 'found_colony');
+        const claims = founders.length > 0 ? new Map(founders.map((e) => [e.id, { bonus: 50 }])) : null;
+        if (settlers.length > 0) colony.electNewLeader(settlers, w, false, claims);
+        for (const e of founders) e._completeGoal(this, colony);
         this.audio?.playVillageFounded?.();
         this.vfx?.spawnPillar?.((tgt.x + 0.5) * w.tileSize, (tgt.y + 0.5) * w.tileSize, colony.color || '#ffd166', 18, 1.1);
         this.world.logEvent('🚩', 'event.colonize', `${homeVillage.kingdomName} → ${colony.name}`, tgt.x, tgt.y);
@@ -2944,8 +3113,11 @@ export class AISystem {
         v.doctrine = lord.doctrine;
     }
 
+    /** Sets every village pair of kingdoms kA and kB to `status`; a war opens the pair's war ledger, a peace closes it. */
     _setKingdomRelation(kA, kB, status) {
         if (kA === kB) return;
+        if (status === 'war') this._warLedger(kA, kB);
+        else this.wars.delete(treatyKey(kA, kB));
         for (const va of this.villages) {
             if (va.kingdomId !== kA) continue;
             for (const vb of this.villages) {
@@ -2983,44 +3155,36 @@ export class AISystem {
         return false;
     }
 
-    /** v24.0 Imperial Geopolitics: saturated empires pursue Peaceful Confederation OR Targeted Imperial Conquest! */
+    /**
+     * v24.0 Imperial Geopolitics (diplomacy cadence): realms at war count the war's length, buy peace
+     * early when outmatched (_tryBuyPeace) and weigh peace terms (_evaluatePeace, diplomacy.js);
+     * saturated empires pursue a peaceful confederation, and any realm may declare a war of interest
+     * on its best target (_considerWar: power, gain and distance, era-gated).
+     */
     _updateImperialGeopolitics() {
         if (!this.world.laws.diplomacy || this.villages.length < 2) return;
         for (const v of this.villages) {
-            if (v.isAtWar()) {
-                v.warTimer = (v.warTimer || 0) + 10;
-                // A realm facing a bigger enemy buys peace: trade-first realms (humans) early and at
-                // the base price, other non-hegemons later and dearer.
-                const trader = Boolean(raceCulture(v.race)?.tradeFirst);
-                const terms = trader ? { after: TRIBUTE_AFTER_SECONDS, priceMult: 1 } : TRIBUTE_TERMS[v.doctrine];
-                if (terms && v.warTimer >= terms.after && this._tryBuyPeace(v, terms.priceMult)) continue;
-                // War Exhaustion: NEVER auto-peace Blood-Feud or Blood-Hegemon empires unless collapsing (pop < 8)!
-                if (v.warTimer >= 100) {
-                    for (const other of this.villages) {
-                        if (!v.isAtWarWith(other.id)) continue;
-                        const isBloodFeud = v.bloodFeuds?.has(other.kingdomId) || other.bloodFeuds?.has(v.kingdomId);
-                        const refusesPeace = (isBloodFeud || v.doctrine === 'blood_hegemon' || other.doctrine === 'blood_hegemon') && v.population >= 8 && other.population >= 8;
-                        if (refusesPeace && simRandom() < 0.82) {
-                            this.world.logEvent('war', 'event.peaceRejected', `${v.kingdomName} ✕ ${other.kingdomName}`, v.centerX, v.centerY);
-                            v.warTimer = 50;
-                            continue;
-                        }
-                        this._setKingdomRelation(v.kingdomId, other.kingdomId, 'peace');
-                        v.adjustTrust(other.kingdomId, 30);
-                        other.adjustTrust(v.kingdomId, 30);
-                        this.world.logEvent('peace', 'event.peace', `${v.kingdomName} ↔ ${other.kingdomName}`, v.centerX, v.centerY);
-                        v.warTimer = 0;
-                        v.warTargetVillageId = null;
-                    }
-                }
-                continue;
-            }
+            if (!v.isAtWar()) continue;
+            v.warTimer = (v.warTimer || 0) + 10;
+            // A realm facing a bigger enemy buys peace: trade-first realms (humans) early and at
+            // the base price, other non-hegemons later and dearer.
+            const trader = Boolean(raceCulture(v.race)?.tradeFirst);
+            const terms = trader ? { after: TRIBUTE_AFTER_SECONDS, priceMult: 1 } : TRIBUTE_TERMS[v.doctrine];
+            if (terms && v.warTimer >= terms.after) this._tryBuyPeace(v, terms.priceMult);
+        }
+        // Exhaustion against war score: the loser offers terms, the winner takes them or fights on.
+        this._evaluatePeace();
+
+        for (const v of this.villages) {
+            if (v.isAtWar()) continue;
             v.warTimer = 0;
 
             if (v.techLevel < 2 || v.population < 16) continue;
-            if (v.doctrine !== 'blood_hegemon' && !v.isBorderSaturated(this.world)) continue;
+            const saturated = v.isBorderSaturated(this.world);
+            // Diplomats only look abroad once their borders are full.
+            if (v.doctrine === 'diplomatic' && !saturated) continue;
 
-            // Find nearest foreign city-state/village
+            // Nearest foreign city-state/village (confederation partner, a hegemon's first grudge)
             let nearest = null;
             let bestDist = Infinity;
             for (const o of this.villages) {
@@ -3035,13 +3199,13 @@ export class AISystem {
 
             // Blood Hegemons actively erode trust with foreign neighbors
             if (v.doctrine === 'blood_hegemon') {
-                v.adjustTrust(nearest.kingdomId, -10);
-                nearest.adjustTrust(v.kingdomId, -10);
+                this._adjustKingdomTrust(v.kingdomId, nearest.kingdomId, -10);
+                this._adjustKingdomTrust(nearest.kingdomId, v.kingdomId, -10);
             }
 
-            const tier = v.getRelationTier(nearest.kingdomId);
             // Path A: Peaceful Confederation if deeply allied & >= 2.2x stronger (never for blood_hegemon!)
-            if (v.doctrine !== 'blood_hegemon' && tier === 'allied' && v.population >= Math.max(20, nearest.population * 2.2)) {
+            const tier = this._kingdomTier(v.kingdomId, nearest.kingdomId);
+            if (saturated && v.doctrine !== 'blood_hegemon' && tier === 'allied' && v.population >= Math.max(20, nearest.population * 2.2)) {
                 const oldName = nearest.kingdomName;
                 nearest.kingdomId = v.kingdomId;
                 nearest.kingdomName = v.kingdomName;
@@ -3052,24 +3216,26 @@ export class AISystem {
                 this.world.logEvent('crown', 'event.confederation', `${oldName} → ${v.kingdomName}`, nearest.centerX, nearest.centerY);
                 return;
             }
-            // Path B: Targeted Imperial War & Blood Feud! Diplomats and trade-first realms only march
-            // on a declared rival; the odds scale with the race's aggression and a pacifist ruler's warChanceMult.
-            const truce = (v.truces?.get(nearest.kingdomId) ?? -1) > this.aiTick;
-            const dovish = v.doctrine === 'diplomatic' || Boolean(raceCulture(v.race)?.tradeFirst);
-            const hostileTrigger = !truce && (v.doctrine === 'blood_hegemon' || tier === 'rival' || (!dovish && v.getTrust(nearest.kingdomId) <= -15));
-            const baseWar = v.doctrine === 'blood_hegemon' ? 0.72 : (v.doctrine === 'diplomatic' ? 0.22 : 0.45);
-            if (hostileTrigger && simRandom() < baseWar * (0.5 + (RACES[v.race]?.aggression ?? 0.35)) * this._warChanceMult(v) * this._allianceDeterrence(v, nearest)) {
-                v.warTargetVillageId = nearest.id;
-                nearest.warTargetVillageId = v.id;
-                v.adjustTrust(nearest.kingdomId, -50);
-                nearest.adjustTrust(v.kingdomId, -50);
-                if (v.doctrine === 'blood_hegemon' || v.getTrust(nearest.kingdomId) <= -70 || (v.race === 'orc' && nearest.race === 'elf') || (v.race === 'elf' && nearest.race === 'orc')) {
-                    v.bloodFeuds.add(nearest.kingdomId);
-                    nearest.bloodFeuds.add(v.kingdomId);
+            // Path B: a war of interest on the best target (gain x win odds over distance), and a blood
+            // feud when the aggressor is a hegemon, the grudge runs deep, or orcs and elves meet.
+            const pick = this._considerWar(v, saturated);
+            if (pick) {
+                const target = pick.target;
+                // A realm that marches on a treaty partner breaks its word first (treaties.js).
+                if (pick.betray) this._breakTreaties(v.kingdomId, target.kingdomId);
+                v.warTargetVillageId = target.id;
+                target.warTargetVillageId = v.id;
+                this._adjustKingdomTrust(v.kingdomId, target.kingdomId, -50);
+                this._adjustKingdomTrust(target.kingdomId, v.kingdomId, -50);
+                if (v.doctrine === 'blood_hegemon' || this._kingdomTrust(v.kingdomId, target.kingdomId) <= -70 || (v.race === 'orc' && target.race === 'elf') || (v.race === 'elf' && target.race === 'orc')) {
+                    v.bloodFeuds.add(target.kingdomId);
+                    target.bloodFeuds.add(v.kingdomId);
                 }
-                this._setKingdomRelation(v.kingdomId, nearest.kingdomId, 'war');
+                this._setKingdomRelation(v.kingdomId, target.kingdomId, 'war');
                 this.audio?.playWarHorn?.();
-                this.world.logEvent('war', 'event.mobilize', `${v.kingdomName} → ${nearest.name}`, nearest.centerX, nearest.centerY);
+                this.world.logEvent('war', WAR_REASON_EVENTS[pick.reason] ?? 'event.mobilize', `${v.kingdomName} → ${target.name} (${target.kingdomName})`, target.centerX, target.centerY);
+                // The target's defensive allies and overlord answer the call to arms.
+                this._callToArms(target.kingdomId, v.kingdomId);
                 return;
             }
         }
@@ -3082,9 +3248,13 @@ export class AISystem {
         return n;
     }
 
-    /** True when `o` stands with `v` against an aggressor: allied, or trade partners where either is a trade-first realm. */
+    /**
+     * True when `o` stands with `v` against an aggressor: a defensive alliance or v's overlord (treaties.js),
+     * allied trust, or trade partners where either is a trade-first realm.
+     */
     _isCoalitionPartner(v, o) {
-        const tier = v.getRelationTier(o.kingdomId);
+        if (this._treaty(v.kingdomId, o.kingdomId, 'alliance') || this._overlordOf(v.kingdomId) === o.kingdomId) return true;
+        const tier = this._kingdomTier(v.kingdomId, o.kingdomId);
         if (tier === 'allied') return true;
         return tier === 'trade_pact' && Boolean(raceCulture(v.race)?.tradeFirst || raceCulture(o.race)?.tradeFirst);
     }
@@ -3107,53 +3277,181 @@ export class AISystem {
     }
 
     /**
+     * The tribute `v` would pay for peace (`priceMult` times the base price, which grows with its
+     * kingdom's population): { price, pay } in TRIBUTE_GOODS it can spare, or null when it cannot.
+     */
+    _tributeBill(v, priceMult = 1) {
+        const r = v.resources;
+        const price = Math.round((TRIBUTE_BASE + this._kingdomPopulation(v.kingdomId) * TRIBUTE_PER_OWN_HEAD) * priceMult);
+        // Paid in gold (the treasury first), then iron, then the food it can spare (3 per head kept), then stone.
+        const spare = { gold: (r.gold || 0) + Math.max(0, v.treasury || 0), iron: r.iron || 0, food: Math.max(0, (r.food || 0) - v.population * 3), stone: r.stone || 0 };
+        const pay = {};
+        let left = price;
+        for (const k of TRIBUTE_GOODS) {
+            const n = Math.min(spare[k], left);
+            if (n > 0) pay[k] = n;
+            left -= n;
+        }
+        return left > 0 ? null : { price, pay };
+    }
+
+    /** Moves a tribute bill from `payer` (its gold from the treasury first) to `payee`. */
+    _payTribute(payer, payee, bill) {
+        for (const [k, n] of Object.entries(bill.pay)) {
+            let fromStock = n;
+            if (k === 'gold') {
+                const fromTreasury = Math.min(Math.max(0, payer.treasury || 0), n);
+                payer.treasury = (payer.treasury || 0) - fromTreasury;
+                fromStock -= fromTreasury;
+            }
+            payer.resources[k] -= fromStock;
+            payee.resources[k] = (payee.resources[k] || 0) + n;
+        }
+    }
+
+    /**
      * A village at war offers each enemy kingdom that outnumbers its own tribute (TRIBUTE_GOODS it
      * can spare; `priceMult` times the base price) for peace and a truce. Hegemons and blood feuds
      * take it less often. True when peace was bought.
      */
     _tryBuyPeace(v, priceMult = 1) {
-        const r = v.resources;
         const ownPop = this._kingdomPopulation(v.kingdomId);
         for (const other of this.villages) {
             if (other.kingdomId === v.kingdomId || !v.isAtWarWith(other.id)) continue;
             if (this._kingdomPopulation(other.kingdomId) < ownPop) continue;
-            const price = Math.round((TRIBUTE_BASE + ownPop * TRIBUTE_PER_OWN_HEAD) * priceMult);
-            // Paid in gold, then iron, then the food it can spare (3 per head kept), then stone.
-            const spare = { gold: r.gold || 0, iron: r.iron || 0, food: Math.max(0, (r.food || 0) - v.population * 3), stone: r.stone || 0 };
-            const pay = {};
-            let left = price;
-            for (const k of TRIBUTE_GOODS) {
-                const n = Math.min(spare[k], left);
-                if (n > 0) pay[k] = n;
-                left -= n;
-            }
-            if (left > 0) continue;
+            const bill = this._tributeBill(v, priceMult);
+            if (!bill) continue;
             const feud = v.bloodFeuds?.has(other.kingdomId) || other.bloodFeuds?.has(v.kingdomId);
             const accept = feud ? 0.25 : (other.doctrine === 'blood_hegemon' ? 0.35 : 0.7);
             if (simRandom() >= accept) continue;
-            for (const [k, n] of Object.entries(pay)) {
-                r[k] -= n;
-                other.resources[k] = (other.resources[k] || 0) + n;
-            }
-            this._signTruce(v.kingdomId, other.kingdomId, this.aiTick + TRUCE_TICKS);
+            this._payTribute(v, other, bill);
+            this._signTruce(v.kingdomId, other.kingdomId, this._truceTicks(v.kingdomId, other.kingdomId), { tributeFrom: v.kingdomId, tributeTo: other.kingdomId, priceMult });
             v.warTimer = 0;
-            this.world.logEvent('☮', 'event.tribute', `${v.kingdomName} → ${other.kingdomName} (${price})`, v.centerX, v.centerY);
+            this.world.logEvent('☮', 'event.tribute', `${v.kingdomName} → ${other.kingdomName} (${bill.price})`, v.centerX, v.centerY);
             return true;
         }
         return false;
     }
 
-    /** Sets peace and a truce until `until` (ticks) between two kingdoms; grudges are reset to at least neutral. */
-    _signTruce(kA, kB, until) {
+    /** True while a truce between kingdoms kA and kB holds. Kept for the tests (the sim reads _bindingTreaty). */
+    _hasTruce(kA, kB) {
+        const t = this.treaties.get(treatyKey(kA, kB));
+        return Boolean(t && t.type === 'truce' && t.until > this.aiTick);
+    }
+
+    /**
+     * Makes peace between two kingdoms with a truce of `ticks` (default: by era, _truceTicks; neither
+     * may declare war on the other meanwhile); grudges are reset to at least neutral and the war
+     * ledger is closed. `terms` record the peace ({ kind: white | tribute | cession }); a tribute
+     * truce names its tribute ({ tributeFrom, tributeTo, priceMult } and, paid yearly, { yearlyMult,
+     * paymentsLeft, nextPayment }) so it can be paid, and — bought mid-war, without a `kind` —
+     * renewed (see _updateTreaties).
+     */
+    _signTruce(kA, kB, ticks = null, terms = null) {
+        if (kA === kB) return;
+        ticks ??= this._truceTicks(kA, kB);
         this._setKingdomRelation(kA, kB, 'peace');
+        // A truce still running keeps its start, end (if later) and tribute terms.
+        const key = treatyKey(kA, kB);
+        this.wars.delete(key);
+        const prev = this.treaties.get(key);
+        const live = prev && prev.until > this.aiTick ? prev : null;
+        this.treaties.set(key, {
+            type: 'truce',
+            since: live ? live.since : this.aiTick,
+            until: Math.max(this.aiTick + ticks, live ? live.until : 0),
+            terms: terms ?? live?.terms ?? null,
+        });
+        for (const [x, y] of [[kA, kB], [kB, kA]]) {
+            const tr = this._kingdomTrust(x, y);
+            if (tr < 0) this._adjustKingdomTrust(x, y, -tr);
+        }
         for (const a of this.villages) {
             if (a.kingdomId !== kA && a.kingdomId !== kB) continue;
             const foe = a.kingdomId === kA ? kB : kA;
-            (a.truces ||= new Map()).set(foe, until);
-            if (a.getTrust(foe) < 0) a.adjustTrust(foe, -a.getTrust(foe));
             const tgt = a.warTargetVillageId != null ? this.villageMap.get(a.warTargetVillageId) : null;
             if (tgt && tgt.kingdomId === foe) a.warTargetVillageId = null;
         }
+        // Allies called to arms for either side make peace with the other too.
+        this._endAlliedWars(kA, kB);
+    }
+
+    /**
+     * Treaty upkeep (diplomacy cadence): yearly tribute instalments come due (a payer that cannot pay
+     * defaults and the truce ends); a blood feud ends once a truce has held FEUD_HEAL_TICKS; treaties
+     * whose time is up end. A truce bought with tribute mid-war (_tryBuyPeace: terms without a `kind`)
+     * is renewed instead while the payer can still afford the same tribute and the payee still
+     * outnumbers it: the tributary keeps paying, so its overlord has no cause to march the moment the
+     * truce runs out. Peace-treaty tribute (_concludePeace: terms with a `kind`) is one-off or yearly
+     * for N years as agreed, and ends with its truce. Every other treaty type is kept by _treatyUpkeep
+     * (treaties.js).
+     */
+    _updateTreaties() {
+        for (const [key, t] of Array.from(this.treaties.entries())) {
+            if (!this.treaties.has(key)) continue;
+            if (t.type !== 'truce') {
+                this._treatyUpkeep(key, t);
+                continue;
+            }
+            const [kA, kB] = treatyKingdoms(key);
+            if (t.until > this.aiTick) {
+                this._payYearlyTribute(key, t);
+                if (this.treaties.has(key)) this._healFeud(kA, kB, t);
+                continue;
+            }
+            this._healFeud(kA, kB, t);
+            const terms = t.terms?.kind == null ? t.terms : null;
+            const payer = terms?.tributeFrom != null ? this._kingdomLead(terms.tributeFrom) : null;
+            const payee = terms?.tributeTo != null ? this._kingdomLead(terms.tributeTo) : null;
+            if (payer && payee && this._kingdomPopulation(payee.kingdomId) >= this._kingdomPopulation(payer.kingdomId)) {
+                const bill = this._tributeBill(payer, terms.priceMult ?? 1);
+                if (bill) {
+                    this._payTribute(payer, payee, bill);
+                    t.until = this.aiTick + this._truceTicks(kA, kB);
+                    this.world.logEvent('☮', 'event.tribute', `${payer.kingdomName} → ${payee.kingdomName} (${bill.price})`, payer.centerX, payer.centerY);
+                    continue;
+                }
+            }
+            this._endTreaty(key, 'expired');
+        }
+    }
+
+    /**
+     * The village that speaks for a kingdom: its founding village, else its first own town (not an
+     * occupied province), else its first village.
+     */
+    _kingdomLead(kingdomId) {
+        const founder = this.villageMap.get(kingdomId);
+        if (founder && founder.kingdomId === kingdomId) return founder;
+        let first = null;
+        for (const v of this.villages) {
+            if (v.kingdomId !== kingdomId) continue;
+            if (v.formerKingdomId == null) return v;
+            first ??= v;
+        }
+        return first;
+    }
+
+    /** Kingdom kA's trust toward kingdom kB (every village of a kingdom holds the same value). */
+    _kingdomTrust(kA, kB) {
+        if (kA === kB) return 100;
+        return this._kingdomLead(kA)?.getTrust(kB) ?? 0;
+    }
+
+    /** Relation tier of kingdom kA toward kingdom kB (see trustTier). */
+    _kingdomTier(kA, kB) {
+        return kA === kB ? 'allied' : trustTier(this._kingdomTrust(kA, kB));
+    }
+
+    /**
+     * Moves kingdom kA's trust toward kingdom kB by `delta` on every village of kA, so colonies and
+     * provinces never keep a stale copy. Returns the new value.
+     */
+    _adjustKingdomTrust(kA, kB, delta) {
+        if (kA === kB) return 100;
+        const next = Math.max(-100, Math.min(100, this._kingdomTrust(kA, kB) + delta));
+        for (const v of this.villages) if (v.kingdomId === kA) v.trust.set(kB, next);
+        return next;
     }
 
     /** War appetite of a village's ruler: a pacifist's warChanceMult (else 1). */
@@ -3162,12 +3460,21 @@ export class AISystem {
         return (leader?.personality ? PERSONALITY_DEFS[leader.personality]?.warChanceMult : null) ?? 1;
     }
 
+    /** Kingdoms with a village within CRISIS_PACT_RADIUS tiles of a living boss monster. */
+    _kingdomsNearBoss() {
+        const out = new Set();
+        const bosses = this.entities.filter((e) => e.isAlive() && BOSS_RACES.has(e.race));
+        if (bosses.length === 0) return out;
+        for (const v of this.villages) {
+            if (bosses.some((m) => dist(v.centerX + 0.5, v.centerY + 0.5, m.x, m.y) <= CRISIS_PACT_RADIUS)) out.add(v.kingdomId);
+        }
+        return out;
+    }
+
     _updateDiplomacy() {
         if (!this.world.laws.diplomacy || this.villages.length < 2) return;
         const aggMult = this.world.currentAge?.aggMult ?? 1.0;
-        const hasBossThreat = this.entities.some((e) =>
-            e.isAlive() && (e.race === RaceId.DRAGON || e.race === RaceId.KRAKEN || e.race === RaceId.CRABZILLA)
-        );
+        const threatened = this._kingdomsNearBoss();
 
         // Build one representative per distinct kingdom so diplomacy operates at kingdom scale
         const kingdoms = new Map();
@@ -3183,17 +3490,11 @@ export class AISystem {
                 const a = kList[i];
                 const b = kList[j];
 
-                // Same kingdom is always at peace (rebelled villages have a DIFFERENT kingdomId -> civil wars persist!)
-                if (a.kingdomId === b.kingdomId) {
-                    this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
-                    continue;
-                }
-
-                // Crisis Pact solidarity when a mythic boss threatens the realm
-                if (hasBossThreat && a.isAtWarWith(b.id)) {
-                    a.adjustTrust(b.kingdomId, 18);
-                    b.adjustTrust(a.kingdomId, 18);
-                    this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
+                // Crisis Pact: two warring kingdoms both menaced by a mythic boss make peace (with a truce).
+                if (a.isAtWarWith(b.id) && threatened.has(a.kingdomId) && threatened.has(b.kingdomId)) {
+                    this._adjustKingdomTrust(a.kingdomId, b.kingdomId, 18);
+                    this._adjustKingdomTrust(b.kingdomId, a.kingdomId, 18);
+                    this._signTruce(a.kingdomId, b.kingdomId);
                     this.audio?.playPeaceTreaty?.();
                     this.world.logEvent('☮', 'event.crisisPact', `${a.kingdomName} ↔ ${b.kingdomName}`);
                     continue;
@@ -3213,11 +3514,14 @@ export class AISystem {
                 const raceTemper = ((RACES[a.race]?.aggression ?? 0.35) + (RACES[b.race]?.aggression ?? 0.35) - 0.6) * 0.2;
                 const envoys = (a.doctrine === 'diplomatic' ? 0.05 : 0) + (b.doctrine === 'diplomatic' ? 0.05 : 0);
                 const successChance = Math.max(0.18, Math.min(0.85, 0.48 + (dipScore + loreBonus) * 0.008 - (aggMult - 1) * 0.15 - raceTemper + envoys));
-                const prevTier = a.getRelationTier(b.kingdomId);
+                const prevTier = this._kingdomTier(a.kingdomId, b.kingdomId);
+                // A war-tier grudge between realms at peace (e.g. a hegemon fuming at a tributary) is
+                // not a war: envoys then only mend trust, they neither make nor refuse a peace.
+                const atWar = a.isAtWarWith(b.id);
 
                 if (simRandom() < successChance) {
                     const isBloodFeud = a.bloodFeuds?.has(b.kingdomId) || b.bloodFeuds?.has(a.kingdomId);
-                    const activeSiege = prevTier === 'war' && (
+                    const activeSiege = atWar && (
                         (a.captureProgress || 0) > 2 || (b.captureProgress || 0) > 2 ||
                         Array.from(this.campaigns.values()).some((c) =>
                             (c.phase === 'staging' || c.phase === 'assaulting' || c.phase === 'marching' || c.phase === 'naval') &&
@@ -3226,44 +3530,53 @@ export class AISystem {
                         )
                     );
                     if (activeSiege) continue;
-                    const refusesPeace = prevTier === 'war' && (isBloodFeud || a.doctrine === 'blood_hegemon' || b.doctrine === 'blood_hegemon') && a.population >= 8 && b.population >= 8;
+                    const refusesPeace = atWar && prevTier === 'war' && (isBloodFeud || a.doctrine === 'blood_hegemon' || b.doctrine === 'blood_hegemon') && a.population >= 8 && b.population >= 8;
                     if (refusesPeace && simRandom() < 0.82) {
                         this.world.logEvent('war', 'event.peaceRejected', `${a.kingdomName} ✕ ${b.kingdomName}`, a.centerX, a.centerY);
                         continue;
                     }
                     const delta = 12 + Math.floor(simRandom() * 14);
-                    a.adjustTrust(b.kingdomId, delta);
-                    b.adjustTrust(a.kingdomId, delta);
-                    const tier = a.getRelationTier(b.kingdomId);
-                    if (prevTier === 'war' && tier !== 'war') {
+                    this._adjustKingdomTrust(a.kingdomId, b.kingdomId, delta);
+                    this._adjustKingdomTrust(b.kingdomId, a.kingdomId, delta);
+                    const tier = this._kingdomTier(a.kingdomId, b.kingdomId);
+                    if (atWar && prevTier === 'war' && tier !== 'war') {
                         // Ensure newly signed peace treaty grants baseline cooperation trust (>= 12) for mutual aid!
-                        if (a.getTrust(b.kingdomId) < 12) a.adjustTrust(b.kingdomId, 12 - a.getTrust(b.kingdomId));
-                        if (b.getTrust(a.kingdomId) < 12) b.adjustTrust(a.kingdomId, 12 - b.getTrust(a.kingdomId));
-                        this._setKingdomRelation(a.kingdomId, b.kingdomId, 'peace');
+                        for (const [x, y] of [[a.kingdomId, b.kingdomId], [b.kingdomId, a.kingdomId]]) {
+                            const tr = this._kingdomTrust(x, y);
+                            if (tr < 12) this._adjustKingdomTrust(x, y, 12 - tr);
+                        }
+                        this._signTruce(a.kingdomId, b.kingdomId);
                         this.audio?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
                     } else if (tier === 'trade_pact' && prevTier === 'trade_pact' && simRandom() < 0.28) {
-                        // Royal Marriage cements a trade pact into a deep bloodline alliance!
-                        a.adjustTrust(b.kingdomId, 25);
-                        b.adjustTrust(a.kingdomId, 25);
-                        this.audio?.playPeaceTreaty?.();
-                        this.world.logEvent('👑', 'event.royalMarriage', `${a.kingdomName} ♥ ${b.kingdomName}`);
+                        // Envoys exchange gifts: a trade pact deepens toward friendship. (Royal marriages
+                        // are real treaties from the fourth era: treaties.js.)
+                        this._adjustKingdomTrust(a.kingdomId, b.kingdomId, 25);
+                        this._adjustKingdomTrust(b.kingdomId, a.kingdomId, 25);
                     } else if (tier === 'trade_pact' || tier === 'allied') {
                         this._executeSpecialtyBarter(a, b);
                     }
                 } else {
-                    // Pacifist rulers let grievances slide (warChanceMult).
-                    const drop = -Math.round((12 + Math.floor(simRandom() * 16)) * (this._warChanceMult(a) + this._warChanceMult(b)) * 0.5);
-                    a.adjustTrust(b.kingdomId, drop);
-                    b.adjustTrust(a.kingdomId, drop);
-                    const tier = a.getRelationTier(b.kingdomId);
-                    const truce = (a.truces?.get(b.kingdomId) ?? -1) > this.aiTick || (b.truces?.get(a.kingdomId) ?? -1) > this.aiTick;
+                    // Pacifist rulers let grievances slide (warChanceMult); allies and in-laws by half.
+                    const bonded = this._treaty(a.kingdomId, b.kingdomId, 'alliance') || this._treaty(a.kingdomId, b.kingdomId, 'marriage');
+                    const drop = -Math.round((12 + Math.floor(simRandom() * 16)) * (this._warChanceMult(a) + this._warChanceMult(b)) * 0.5 * (bonded ? 0.5 : 1));
+                    this._adjustKingdomTrust(a.kingdomId, b.kingdomId, drop);
+                    this._adjustKingdomTrust(b.kingdomId, a.kingdomId, drop);
+                    const tier = this._kingdomTier(a.kingdomId, b.kingdomId);
+                    // A truce or any treaty that bars war holds; a vassal declares no war.
+                    const barred = Boolean(this._bindingTreaty(a.kingdomId, b.kingdomId)) ||
+                        this._overlordOf(a.kingdomId) != null || this._overlordOf(b.kingdomId) != null;
                     // A coalition behind the weaker side keeps a feud cold (ALLIANCE_DETERRENCE odds of war).
-                    if (tier === 'war' && prevTier !== 'war' && !truce &&
+                    // From the fifth era a realm already at war does not open a second front.
+                    const secondFront = (a.techLevel >= 5 && a.isAtWar()) || (b.techLevel >= 5 && b.isAtWar());
+                    if (tier === 'war' && prevTier !== 'war' && !barred && !secondFront &&
                         simRandom() < Math.min(this._allianceDeterrence(a, b), this._allianceDeterrence(b, a))) {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
                         this.audio?.playWarHorn?.();
                         this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
+                        // A falling-out: the weaker realm is the one defending, and calls its allies.
+                        const aWeaker = this._kingdomPower(a.kingdomId) < this._kingdomPower(b.kingdomId);
+                        this._callToArms(aWeaker ? a.kingdomId : b.kingdomId, aWeaker ? b.kingdomId : a.kingdomId);
                     }
                 }
             }
@@ -3483,7 +3796,7 @@ export class AISystem {
     _placeConquerorStructures(owner, anchorX, anchorY, types) {
         const placed = [];
         for (const bt of types) {
-            const f = owner.buildings.length >= 0 ? getFootprint({ type: bt }) : { w: 2, h: 2 };
+            const f = getFootprint({ type: bt });
             let done = false;
             for (let r = 0; r <= 7 && !done; r++) {
                 for (let dy = -r; dy <= r && !done; dy++) {
@@ -3511,17 +3824,32 @@ export class AISystem {
      *   destroys Tribe B's Town Hall, and stamps Tribe A blueprints on the annexed land.
      * - Distant/Overseas Province: converts v.race to Tribe A and erects a new Tribe A Town Hall blueprint.
      */
-    _conquerVillage(v, captor, members = []) {
+    /**
+     * `captor` takes village `v`: annexed into captor when their borders touch, else a province of
+     * captor's kingdom. `opts.cession` (a town ceded by treaty, see diplomacy.js) has no combat side
+     * effects: no spoils, no demolition or explosions, no conqueror outposts, no conquest event, and
+     * it is not a town lost in the war ledger; a province keeps its town hall.
+     */
+    _conquerVillage(v, captor, members = [], opts = {}) {
+        const cession = Boolean(opts.cession);
         const prevKingdomName = v.kingdomName;
+        const prevKingdomId = v.kingdomId;
         const prevRace = v.race;
+        if (!cession) this._recordWarConquest(v.kingdomId, captor.kingdomId);
+        // The losing kingdom is shaken (civ-intel T4 stability).
+        if (prevKingdomId !== captor.kingdomId) this._townLost(prevKingdomId, cession ? STAB_TOWN_CEDED : STAB_TOWN_LOST, v);
 
-        // 1. Demolish Tribe B's Town Hall (release footprint & scrub any entity references to it)
+        const isDirectAnnex = this._bordersTouchOrNear(captor, v, 28) &&
+            this.villageMap.has(v.id) && this.villageMap.has(captor.id) && captor.id !== v.id;
+
+        // 1. Demolish Tribe B's Town Hall (release footprint & scrub any entity references to it).
+        // A ceded province keeps its hall; a ceded town merged into its new master gives it up quietly.
         const oldHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL) || null;
         let oldHallAnchor = oldHall ? { x: oldHall.x, y: oldHall.y } : { x: Math.max(0, v.centerX - 1), y: Math.max(0, v.centerY - 1) };
-        if (oldHall) {
+        if (oldHall && (!cession || isDirectAnnex)) {
             const hc = buildingCenter(oldHall);
             releaseFootprint(this.world, oldHall);
-            this.vfx?.spawnExplosion?.(hc.x * this.world.tileSize, hc.y * this.world.tileSize, 0.95);
+            if (!cession) this.vfx?.spawnExplosion?.(hc.x * this.world.tileSize, hc.y * this.world.tileSize, 0.95);
             v.buildings = v.buildings.filter((b) => b.id !== oldHall.id);
             for (const e of this.entities) {
                 if (e.homeBuildingId === oldHall.id) e.homeBuildingId = null;
@@ -3530,25 +3858,24 @@ export class AISystem {
         }
 
         // 2. Spoils of conquest for victorious empire
-        const pillageBonus = captor.activeTactic === 'orc_pillage' ? 1.8 : 1.0;
-        captor.resources.gold += Math.round(35 * pillageBonus);
-        captor.resources.stone += 30;
-        captor.resources.wood += 25;
-        captor.addTech(15, this.world);
-        captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
+        if (!cession) {
+            const pillageBonus = captor.activeTactic === 'orc_pillage' ? 1.8 : 1.0;
+            captor.resources.gold += Math.round(35 * pillageBonus);
+            captor.resources.stone += 30;
+            captor.resources.wood += 25;
+            captor.addTech(15, this.world);
+            captor.stability = Math.min(100, (captor.stability ?? 75) + 12);
+        }
         if (captor.warTargetVillageId === v.id) captor.warTargetVillageId = null;
 
         // Disband campaigns aimed at or launched by this conquered city (a conquest is a win for the
         // conquering kingdom's waves: they remember the tactic that took the city).
         for (const [cid, camp] of Array.from(this.campaigns.entries())) {
             if (camp.targetVillageId === v.id || camp.villageId === v.id) {
-                const won = camp.targetVillageId === v.id && this.villageMap.get(camp.villageId)?.kingdomId === captor.kingdomId;
+                const won = !cession && camp.targetVillageId === v.id && this.villageMap.get(camp.villageId)?.kingdomId === captor.kingdomId;
                 this._disbandCampaign(cid, won ? 'win' : null);
             }
         }
-
-        const isDirectAnnex = this._bordersTouchOrNear(captor, v, 28) &&
-            this.villageMap.has(v.id) && this.villageMap.has(captor.id) && captor.id !== v.id;
 
         if (isDirectAnnex) {
             // ===== MODE 1: DIRECT LAND ANNEXATION INTO TRIBE A =====
@@ -3577,9 +3904,16 @@ export class AISystem {
             }
             v.buildings = [];
 
-            // Transfer all citizens & vessels of conquered city into Tribe A
+            // Transfer all citizens & vessels of conquered city into Tribe A (its old ruler is no ruler
+            // any more); the newcomers unsettle the captor a little (annexation unrest).
+            let newcomers = 0;
             for (const e of this.entities) {
                 if (e.villageId === v.id) {
+                    newcomers++;
+                    if (e.role === 'leader') {
+                        e.role = 'worker';
+                        e.caste = 'noble';
+                    }
                     e.villageId = captor.id;
                     e.isMilitia = false;
                     e.campaignId = null;
@@ -3591,14 +3925,19 @@ export class AISystem {
             for (const s of this.vessels) {
                 if (s.villageId === v.id) s.villageId = captor.id;
             }
+            this._annexUnrest(captor, newcomers, cession);
 
             const centerX = v.centerX;
             const centerY = v.centerY;
             const oldName = v.name;
             this._removeVillage(v);
-            this._placeConquerorStructures(captor, centerX, centerY, [BuildingType.BARRACKS, BuildingType.WATCHTOWER, BuildingType.HOUSE]);
+            if (!cession) this._placeConquerorStructures(captor, centerX, centerY, [BuildingType.BARRACKS, BuildingType.WATCHTOWER, BuildingType.HOUSE]);
             captor.recalcMaxPop();
             syncBuildingTiles(this.world, this.villages);
+            if (cession) {
+                this.world.logEvent('crown', 'event.annexed', `${captor.name} ← ${oldName}`, centerX, centerY);
+                return;
+            }
 
             this.vfx?.spawnExplosion((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, 1.0);
             this.vfx?.spawnPillar?.((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
@@ -3609,6 +3948,8 @@ export class AISystem {
         }
 
         // ===== MODE 2: DISTANT / OVERSEAS TRIBE A PROVINCE =====
+        // The province learns its new masters' ways (its own lessons kept where they know nothing).
+        inheritVillageCulture(v.rlCulture, captor.rlCulture, captor.techLevel);
         v.race = captor.race;
         v.kingdomId = captor.kingdomId;
         v.kingdomName = captor.kingdomName;
@@ -3625,7 +3966,9 @@ export class AISystem {
         }
 
         // Place a NEW Tribe A Town Hall blueprint + military outpost blueprint on the conquered plaza!
-        if (v.canPlaceFootprint(this.world, BuildingType.TOWN_HALL, oldHallAnchor.x, oldHallAnchor.y)) {
+        if (cession) {
+            // A ceded province keeps its hall and raises no outposts.
+        } else if (v.canPlaceFootprint(this.world, BuildingType.TOWN_HALL, oldHallAnchor.x, oldHallAnchor.y)) {
             const newHall = new Building(BuildingType.TOWN_HALL, oldHallAnchor.x, oldHallAnchor.y, v.id, false);
             newHall.styleRace = captor.race;
             v.buildings.unshift(newHall);
@@ -3633,7 +3976,7 @@ export class AISystem {
         } else {
             this._placeConquerorStructures(v, v.centerX, v.centerY, [BuildingType.TOWN_HALL]);
         }
-        this._placeConquerorStructures(v, v.centerX, v.centerY, [BuildingType.WATCHTOWER, BuildingType.BARRACKS]);
+        if (!cession) this._placeConquerorStructures(v, v.centerX, v.centerY, [BuildingType.WATCHTOWER, BuildingType.BARRACKS]);
 
         // Demobilize militia & clear broken morale among assimilated citizens
         for (const m of members) {
@@ -3643,11 +3986,14 @@ export class AISystem {
             m.routedTimer = 0;
             if (m.memory) m.memory.morale = 65;
         }
+        // Occupation: unrest, the former kingdom remembered, the old ruler removed, a governor appointed.
+        this._occupy(v, captor, prevKingdomId, cession);
 
         this._adoptKingdomStance(v, captor);
         this._pruneDeadKingdoms();
         v.recalcMaxPop();
         syncBuildingTiles(this.world, this.villages);
+        if (cession) return;
 
         this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 1.0);
         this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
@@ -3671,8 +4017,8 @@ export class AISystem {
                 if (a.isAtWarWith(b.id)) continue;
 
                 const sameKingdom = a.kingdomId === b.kingdomId;
-                const tier = sameKingdom ? 'allied' : a.getRelationTier(b.kingdomId);
-                const trust = sameKingdom ? 100 : a.getTrust(b.kingdomId);
+                const tier = this._kingdomTier(a.kingdomId, b.kingdomId);
+                const trust = this._kingdomTrust(a.kingdomId, b.kingdomId);
                 if (!sameKingdom && tier !== 'allied' && tier !== 'trade_pact' && trust < 10) continue;
 
                 // Evaluate aid in both directions (donor -> recipient)
@@ -3711,8 +4057,8 @@ export class AISystem {
                     }
                     if (aided) {
                         if (!sameKingdom) {
-                            donor.adjustTrust(rec.kingdomId, 6);
-                            rec.adjustTrust(donor.kingdomId, 6);
+                            this._adjustKingdomTrust(donor.kingdomId, rec.kingdomId, 6);
+                            this._adjustKingdomTrust(rec.kingdomId, donor.kingdomId, 6);
                         }
                         this.audio?.playTradeBell?.();
                         this.world.logEvent('village', 'event.aidShipment', `${donor.name} → ${rec.name}`, rec.centerX, rec.centerY);
@@ -4051,16 +4397,10 @@ export class AISystem {
                 continue;
             }
 
-            // Pick target enemy city (prefer designated warTargetVillageId or nearest enemy)
+            // Pick target enemy city (prefer designated warTargetVillageId, else by era: the nearest
+            // enemy town early, the best spoils for the expected defence from T3, see diplomacy.js)
             let target = v.warTargetVillageId !== null ? this.villageMap.get(v.warTargetVillageId) : null;
-            if (!target || !v.isAtWarWith(target.id) || target.kingdomId === v.kingdomId) {
-                let bestD = Infinity;
-                for (const o of this.villages) {
-                    if (!v.isAtWarWith(o.id) || o.kingdomId === v.kingdomId) continue;
-                    const d = dist(v.centerX, v.centerY, o.centerX, o.centerY);
-                    if (d < bestD) { bestD = d; target = o; }
-                }
-            }
+            if (!target || !v.isAtWarWith(target.id) || target.kingdomId === v.kingdomId) target = this._pickCampaignTarget(v);
             if (!target) continue;
             v.warTargetVillageId = target.id;
 
@@ -4093,6 +4433,7 @@ export class AISystem {
                 camp.memberIds.push(chosen[idx].id);
             }
             if (chosen.length > 0) camp.commanderId = chosen[0].id;
+            this._payWave(v, chosen);
             this.campaigns.set(camp.id, camp);
             v.activeTactic = tactic.id;
             this.world.logEvent('war', 'event.tacticLaunch', `${v.kingdomName} → ${target.name} (${tactic.id})`, v.centerX, v.centerY);
@@ -4266,3 +4607,9 @@ export class AISystem {
         return false;
     }
 }
+
+Object.assign(AISystem.prototype, DiplomacyMethods);
+Object.assign(AISystem.prototype, StatecraftMethods);
+Object.assign(AISystem.prototype, TreatyMethods);
+Object.assign(AISystem.prototype, MindAIMethods);
+Object.assign(AISystem.prototype, CouncilMethods);

@@ -253,7 +253,7 @@ export const RACE_TACTIC_IDS = Object.freeze({
  * 6 Active Defensive Doctrines when a city is attacked.
  */
 export const DEFENSIVE_DOCTRINES = Object.freeze({
-    fortress_stand:       { id: 'fortress_stand',       towerBonus: 1.18, repairPriority: true,  sallyRange: 7 },
+    fortress_stand:       { id: 'fortress_stand',       towerBonus: 1.18,                        sallyRange: 7 },
     counter_sally:        { id: 'counter_sally',        dmgBonus: 1.14,   speedBonus: 1.12,      sallyRange: 18 },
     guerrilla_harass:     { id: 'guerrilla_harass',     kiteBonus: 1.25,  speedBonus: 1.18,      sallyRange: 14 },
     militia_levy:         { id: 'militia_levy',         draftRatio: 0.42, dmgBonus: 1.1,         sallyRange: 11 },

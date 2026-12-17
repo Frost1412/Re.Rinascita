@@ -107,7 +107,7 @@ export default function register(test) {
         assert.equal(computeBiologicalBias(small, MacroAction.FORAGE_SAFE), computeBiologicalBias(big, MacroAction.FORAGE_SAFE));
     });
 
-    test('RL score: (1-β)·share·Q_culture + β·Q_personal + w_mlp·mlp + instinct', () => {
+    test('RL score: (1-β)·share·Q_culture + β·Q_personal + clamp(w_mlp·mlp, ±0.15) + instinct', () => {
         const c = ctx({ era: 6, state: 5, cultureShare: 0.5 });
         c.qCult[5 * 9 + MacroAction.BUILD_INFRA] = 4;
         c.personalQ.set(5 * 9 + MacroAction.BUILD_INFRA, 2);
@@ -116,7 +116,7 @@ export default function register(test) {
         const out = new Float32Array(9);
         scoreActions(c, out);
         const p = ERA_COGNITIVE_PROFILE[6];
-        const want = (1 - p.betaSelf) * 0.5 * 4 + p.betaSelf * 2 + p.wMlp * 1 + computeBiologicalBias(c, MacroAction.BUILD_INFRA);
+        const want = (1 - p.betaSelf) * 0.5 * 4 + p.betaSelf * 2 + Math.min(0.15, p.wMlp * 1) + computeBiologicalBias(c, MacroAction.BUILD_INFRA);
         assert.ok(Math.abs(out[MacroAction.BUILD_INFRA] - want) < 1e-5);
     });
 
