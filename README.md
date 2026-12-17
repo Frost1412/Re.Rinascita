@@ -195,7 +195,7 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **348 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia):
+Khởi chạy **354 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia):
 
 ```bash
 npm test
