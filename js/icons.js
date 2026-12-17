@@ -442,6 +442,16 @@ export const EVENT_ICON_GROUPS = Object.freeze({
     'event.homeland': 'village',
     'event.alliedBuild': 'village',
     'event.exodus': 'event_disaster',
+    // civ-intel T6: citizens' minds
+    'event.emigration': 'village',
+    'event.protest': 'laws',
+    'event.goalMaster': 'event_tech',
+    'event.goalRelic': 'event_relic',
+    'event.goalColony': 'village',
+    'event.goalNoble': 'event_diplomacy',
+    'event.goalThrone': 'event_diplomacy',
+    'event.goalAvenged': 'event_war',
+    'event.goalExplorer': 'target',
     'event.ruin': 'event_disaster',
     // sea
     'event.boats': 'event_naval',

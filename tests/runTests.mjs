@@ -2262,6 +2262,9 @@ function canonicalSave(snap) {
         e.homeBuildingId = B(e.homeBuildingId);
         e.workBuildingId = B(e.workBuildingId);
         e.corralId = B(e.corralId);
+        // civ-intel T6 mind: bonds name entities, an avenge goal names a kingdom.
+        if (e.affinity) e.affinity = e.affinity.map(([id, a]) => [E(id), a]);
+        if (e.goal?.target != null) e.goal.target = K(e.goal.target);
     }
     s.vessels.forEach((sv, i) => {
         sv.id = `s${i}`;
@@ -3277,6 +3280,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./civIntelT3.mjs')).default(test);
 (await import('./civIntelT4.mjs')).default(test);
 (await import('./civIntelT5.mjs')).default(test);
+(await import('./civIntelT6.mjs')).default(test);
 (await import('./civSoak.mjs')).default(test);
 (await import('./pixelIcons.mjs')).default(test);
 (await import('./terrainPainter.mjs')).default(test);

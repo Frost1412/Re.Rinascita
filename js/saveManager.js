@@ -15,9 +15,10 @@ import { Village, treatyKey, treatyKingdoms } from './village.js';
 import { Building, BUILDING_DEFS, BuildingType, getFootprint, syncBuildingTiles } from './building.js';
 import { Entity, EntityState } from './entity.js';
 import { Vessel } from './vessel.js';
-import { N_STATES, N_ACTIONS, RL_SOURCES as RL_SOURCE_LIST, packSparseInt16, unpackSparseInt16 } from './rlBrain.js';
+import { N_STATES, N_ACTIONS, RL_SOURCES as RL_SOURCE_LIST, packSparseInt16, unpackSparseInt16, LOYALTY_DEFAULT } from './rlBrain.js';
 import { IdCounters, createSimRng, withSimIds, withSimRng, windAngleForSeed } from './simContext.js';
 import { GOVERNMENTS, governmentFor, DEAD_REALM } from './statecraft.js';
+import { GOAL_KINDS, AFFINITY_SLOTS, AFFINITY_MAX } from './mind.js';
 
 const STORAGE_KEY = 'worldbox_mini_save_v1';
 const AUTOSAVE_KEY = 're_rinascita_autosave_v1';
@@ -141,6 +142,28 @@ const fail = (msg) => {
 const isObj = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 const isFiniteNum = (n) => typeof n === 'number' && Number.isFinite(n);
 const absent = (v) => v === undefined || v === null;
+
+/**
+ * civ-intel T6 citizen mind fields (all optional): loyalty an integer in [0, 100]; goal { kind (one of
+ * GOAL_KINDS), progress in [0, 1], target (an integer kingdom id, optional) }; affinity at most
+ * AFFINITY_SLOTS pairs [entityId (integer), affinity (integer in [0, AFFINITY_MAX])].
+ */
+function validateMind(se, ctx) {
+    if (!absent(se.loyalty) && !(Number.isInteger(se.loyalty) && se.loyalty >= 0 && se.loyalty <= 100)) fail(`${ctx}.loyalty must be an integer in [0, 100]`);
+    if (!absent(se.goal)) {
+        const g = se.goal;
+        if (!isObj(g) || !GOAL_KINDS.includes(g.kind)) fail(`${ctx}.goal kind is unknown`);
+        if (typeof g.progress !== 'number' || !Number.isFinite(g.progress) || g.progress < 0 || g.progress > 1) fail(`${ctx}.goal.progress must be in [0, 1]`);
+        if (!absent(g.target) && !Number.isInteger(g.target)) fail(`${ctx}.goal.target is not an integer`);
+    }
+    if (!absent(se.affinity)) {
+        const ring = se.affinity;
+        if (!Array.isArray(ring) || ring.length > AFFINITY_SLOTS ||
+            ring.some((b) => !Array.isArray(b) || b.length !== 2 || !Number.isInteger(b[0]) || !Number.isInteger(b[1]) || b[1] < 0 || b[1] > AFFINITY_MAX)) {
+            fail(`${ctx}.affinity is malformed`);
+        }
+    }
+}
 
 /** Optional finite number: undefined/null -> fallback; anything else must be finite. */
 function num(obj, key, ctx, fallback) {
@@ -418,6 +441,12 @@ export class SaveManager {
             fatigue: round2(e.memory?.fatigue),
             morale: round2(e.memory?.morale ?? 70),
             ...(e.rl ? { rl: { v: RL_BLOCK_VERSION, q: packSparseInt16(e.rl.personalQ), share: e.rl.cultureShare, lastSource: e.rl.lastSource } } : {}),
+            // civ-intel T6 mind (optional; older saves default): loyalty (one byte), goal, affinity ring.
+            ...(e.rl ? {
+                loyalty: Math.max(0, Math.min(100, Math.round(e.loyalty ?? LOYALTY_DEFAULT))),
+                ...(e.goal ? { goal: { kind: e.goal.kind, progress: Math.round(e.goal.progress * 1000) / 1000, ...(e.goal.target != null ? { target: e.goal.target } : {}) } } : {}),
+                ...(e.affinity?.some(([id]) => ai.entityMap.has(id)) ? { affinity: e.affinity.filter(([id]) => ai.entityMap.has(id)).map(([id, a]) => [id, a]) } : {}),
+            } : {}),
         }));
 
         const vessels = (ai.vessels || []).filter((s) => liveVillageIds.has(s.villageId)).map((s) => ({
@@ -727,6 +756,7 @@ export class SaveManager {
             }
             if (!absent(se.unitClass) && !UNIT_CLASSES.has(se.unitClass)) fail(`${ctx}.unitClass "${se.unitClass}" is unknown`);
             int(se, 'occupierKingdomId', ctx, null);
+            validateMind(se, ctx);
             if (!absent(se.traits) && (!Array.isArray(se.traits) || se.traits.some((t) => typeof t !== 'string'))) fail(`${ctx}.traits is malformed`);
             if (!absent(se.parentIds) && !Array.isArray(se.parentIds)) fail(`${ctx}.parentIds must be an array`);
             numberBag(se.inventory, { wood: 0, stone: 0, food: 0, meat: 0, iron: 0, gold: 0, crystal: 0, herb: 0 }, `${ctx}.inventory`);
@@ -1029,13 +1059,20 @@ export class SaveManager {
                 e.memory.restReason = REST_REASONS.has(se.restReason) ? se.restReason : null;
             }
             restoreEntityRl(e, se, version);
-            rawLinks.push({ e, spouse: se.spouseId, parents: Array.isArray(se.parentIds) ? se.parentIds : [] });
+            if (Number.isInteger(se.loyalty)) e.loyalty = se.loyalty;
+            if (isObj(se.goal)) {
+                e.goal = { kind: se.goal.kind, progress: se.goal.progress };
+                const target = mapKingdom(se.goal.target);
+                if (target != null) e.goal.target = target;
+            }
+            rawLinks.push({ e, spouse: se.spouseId, parents: Array.isArray(se.parentIds) ? se.parentIds : [], affinity: Array.isArray(se.affinity) ? se.affinity : [] });
             entities.push(e);
         }
         const mapEntity = (oldId) => (absent(oldId) ? null : (entityIdMap.get(oldId) ?? null));
-        for (const { e, spouse, parents } of rawLinks) {
+        for (const { e, spouse, parents, affinity } of rawLinks) {
             e.spouseId = mapEntity(spouse);
             e.parentIds = parents.map(mapEntity).filter((x) => x !== null);
+            e.affinity = affinity.map(([id, a]) => [mapEntity(id), a]).filter((b) => b[0] !== null); // bonds to the departed are dropped
         }
         // Married-in nobles: a spouse gone from the save is dropped from the marriage.
         for (const t of treaties) {

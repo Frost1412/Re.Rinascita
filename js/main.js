@@ -625,6 +625,8 @@ function init() {
                     ${entity.memory?.intentReason ? `<div class="insp-row"><span>${t('insp.intent')}</span><strong>${entity.memory.intentReason}</strong></div>` : ''}
                     ${entity.memory ? `<div class="insp-row"><span>${t('insp.fatigueMorale')}</span><strong>${Math.round(entity.memory.fatigue ?? 0)}% / ${Math.round(entity.memory.morale ?? 70)}%</strong></div>` : ''}
                     ${entity.raceDef?.isCivilized ? `<div class="insp-row"><span>${t('insp.family')}</span><strong>${entity.spouseName ? `♥ ${entity.spouseName}` : (entity.isChild?.() ? t('insp.child') : t('insp.single'))}${entity.childrenCount > 0 ? ` · ${entity.childrenCount} ${t('insp.children')}` : ''}</strong></div>` : ''}
+                    ${entity.rl ? `<div class="insp-row"><span>${t('insp.loyalty')}</span><strong>${Math.round(entity.loyalty ?? 65)}%</strong></div>` : ''}
+                    ${entity.goal ? `<div class="insp-row"><span>${t('insp.goal')}</span><strong>${t(`goal.${entity.goal.kind}`)} · ${Math.round((entity.goal.progress ?? 0) * 100)}%</strong></div>` : ''}
                     ${entity.guild ? `<div class="insp-row"><span>${t('insp.guild')}</span><strong>${t(`guild.${entity.guild}`)}${entity.clanName ? ` · ${entity.clanName}` : ''}</strong></div>` : ''}
                     ${entity.relic ? `<div class="insp-row"><span>${t('insp.relic')}</span><strong style="color:#ffd166">⚔ ${entity.relic.name} (+${entity.relic.atkBonus} · ${entity.relic.villageName} Y${entity.relic.year})</strong></div>` : ''}
                     <div class="insp-row"><span>${t('insp.gear')}</span><strong>${t(`gear.${entity.getGearTier?.(engine.ai) || 'wood'}`)}</strong></div>

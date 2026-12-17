@@ -429,6 +429,7 @@ export const DiplomacyMethods = {
         w.deaths[side]++;
         w.score += side === 0 ? -1 : 1;
         this._shiftStability(victim, -STAB_WAR_DEATH); // a war death shakes the town (civ-intel T4)
+        this._mournWarDeath?.(e, killer); // the family grieves and may swear vengeance (civ-intel T6)
     },
 
     /** Kingdom `loserK` lost a town to kingdom `winnerK` in their war. */

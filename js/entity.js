@@ -17,8 +17,9 @@ import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_
 import { simRandom, nextSimId } from './simContext.js';
 import {
     MacroAction, profileFor, encodeState, bucketHp, bucketHunger, selectAction, bestAllowedScore, tdUpdate, rewardTotal,
-    createEntityBrain, INTENT_JOB_KINDS, decreeFitFor, defianceChance, RL_FREE_WILL_ERA, buildFeatureVec12,
+    createEntityBrain, INTENT_JOB_KINDS, defianceChance, RL_FREE_WILL_ERA, buildFeatureVec12, LOYALTY_DEFAULT,
 } from './rlBrain.js';
+import { MindMethods, createMind, GOAL_DONE_REWARD, GOAL_STEP_REWARD, PROFESSION_JOB_KINDS } from './mind.js';
 import { mlpWeightsFor, predictMlpPrior } from './rlMlp.js';
 import { scoutIntel, INTEL_REFRESH_TICKS } from './diplomacy.js';
 import { PROWL_CHASE_BONUS, PROWL_COURAGE_MULT, PROWL_ARMED_CONTACT, isArmedCitizen } from './beastPressure.js';
@@ -299,6 +300,13 @@ export class Entity {
         };
         /** revo_v29 learning mind (citizens only), see rlBrain.js */
         this.rl = RACES[raceId]?.isCivilized ? createEntityBrain() : null;
+        // civ-intel T6 mind (mind.js): loyalty to ruler and town (0–100), a personal goal
+        // { kind, progress[, target] }, a ring of up to 4 bonds [entityId, affinity], and the
+        // transient mind clock / grief / joy.
+        this.loyalty = LOYALTY_DEFAULT;
+        this.goal = null;
+        this.affinity = [];
+        this.mind = this.rl ? createMind(this.id) : null;
     }
 
     get raceDef() {
@@ -448,12 +456,14 @@ export class Entity {
     gainSkillXp(amount = 5) {
         this.skillXp += amount;
         const needed = this.skillLevel * 30;
+        let up = false;
         if (this.skillXp >= needed && this.skillLevel < 5) {
             this.skillXp -= needed;
             this.skillLevel++;
-            return true;
+            up = true;
         }
-        return false;
+        if (this.goal) this._goalAct('skill');
+        return up;
     }
 
     forgeRelic(village, year = 1) {
@@ -484,6 +494,7 @@ export class Entity {
             this.rl.civic += 1.0;
             this.rl.kills++;
         }
+        if (this.goal) this._goalAct('kill');
         if (this.relic) this.relic.kills = (this.relic.kills || 0) + 1;
         this.gainXp(18);
         if (this.kills >= 2 && !this.traits.includes('veteran')) {
@@ -1045,6 +1056,8 @@ export class Entity {
             }, era);
             tdUpdate(rl.personalQ, village.rlCulture, rl.lastState, rl.lastAction, r, bestAllowedScore(ctx), rl.lastScore, prof, village.rlTransferRate?.(ai.world?.tickCount ?? 0) ?? 0.25);
         }
+        rl.goalDone = false;
+        rl.goalAdvanced = false;
         const pick = selectAction(ctx);
         rl.lastState = ctx.state;
         rl.lastAction = pick.action;
@@ -1082,16 +1095,28 @@ export class Entity {
         if (p === 'greedy' && rl.lastAction === MacroAction.HUNT_HIGH_REWARD && (rl.civic > 0 || rl.kills > 0)) r += 0.6;
         if ((p === 'pacifist' || p === 'kind') && rl.lastAction === MacroAction.ENGAGE_COMBAT && !rl.provoked) r -= 0.4;
         if ((p === 'brave' || p === 'berserker') && rl.kills > 0) r += 0.6;
+        // civ-intel T6: a fulfilled goal, and a self_pursuit window that brought it closer.
+        if (rl.goalDone) r += GOAL_DONE_REWARD;
+        if (rl.goalAdvanced && rl.lastAction === MacroAction.SELF_PURSUIT) r += GOAL_STEP_REWARD;
         return r;
+    }
+
+    /** A civic contribution (deposit, finished building, repair): civic reward and a step for civic goals. */
+    _addCivic(amount) {
+        if (this.rl) this.rl.civic += amount;
+        if (this.goal) this._goalAct('civic', amount);
     }
 
     /**
      * decreeFit for this decision window: 0 (the decree is unbearable today, the citizen may defy it)
-     * with defianceChance when its personality clashes with the decree at T5+, else 1.
+     * with defianceChance at T5+ — a personality clash or low loyalty, any decree — else 1. No dice
+     * are drawn when the chance is 0.
      */
     _rlDecreeFit(decree, era) {
-        if (decreeFitFor(this.personality, decree, era) === 1) return 1;
-        return simRandom() < defianceChance(this, decree) ? 0 : 1;
+        if (era < RL_FREE_WILL_ERA || !decree) return 1;
+        const c = defianceChance(this, decree);
+        if (c <= 0) return 1;
+        return simRandom() < c ? 0 : 1;
     }
 
     /** What the brain sees: the discrete state plus the facts the macro-actions need (spec §3). */
@@ -1219,7 +1244,8 @@ export class Entity {
                 }
             // falls through: no tower to fight under → engage
             case MacroAction.ENGAGE_COMBAT:
-                if (foe && foe.isAlive()) {
+                // Never straight back at a foe just given up on (unreachable / never hit).
+                if (foe && foe.isAlive() && !(this.memory.ignoreThreatTimer > 0 && this.memory.ignoreThreatId === foe.id)) {
                     this.state = EntityState.DEFEND;
                     this.target = { kind: 'entity', entityId: foe.id, x: foe.x, y: foe.y };
                     this.stateTimer = 4;
@@ -1302,6 +1328,7 @@ export class Entity {
             if (village) {
                 const danger = ai.findNearestEnemyFor(this, 6, false, (o) => !o.raceDef.isCivilized);
                 if (danger) {
+                    if (!(this.state === EntityState.REST && this.memory.restReason === 'shelter')) this._callParents(ai);
                     this._enterRest('shelter');
                     this.memory.shelterFromId = danger.id;
                 }
@@ -1342,6 +1369,14 @@ export class Entity {
             }
             return;
         }
+
+        // civ-intel T6: the mind window (loyalty, bonds, goal, emigration, protest), then a parent's
+        // run to fetch a child from a monster.
+        if (this.mind && village) {
+            this._mindTick(dt, ai, village);
+            if (this.villageId !== village.id) return; // emigrated this tick
+        }
+        if (this.memory.escortChildId != null && this._escortTick(dt, ai, village)) return;
 
         // Morale Rout: broken troops flee back toward home for a few seconds before regrouping!
         if (this.routedTimer > 0 && village) {
@@ -1782,6 +1817,7 @@ export class Entity {
                 sess.length += 4;
                 return true;
             }
+            if (this.goal) this._goalAct('study');
             this.gainSkillXp(4);
             return false;
         }
@@ -1813,6 +1849,7 @@ export class Entity {
             sess.bars = (sess.bars ?? 0) + 1;
             village.resources.iron -= 1;
             village.resources.gold = (village.resources.gold || 0) + 1;
+            if (this.goal) this._goalAct('smith');
         }
         if (sess.atForge >= sess.length) {
             this.gainSkillXp(4);
@@ -1956,7 +1993,7 @@ export class Entity {
                 if (dmgDef) {
                     if (distToBuilding(this.x, this.y, dmgDef) <= 2.2) {
                         dmgDef.repair(22);
-                        if (this.rl) this.rl.civic += 0.8;
+                        this._addCivic(0.8);
                         const dc = buildingCenter(dmgDef);
                         ai.vfx?.spawnBurst?.(dc.x * ai.world.tileSize, dc.y * ai.world.tileSize, 2, { color: '#72efdd', minSpeed: 4, maxSpeed: 12, size: 1.5, life: 0.45, gravity: -12 });
                     } else {
@@ -2010,7 +2047,14 @@ export class Entity {
         // revo_v29 SELF_PURSUIT: the citizen's own goal first (scholars / mystics to their books).
         const onWarDuty = this.campaignId != null || ((this.role === 'soldier' || this.isMilitia) && (village.isAtWar() || Boolean(village.activeDefense) || village.reliefTargetVillageId !== null));
         const rlAction = this.rl && !onWarDuty ? this.rl.action : -1;
+        // civ-intel T6: SELF_PURSUIT chases the citizen's goal through the task board when a job serves it
+        // (a citizen defying the decree refuses the board this window: only a goal of its own, exploring).
+        let goalKinds = null;
         if (rlAction === MacroAction.SELF_PURSUIT && village.activeDecree !== 'crisis_defense' && !village.blackboard?.underAttack) {
+            goalKinds = this.rl.defying ? null : this._goalJobKinds(village);
+            if (!goalKinds && this._pursueGoalAlone(ai, village)) return;
+        }
+        if (!goalKinds && rlAction === MacroAction.SELF_PURSUIT && village.activeDecree !== 'crisis_defense' && !village.blackboard?.underAttack) {
             const freeWill = (village.techLevel ?? 1) >= RL_FREE_WILL_ERA;
             // T4 opens only study and a stroll to trade; T5–T6 the full personal agenda.
             if (!freeWill || this.personality === 'scholar' || this.personality === 'mystic') {
@@ -2036,29 +2080,19 @@ export class Entity {
         }
 
         // v23.0 Personal Free-Will Autonomy (~35% leisure chance when not in crisis/war so citizens roam freely!)
-        if (village.activeDecree !== 'crisis_defense' && !village.isAtWar() && simRandom() < 0.35) {
+        if (!goalKinds && village.activeDecree !== 'crisis_defense' && !village.isAtWar() && simRandom() < 0.35) {
             if (this._chooseFreeWillActivity(ai, village)) return;
         }
 
         // -0.5. Village Task Board Dispatch: ONLY for non-campaign civilian/peacetime duty (NEVER hijack active war soldiers!)
         if (!onWarDuty && typeof village.claimJob === 'function') {
-            const prefMap = {
-                builder: ['build', 'rebuild_ruin', 'firefight'],
-                farmer: ['farm', 'forage_food'],
-                lumberjack: ['replant_tree', 'chop_wood', 'hunt_game', 'build'],
-                miner: ['mine_ore', 'quarry', 'smith', 'chop_wood'],
-                fisher: ['fish', 'forage_food'],
-                herder: ['tend_corral', 'hunt_game', 'farm', 'forage_food'],
-                scholar: ['study'],
-                scout: ['patrol'],
-                soldier: ['patrol'],
-                healer: ['heal'],
-            };
+            const prefMap = PROFESSION_JOB_KINDS;
             // revo_v29: the current macro-intent steers the claim (forage stays inside the urban ring).
-            const intentKinds = INTENT_JOB_KINDS[rlAction] ?? null;
+            const intentKinds = goalKinds ?? INTENT_JOB_KINDS[rlAction] ?? null;
             const ring = rlAction === MacroAction.FORAGE_SAFE ? (village.getUrbanRadius?.() ?? 14) : Infinity;
             const job = village.claimJob(this, prefMap[this.profession] || [], intentKinds, ring);
             if (job) {
+                if (this.goal) this._goalAct('job', 1, job.kind);
                 this.gainSkillXp(4);
                 if (job.kind === 'rebuild_ruin') {
                     // Rebuild the exact ruin named on the job; it re-enters the normal construction flow.
@@ -2671,7 +2705,7 @@ export class Entity {
                     this.inventory.crystal * 8 +
                     this.inventory.iron * 3 +
                     Math.max(1, Math.floor((this.inventory.wood + this.inventory.stone + this.inventory.food + (this.inventory.meat || 0) + this.inventory.herb) * 0.6));
-                if (this.rl && techGain > 0) this.rl.civic += 0.6;
+                if (techGain > 0) this._addCivic(0.6);
                 village.resources.wood += this.inventory.wood;
                 village.resources.stone += this.inventory.stone;
                 village.resources.food += this.inventory.food + (this.inventory.meat || 0);
@@ -2765,6 +2799,7 @@ export class Entity {
                 else if (rt === 'crystal') this.inventory.crystal += Math.max(1, Math.round(rate));
                 else if (rt === 'herb') this.inventory.herb += amt;
                 else this.inventory.food += amt;
+                if (this.goal) this._goalAct('gather', amt, rt);
                 // Actually deplete harvested tile (Elves preserve living forest roots!)
                 // Felling a tree is noticed by forest wardens (ents) nearby.
                 if (rt === 'wood' && hTile?.type === TileType.FOREST) this.memory.lastChopTick = ai.world.tickCount;
@@ -2820,7 +2855,7 @@ export class Entity {
         if (dSite < 1.35) {
             const finished = blueprint.addWork(dt * 12 * this._buildMult(village));
             if (finished) {
-                if (this.rl) this.rl.civic += 0.8;
+                this._addCivic(0.8);
                 targetVillage.recalcMaxPop();
                 targetVillage.addTech(12, ai.world);
                 this.gainXp(14);
@@ -4610,3 +4645,5 @@ export class Entity {
         return null;
     }
 }
+
+Object.assign(Entity.prototype, MindMethods);

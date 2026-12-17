@@ -16,6 +16,8 @@
  */
 import { RACES, pickDoctrine } from './race.js';
 import { simRandom } from './simContext.js';
+import { LOYALTY_DEFAULT } from './rlBrain.js';
+import { rebelScore, topBy, loyaltyOf, LOYALTY_REBEL, LOYALTY_CONQUERED } from './mind.js';
 
 /** One state day (taxes, upkeep, stability, unrest) is one sim-second: 20 ticks, 6 per year. */
 export const STATE_DAY_SECONDS = 1;
@@ -365,20 +367,23 @@ export const StatecraftMethods = {
     },
 
     /**
-     * Citizens who join a rebellion or an uprising (Task 6 replaces this with citizen loyalty): never the
-     * governor or anyone at sea; in a rebellion not the ruler; in an uprising against kingdom
-     * `occupierK` not the men it sent (occupierKingdomId, set when its garrison and governor arrive).
-     * At most `max`, in member order.
+     * Citizens who join a rebellion or an uprising, by loyalty (civ-intel T6): never the governor or
+     * anyone at sea. A rebellion (no `occupierK`) takes the `max` grown citizens most ready to rebel
+     * (least loyal, then most ambitious: rebelScore), never the ruler. An uprising against kingdom
+     * `occupierK` is joined by the locals (not the men it sent: occupierKingdomId) whose loyalty is
+     * below LOYALTY_REBEL, with the children; the loyal locals stay out.
      */
     _rebelParticipants(v, members, max = Infinity, occupierK = null) {
         const out = [];
         for (const m of members) {
-            if (out.length >= max) break;
             if (m.onVesselId != null || m.id === v.governorId) continue;
-            if (occupierK != null ? m.occupierKingdomId === occupierK : m.role === 'leader') continue;
+            if (occupierK != null) {
+                if (m.occupierKingdomId === occupierK) continue;
+                if (!m.isChild?.() && loyaltyOf(m) >= LOYALTY_REBEL) continue;
+            } else if (m.role === 'leader' || m.isChild?.()) continue;
             out.push(m);
         }
-        return out;
+        return topBy(out, rebelScore, max);
     },
 
     /** The occupiers of `v` (marked occupierKingdomId === k) are occupiers no more. */
@@ -413,6 +418,8 @@ export const StatecraftMethods = {
         const rising = new Set(rebels);
         for (const m of members) {
             if (rising.has(m) || m.onVesselId != null) continue;
+            // Locals loyal to the masters do not rise, but they stay in their town.
+            if (m.occupierKingdomId !== captorK && m.id !== v.governorId) continue;
             if (m.role === 'leader') m.role = 'soldier';
             m.occupierKingdomId = null; // home again
             if (!home) continue;
@@ -514,8 +521,11 @@ export const StatecraftMethods = {
             v.formerKingdomId = null;
             removeRuler();
             this._clearOccupiers(v, formerK);
+            for (const e of people) e.loyalty = Math.max(loyaltyOf(e), LOYALTY_DEFAULT); // home again
             return;
         }
+        // The conquered owe their new masters nothing (civ-intel T6).
+        for (const e of people) if (e.occupierKingdomId !== captor.kingdomId) e.loyalty = Math.min(loyaltyOf(e), LOYALTY_CONQUERED);
         let locals = 0;
         for (const e of people) if (e.occupierKingdomId !== captor.kingdomId) locals++;
         const share = people.length ? locals / people.length : 1;

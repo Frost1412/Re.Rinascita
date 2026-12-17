@@ -33,6 +33,7 @@ import { updateBeastPressure, PROWL_ALARM_DIST } from './beastPressure.js';
 import { DiplomacyMethods, WAR_REASON_EVENTS } from './diplomacy.js';
 import { StatecraftMethods, governmentOf, STAB_FESTIVAL, STAB_TOWN_LOST, STAB_TOWN_CEDED } from './statecraft.js';
 import { TreatyMethods } from './treaties.js';
+import { MindAIMethods, colonistScore, topBy, addAffinity, affinityOf, loyaltyOf, AFFINITY_MARRIAGE, AFFINITY_KIN, LOYALTY_REBEL } from './mind.js';
 
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
@@ -1268,19 +1269,15 @@ export class AISystem {
                 v.refreshRulerStatus(v.leaderRating);
 
                 // Royal Assassination / Coup when stability is critically low & ruler is weak!
-                // Coups: the race's temper (aggression) and the most ambitious challenger's coupMult.
-                let coupMult = 1;
-                for (const m of members) {
-                    if (m.id === curLeader?.id) continue;
-                    const cm = m.personality ? PERSONALITY_DEFS[m.personality]?.coupMult : null;
-                    if (cm && cm > coupMult) coupMult = cm;
-                }
                 // The government sets the odds and how weak a ruler must be (a warlord falls sooner).
                 const govt = governmentOf(v.government);
-                const coupChance = 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult * govt.coupMult;
+                const coupChance = this._coupChance(v, members, curLeader);
                 if (curLeader && v.leaderRating < govt.coupRating && v.stability < 25 && members.length >= 4 && simRandom() < coupChance) {
                     const challengers = members.filter((m) => m.id !== curLeader.id && !m.isChild());
-                    challengers.sort((a, b) => (b.leaderStats.warfare + b.kills + (b.personality === 'ambitious' ? 4 : 0)) - (a.leaderStats.warfare + a.kills + (a.personality === 'ambitious' ? 4 : 0)));
+                    // The usurper: martial, ambitious, set on the throne, and no friend of the ruler.
+                    const claim = (m) => m.leaderStats.warfare + m.kills + (m.personality === 'ambitious' ? 4 : 0) +
+                        (m.goal?.kind === 'throne' ? 4 + 4 * m.goal.progress : 0) + Math.max(0, LOYALTY_REBEL - loyaltyOf(m)) / 10;
+                    challengers.sort((a, b) => claim(b) - claim(a));
                     const usurper = challengers[0];
                     if (usurper) {
                         this.world.logEvent('war', 'event.coup', `${v.name}: ${usurper.name} → ${curLeader.name}`);
@@ -1639,7 +1636,10 @@ export class AISystem {
                 v.festivalSeason = seasonKey;
                 v.addTech(6, this.world);
                 v.resources.food += 4;
-                for (const m of members) m.hp = Math.min(m.maxHp, m.hp + 12);
+                for (const m of members) {
+                    m.hp = Math.min(m.maxHp, m.hp + 12);
+                    if (m.mind) m.mind.joy++; // lifts loyalty at the next mind window (civ-intel T6)
+                }
                 this._shiftStability(v, STAB_FESTIVAL);
                 this.world.logEvent('festival', 'event.festival', `${v.name} (${curSeason})`);
             }
@@ -1760,6 +1760,27 @@ export class AISystem {
     }
 
     /**
+     * Odds of a coup in `v` this roll: the race's temper (aggression), the most ambitious challenger's
+     * coupMult, the government's coupMult and (civ-intel T6) its backers — the share of malcontents
+     * (loyalty below LOYALTY_REBEL) among the grown subjects: x0.5 with none, x2 when all are.
+     */
+    _coupChance(v, members, curLeader) {
+        let coupMult = 1;
+        let adults = 0;
+        let malcontents = 0;
+        for (const m of members) {
+            if (m.id === curLeader?.id) continue;
+            const cm = m.personality ? PERSONALITY_DEFS[m.personality]?.coupMult : null;
+            if (cm && cm > coupMult) coupMult = cm;
+            if (m.isChild()) continue;
+            adults++;
+            if (loyaltyOf(m) < LOYALTY_REBEL) malcontents++;
+        }
+        const support = adults > 0 ? malcontents / adults : 0;
+        return 0.25 * (RACES[v.race]?.aggression ?? 0.32) * coupMult * governmentOf(v.government).coupMult * (0.5 + 1.5 * support);
+    }
+
+    /**
      * Civil War / Rebellion: secession only when stability collapses critically (< 14) & the world has
      * room (REBELLION_WORLD_CAP villages); the government sets the odds.
      */
@@ -1767,11 +1788,12 @@ export class AISystem {
         if (v.stability < 14 && members.length >= 12 && this.villages.length < REBELLION_WORLD_CAP &&
             simRandom() < dt * 0.03 * governmentOf(v.government).rebellionMult) {
             const rebelSpot = this.findNearestLandTile(v.centerX + (simRandom() < 0.5 ? 12 : -12), v.centerY + (simRandom() < 0.5 ? 10 : -10), 8);
-            if (rebelSpot && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
+            // The three least loyal (the most ambitious among equals) lead the secession.
+            const defectors = this._rebelParticipants(v, members, 3);
+            if (rebelSpot && defectors.length > 0 && !this.world.getTile(rebelSpot.x, rebelSpot.y)?.zoneOwner) {
                 const rebelVillage = new Village(v.race, rebelSpot.x, rebelSpot.y, this.world);
                 this._ensureUniqueVillageName(rebelVillage);
                 inheritVillageCulture(rebelVillage.rlCulture, v.rlCulture, v.techLevel);
-                const defectors = this._rebelParticipants(v, members, 3);
                 for (const d of defectors) {
                     const camp = this.getCampaign(d.campaignId);
                     if (camp) camp.memberIds = camp.memberIds.filter((mid) => mid !== d.id);
@@ -2583,13 +2605,29 @@ export class AISystem {
             // A) Match one unmarried adult couple per cycle
             const singles = members.filter((m) => m.canMarry());
             if (singles.length >= 2) {
+                // civ-intel T6: the one closest to `a`'s heart (mutual affinity), not the first single
+                // (ties: the first, of the other gender when there is one).
                 const a = singles[0];
-                const b = singles.find((o) => o.id !== a.id && o.gender !== a.gender) || singles[1];
+                let pool = singles.filter((o) => o.id !== a.id && o.gender !== a.gender);
+                if (pool.length === 0) pool = singles.filter((o) => o.id !== a.id);
+                let b = pool[0];
+                let bestBond = -1;
+                for (const o of pool) {
+                    const bond = affinityOf(a, o.id) + affinityOf(o, a.id);
+                    if (bond > bestBond) {
+                        bestBond = bond;
+                        b = o;
+                    }
+                }
                 if (b && b.id !== a.id) {
                     a.spouseId = b.id;
                     b.spouseId = a.id;
                     a.spouseName = b.name;
                     b.spouseName = a.name;
+                    addAffinity(a, b.id, AFFINITY_MARRIAGE);
+                    addAffinity(b, a.id, AFFINITY_MARRIAGE);
+                    a._goalAct?.('marry');
+                    b._goalAct?.('marry');
                     this.vfx?.spawnBurst?.(a.x * this.world.tileSize, a.y * this.world.tileSize - 6, 4, {
                         color: '#ff8fab',
                         minSpeed: 6,
@@ -2640,6 +2678,11 @@ export class AISystem {
                     }
                     coupleA.childrenCount++;
                     coupleB.childrenCount++;
+                    for (const parent of [coupleA, coupleB]) {
+                        addAffinity(parent, child.id, AFFINITY_KIN);
+                        addAffinity(child, parent.id, AFFINITY_KIN);
+                        parent._goalAct?.('child');
+                    }
                     this.vfx?.spawnBurst?.(cx * this.world.tileSize, cy * this.world.tileSize - 6, 5, {
                         color: '#ffd166',
                         minSpeed: 6,
@@ -2800,9 +2843,9 @@ export class AISystem {
             if (crossesSea && startWater) {
                 const canSail = v.hasBoats || v.techLevel >= 2 || v.countActive(BuildingType.HARBOR) > 0 || v.countActive(BuildingType.SHIPYARD) > 0;
                 if (!canSail || v.population < 12) continue;
-                const colonists = this.entities
-                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
-                    .slice(0, 10);
+                // civ-intel T6: the would-be founder first, then the least loyal and most restless.
+                const colonists = topBy(this.entities
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null), colonistScore, 10);
                 if (colonists.length < 10) continue;
                 v.resources.wood = Math.max(0, v.resources.wood - 10);
                 v.resources.food = Math.max(0, v.resources.food - 12);
@@ -2817,9 +2860,8 @@ export class AISystem {
                 return;
             } else if (!crossesSea) {
                 // Overland Pioneer Convoy (4-5 citizens march overland to settle empty forests/plains!)
-                const pioneers = this.entities
-                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null)
-                    .slice(0, 5);
+                const pioneers = topBy(this.entities
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null), colonistScore, 5);
                 if (pioneers.length < 4) continue;
                 const colony = this._settleExpedition({ passengers: pioneers.map((c) => c.id), targetLand: target }, v);
                 // Convoy supplies are only spent once the colony actually exists
@@ -3020,7 +3062,11 @@ export class AISystem {
         }
         this.villages.push(colony);
         this.villageMap.set(colony.id, colony);
-        if (settlers.length > 0) colony.electNewLeader(settlers, w, false);
+        // civ-intel T6: a settler who set out to found a colony leads it, and has fulfilled its goal.
+        const founders = settlers.filter((e) => e.goal?.kind === 'found_colony');
+        const claims = founders.length > 0 ? new Map(founders.map((e) => [e.id, { bonus: 50 }])) : null;
+        if (settlers.length > 0) colony.electNewLeader(settlers, w, false, claims);
+        for (const e of founders) e._completeGoal(this, colony);
         this.audio?.playVillageFounded?.();
         this.vfx?.spawnPillar?.((tgt.x + 0.5) * w.tileSize, (tgt.y + 0.5) * w.tileSize, colony.color || '#ffd166', 18, 1.1);
         this.world.logEvent('🚩', 'event.colonize', `${homeVillage.kingdomName} → ${colony.name}`, tgt.x, tgt.y);
@@ -4537,3 +4583,4 @@ export class AISystem {
 Object.assign(AISystem.prototype, DiplomacyMethods);
 Object.assign(AISystem.prototype, StatecraftMethods);
 Object.assign(AISystem.prototype, TreatyMethods);
+Object.assign(AISystem.prototype, MindAIMethods);

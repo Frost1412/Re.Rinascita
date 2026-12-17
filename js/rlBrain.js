@@ -89,13 +89,32 @@ export function decreeFitFor(personality, decree, era) {
     return (DECREE_CLASH[personality]?.[decree] ?? 0) > 0 ? 0 : 1;
 }
 
+/** How strongly `personality` clashes with `decree`, in [0, 1] (0: no clash), whatever the era. */
+export function decreeClash(personality, decree) {
+    return DECREE_CLASH[personality]?.[decree] ?? 0;
+}
+
+/** Loyalty (0–100) of a citizen to its ruler and town at birth (civ-intel T6, see mind.js). */
+export const LOYALTY_DEFAULT = 65;
+/** Below this loyalty a citizen may defy any decree, clash or not. */
+export const LOYALTY_DEFY = 35;
+/** Chance that a citizen with no loyalty at all finds a clash-free decree unbearable. */
+export const DISLOYAL_DEFIANCE = 0.6;
+
 /**
  * Chance in [0, 1] that citizen `e` finds `decree` unbearable this decision window (decreeFit 0,
- * eligible to defy). Today: the personality's clash strength. The single hook for later factors
- * (loyalty).
+ * eligible to defy). The personality's clash strength c is sharpened by low loyalty L and dulled by
+ * high loyalty: 1 − (1 − c)^k with k = max(0.5, (100 − L) / (100 − LOYALTY_DEFAULT)), so at the
+ * default loyalty it is c, an unbearable decree (c = 1) stays unbearable. Below LOYALTY_DEFY any
+ * decree may be defied, up to DISLOYAL_DEFIANCE at loyalty 0.
  */
 export function defianceChance(e, decree) {
-    return DECREE_CLASH[e?.personality]?.[decree] ?? 0;
+    const c = decreeClash(e?.personality, decree);
+    const L = Number.isFinite(e?.loyalty) ? e.loyalty : LOYALTY_DEFAULT;
+    const k = Math.max(0.5, (100 - L) / (100 - LOYALTY_DEFAULT));
+    const clash = c > 0 ? 1 - (1 - c) ** k : 0;
+    const disloyal = L < LOYALTY_DEFY ? (DISLOYAL_DEFIANCE * (LOYALTY_DEFY - L)) / LOYALTY_DEFY : 0;
+    return 1 - (1 - clash) * (1 - disloyal);
 }
 
 const PERSONALITY_DRIVE = Object.freeze({
