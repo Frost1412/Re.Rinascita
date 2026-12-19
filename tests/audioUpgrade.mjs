@@ -79,7 +79,7 @@ export default function register(test) {
         assert.equal(engine.onWorldEvent({ textKey: 'event.nuke', x: 1, y: 1 }), false);
         const calls = [];
         engine.playTechUp = function () {
-            calls.push(this._pos);
+            calls.push({ ...this._pos });
             this._pos = null;
         };
         assert.equal(engine.onWorldEvent({ textKey: 'event.tech', x: 10, y: 4 }), true);

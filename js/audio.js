@@ -18,7 +18,7 @@
  */
 
 import { MusicDirector } from './audioMusic.js?v=1.1';
-import { AmbienceBeds, sampleView, bedTargets } from './audioAmbience.js';
+import { AmbienceBeds, sampleView, bedTargets } from './audioAmbience.js?v=1.1';
 
 const SFX_MUTE_KEY = 're_rinascita_muted';
 const BGM_MUTE_KEY = 're_rinascita_bgm_muted';
@@ -145,13 +145,14 @@ export class AudioEngine {
 
         this._lastPlay = new Map();
         this._pos = null;
+        this._posBuf = { x: 0, y: 0, opts: null, t: 0 };
         this._voice = null;
         this._jitter = 1;
         this._ambientTimer = 0;
         this._envTimer = 0;
         this._env = {};
         this._bedTargets = { ocean: 0, wind: 0, fire: 0, birds: 0, crickets: 0 };
-        this._resumeOnShow = false;
+        this._gestureResume = null;
 
         try {
             this.muted = localStorage.getItem(SFX_MUTE_KEY) === '1';
@@ -238,11 +239,24 @@ export class AudioEngine {
     _onVisibility() {
         if (!this.ctx) return;
         if (document.hidden) {
-            this._resumeOnShow = this.ctx.state === 'running';
-            if (this._resumeOnShow) this.ctx.suspend().catch(() => {});
-        } else if (this._resumeOnShow) {
-            this._resumeOnShow = false;
-            this.ctx.resume().catch(() => {});
+            if (this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
+            return;
+        }
+        // Back in view: resume whatever stopped it (our suspend, a Safari 'interrupted' call or Siri,
+        // a resume still pending when the tab was hidden). If the browser still refuses without a
+        // gesture, the next pointer/key press resumes it.
+        if (this.ctx.state === 'running' || this.ctx.state === 'closed') return;
+        this.ctx.resume().catch(() => {});
+        if (typeof window !== 'undefined' && !this._gestureResume) {
+            const onGesture = () => {
+                window.removeEventListener('pointerdown', onGesture);
+                window.removeEventListener('keydown', onGesture);
+                this._gestureResume = null;
+                if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') this.ctx.resume().catch(() => {});
+            };
+            this._gestureResume = onGesture;
+            window.addEventListener('pointerdown', onGesture, { passive: true });
+            window.addEventListener('keydown', onGesture, { passive: true });
         }
     }
 
@@ -351,7 +365,13 @@ export class AudioEngine {
      */
     at(wx, wy, opts = null) {
         if (Number.isFinite(wx) && Number.isFinite(wy)) {
-            this._pos = { x: wx, y: wy, opts, t: nowMs() };
+            // One reused record (combat calls this hundreds of times a second at 5x speed)
+            const p = this._posBuf;
+            p.x = wx;
+            p.y = wy;
+            p.opts = opts;
+            p.t = nowMs();
+            this._pos = p;
         }
         return this;
     }
@@ -391,7 +411,8 @@ export class AudioEngine {
         if (now - prev < minGapMs) return false;
 
         let mix = { gain: 1, pan: 0 };
-        if (pos && now - pos.t < 50) {
+        // UI sounds are never placed: a stray at() with no play after it must not pan or mute a click
+        if (pos && !opts.ui && now - pos.t < 50) {
             mix = spatialMix(pos.x, pos.y, this.view, pos.opts ?? {});
             if (mix.gain < 0.03) return false; // far off-screen: don't spend a voice (nor the rate slot)
         }
@@ -616,10 +637,17 @@ export class AudioEngine {
     }
 
     playRain(isAcid = false) {
+        const p = this._pos;
+        const px = p?.x;
+        const py = p?.y;
+        const popts = p?.opts ?? null;
         if (!this._canPlay('rain', 110, { dur: 0.3 })) return;
         this._noise(0.28, isAcid ? 1800 : 1300, 'bandpass', 0.16, 0, 0.7);
         this._noise(0.2, 5200, 'highpass', 0.05, 0.04);
-        if (isAcid) this.playAcidSizzle();
+        if (isAcid) {
+            if (p) this.at(px, py, popts); // the sizzle comes from the same place as the rain
+            this.playAcidSizzle();
+        }
     }
 
     playFire() {

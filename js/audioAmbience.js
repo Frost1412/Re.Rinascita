@@ -93,6 +93,7 @@ export class AmbienceBeds {
     constructor(engine) {
         this.engine = engine;
         this.beds = null;
+        this._lvl = { ocean: -1, wind: -1, fire: -1 }; // last scheduled bed levels (-1: none yet)
         this.targets = { ocean: 0, wind: 0, fire: 0, birds: 0, crickets: 0 };
         this._birdT = 2;
         this._cricketT = 1;
@@ -180,10 +181,11 @@ export class AmbienceBeds {
         if (!e.ctx || e.ctx.state !== 'running') return;
         const b = this._ensure();
         this.targets = targets;
+        // Targets change every 0.5 s at most: reschedule a glide only when a level really moves.
         const t = e.ctx.currentTime;
-        b.oceanLvl.gain.setTargetAtTime(targets.ocean * 0.5, t, 0.8);
-        b.windLvl.gain.setTargetAtTime(targets.wind * 0.26, t, 1.0);
-        b.fireLvl.gain.setTargetAtTime(targets.fire * 0.32, t, 0.5);
+        this._glide(b.oceanLvl, 'ocean', targets.ocean * 0.5, t, 0.8);
+        this._glide(b.windLvl, 'wind', targets.wind * 0.26, t, 1.0);
+        this._glide(b.fireLvl, 'fire', targets.fire * 0.32, t, 0.5);
 
         if (targets.fire > 0.02) {
             this._crackleT -= dt;
@@ -209,11 +211,25 @@ export class AmbienceBeds {
         }
     }
 
+    _glide(node, key, v, t, tc) {
+        if (Math.abs(v - this._lvl[key]) < 0.005) return;
+        this._lvl[key] = v;
+        node.gain.setTargetAtTime(v, t, tc);
+    }
+
     /** Fades every bed out (muted / no world). */
     silence() {
         const e = this.engine;
         if (!this.beds || !e.ctx) return;
+        const lvl = this._lvl;
+        if (lvl.ocean === 0 && lvl.wind === 0 && lvl.fire === 0) return; // already fading out
         const t = e.ctx.currentTime;
-        for (const g of Object.values(this.beds)) g.gain.setTargetAtTime(0, t, 0.3);
+        const b = this.beds;
+        b.oceanLvl.gain.setTargetAtTime(0, t, 0.3);
+        b.windLvl.gain.setTargetAtTime(0, t, 0.3);
+        b.fireLvl.gain.setTargetAtTime(0, t, 0.3);
+        lvl.ocean = 0;
+        lvl.wind = 0;
+        lvl.fire = 0;
     }
 }

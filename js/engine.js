@@ -50,6 +50,10 @@ export class Engine {
         this.world.onEvent = (entry) => this.audio.onWorldEvent(entry);
         this._warCheckTimer = 0;
         this._warNearView = false;
+        // Per-frame audio inputs, reused (no allocation in the loop)
+        this._listener = { x: 0, y: 0, halfW: 1, halfH: 1, zoom: 1, tileSize: this.world.tileSize };
+        this._ambOpts = { night: 0, paused: false, bounds: null };
+        this._musicState = { war: false, night: false };
         this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
         this.renderer = new Renderer(this.canvas, this.world, this.camera);
 
@@ -394,21 +398,28 @@ export class Engine {
             this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor);
 
             // Audio listener follows the camera; ambience beds and the music mood follow the view
-            this.audio.setListener({
-                x: this.camera.x,
-                y: this.camera.y,
-                halfW: (vb.right - vb.left) * 0.5,
-                halfH: (vb.bottom - vb.top) * 0.5,
-                zoom: this.camera.zoom,
-                tileSize: this.world.tileSize,
-            });
-            this.audio.updateAmbience(dt, this.world, this.ai, { night: nightFactor, paused: this.speed === 0, bounds: vb });
+            const lis = this._listener;
+            lis.x = this.camera.x;
+            lis.y = this.camera.y;
+            lis.halfW = (vb.right - vb.left) * 0.5;
+            lis.halfH = (vb.bottom - vb.top) * 0.5;
+            lis.zoom = this.camera.zoom;
+            lis.tileSize = this.world.tileSize;
+            this.audio.setListener(lis);
+            const amb = this._ambOpts;
+            amb.night = nightFactor;
+            amb.paused = this.speed === 0;
+            amb.bounds = vb;
+            this.audio.updateAmbience(dt, this.world, this.ai, amb);
             this._warCheckTimer -= dt;
             if (this._warCheckTimer <= 0) {
                 this._warCheckTimer = 1;
                 this._warNearView = this._isWarNearView(vb);
             }
-            this.audio.updateMusic(dt, { war: this._warNearView, night: nightFactor > 0.45 });
+            const ms = this._musicState;
+            ms.war = this._warNearView;
+            ms.night = nightFactor > 0.45;
+            this.audio.updateMusic(dt, ms);
 
             // Detect hovered entity under cursor for crisp pixel outline highlight
             if (this.input.isPointerInside && !this.input.isPanning) {

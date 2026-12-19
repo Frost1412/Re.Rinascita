@@ -39,6 +39,7 @@ const MAX_METEORS = 16;
 const SHAKE_MAX_OFFSET = 18;
 const SCREEN_FLASH_MAX = 0.45; // peak full-screen flash alpha (photosensitivity)
 const SCREEN_FLASH_GAP = 0.4; // s between flash starts: under 3 flashes per second
+const BIG_FLASH_RADIUS = 60; // world px: local lights this large are paced like screen flashes
 /** Trauma lost per second (linear, so decay is frame-rate independent). */
 const TRAUMA_DECAY = 1.15;
 /** Value-noise samples per second (smooth wobble, not per-frame white noise). */
@@ -217,6 +218,7 @@ export class ParticleSystem {
         this.shakeX = 0;
         this.shakeY = 0;
         this._shakeTime = Math.random() * 100;
+        this._bigFlashAt = -Infinity;
 
         // Full-screen flash overlay drawn by the renderer after the world
         this.screenFlash = { color: '#ffffff', alpha: 0, decay: 0 };
@@ -333,8 +335,8 @@ export class ParticleSystem {
     /**
      * Full-screen flash (drawn by renderScreen). Attenuated by source distance; dimmed under reduced motion.
      * Photosensitivity guard: peak alpha is capped at SCREEN_FLASH_MAX and a new flash starts at most once
-     * per SCREEN_FLASH_GAP seconds (under 3 flashes a second, WCAG 2.3.1); a stronger one may still extend
-     * the flash already on screen.
+     * per SCREEN_FLASH_GAP seconds (under 3 flashes a second, WCAG 2.3.1). Any rise of the overlay counts as
+     * a new flash, so re-triggering a flash that is still fading cannot make it pulse faster.
      */
     flashScreen(color = '#ffffff', alpha = 0.4, life = 0.25, wx, wy) {
         let a = alpha;
@@ -343,19 +345,26 @@ export class ParticleSystem {
         a = Math.min(SCREEN_FLASH_MAX, a);
         if (a <= 0.01) return;
         const f = this.screenFlash;
-        const sinceLast = this._shakeTime - (f.startedAt ?? -Infinity);
-        if (f.alpha <= 0.004 && sinceLast < SCREEN_FLASH_GAP) return;
-        if (a >= f.alpha) {
-            if (f.alpha <= 0.004) f.startedAt = this._shakeTime;
-            f.color = color;
-            f.alpha = a;
-            f.decay = f.alpha / Math.max(0.05, life);
-        }
+        if (a <= f.alpha) return; // the overlay is already this bright
+        if (this._shakeTime - (f.startedAt ?? -Infinity) < SCREEN_FLASH_GAP) return;
+        f.startedAt = this._shakeTime;
+        f.color = color;
+        f.alpha = a;
+        f.decay = f.alpha / Math.max(0.05, life);
     }
 
-    /** Additive radial light (hex colour) at a world point; stronger at night. */
+    /**
+     * Additive radial light (hex colour) at a world point; stronger at night. Large lights (radius >= 60,
+     * lightning, meteor, nuke) share the screen-flash pace: lights asked in the same frame count as one
+     * flash, a later one waits SCREEN_FLASH_GAP.
+     */
     spawnFlash(wx, wy, radius = 48, color = '#ffd28a', life = 0.3) {
         if (!this.isVisible(wx, wy, radius + CULL_MARGIN)) return;
+        if (radius >= BIG_FLASH_RADIUS) {
+            const since = this._shakeTime - this._bigFlashAt;
+            if (since > 1e-9 && since < SCREEN_FLASH_GAP) return;
+            this._bigFlashAt = this._shakeTime;
+        }
         capPush(this.flashes, { x: wx, y: wy, radius, color, life, maxLife: life }, MAX_FLASHES);
     }
 
@@ -1280,7 +1289,10 @@ export class ParticleSystem {
 
     _boltAlpha(b) {
         if (b.age < 0.05) return 0.45; // leader
-        if (b.age < 0.24) return (Math.floor(b.age * 40) & 1) === 0 ? 1 : 0.55; // flickering strike
+        if (b.age < 0.24) {
+            if (this.reducedMotion) return 0.8; // steady strike: no flicker under reduced motion
+            return (Math.floor(b.age * 40) & 1) === 0 ? 1 : 0.55; // flickering strike
+        }
         return 0;
     }
 

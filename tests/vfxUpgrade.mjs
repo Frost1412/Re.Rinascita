@@ -265,6 +265,40 @@ export default (test) => {
         }
         assert.ok(starts <= 8, `flash starts in 3 s: ${starts}`);
         assert.ok(starts >= 2, `flashes still happen: ${starts}`);
+
+        // long flashes re-asked every 0.15 s while the last one still fades (lightning dragged across
+        // tiles): count rises of the overlay, must stay under 3 per second
+        const drag = viewed(10);
+        let rises = 0;
+        for (let i = 0; i < 180; i++) {
+            const before = drag.screenFlash.alpha;
+            if (i % 9 === 0) drag.flashScreen('#e8f4ff', 0.32, 0.25, 320, 180);
+            if (drag.screenFlash.alpha > before + 1e-6) rises++;
+            drag.update(1 / 60);
+        }
+        assert.ok(rises <= 8, `overlay rises in 3 s: ${rises}`);
+        assert.ok(rises >= 2, `flashes still happen: ${rises}`);
+
+        // big local lights share the pace; lights asked in the same frame count as one flash
+        const lights = viewed(10);
+        lights.spawnFlash(320, 180, 78, '#bde0fe', 0.5);
+        lights.spawnFlash(320, 60, 110, '#caf0f8', 0.18);
+        assert.equal(lights.flashes.length, 2, 'same-frame lights pass together');
+        lights.update(1 / 60);
+        lights.spawnFlash(320, 180, 78, '#bde0fe', 0.5);
+        assert.equal(lights.flashes.length, 2, 'a big light 1 frame later waits');
+        lights.spawnFlash(320, 180, 20, '#ffc46b', 0.2);
+        assert.equal(lights.flashes.length, 3, 'small lights are not paced');
+        drain(lights, 0.5, 1 / 60);
+        lights.spawnFlash(320, 180, 78, '#bde0fe', 0.5);
+        assert.equal(lights.flashes.length, 1, 'after the gap a big light shows again');
+
+        // reduced motion: the lightning core holds steady instead of flickering
+        const calm = viewed(10);
+        calm.setReducedMotion(true);
+        const alphas = new Set();
+        for (let age = 0.06; age < 0.24; age += 0.01) alphas.add(calm._boltAlpha({ age }));
+        assert.deepEqual([...alphas], [0.8]);
     });
 
     test('VFX ambient emitters are view-only and capped per frame', () => {

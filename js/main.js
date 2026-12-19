@@ -11,7 +11,7 @@ import { SaveManager } from './saveManager.js?v=32.0';
 import { I18n } from './i18n.js?v=33.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon, eventIcon } from './icons.js?v=10.0';
-import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
+import { mountTitleScreen } from './title/titleScreen.js?v=34.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 import { councilFavours, CTX_WAR } from './council.js';
@@ -1171,7 +1171,9 @@ function init() {
     // Menu dropdown (save / load / export / import / laws / codex / sound / language)
     const btnMenu = document.getElementById('btnMenu');
     const hudMenu = document.getElementById('hudMenu');
-    const menuItems = () => [...hudMenu.querySelectorAll('[role^="menuitem"]')];
+    // Focus order: the menu items plus the volume sliders (ArrowUp/Down move between them,
+    // ArrowLeft/Right and Home/End stay native on a slider and set its level).
+    const menuItems = () => [...hudMenu.querySelectorAll('[role^="menuitem"], .hud-menu-vol input[type="range"]')];
     const isMenuOpen = () => !hudMenu.classList.contains('is-hidden');
     const openMenu = (focusFirst = false) => {
         hudMenu.classList.remove('is-hidden');
@@ -1202,6 +1204,8 @@ function init() {
     hudMenu.addEventListener('keydown', (e) => {
         const items = menuItems();
         const i = items.indexOf(document.activeElement);
+        const onSlider = document.activeElement?.matches?.('input[type="range"]');
+        if (onSlider && (e.key === 'Home' || e.key === 'End')) return;
         let next = null;
         if (e.key === 'ArrowDown') next = items[(i + 1) % items.length];
         else if (e.key === 'ArrowUp') next = items[(i - 1 + items.length) % items.length];

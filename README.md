@@ -135,8 +135,23 @@ Chiến tranh trong **RE.Rinascita** là những **chiến dịch tổ chức b�
   - **Sinh cảnh** — cá mập, hải xà bơi mãi nơi biển sâu, cua lang thang chẳng xa bờ quá bốn ô; muông thú sinh sôi theo cặp và **không vượt sức chứa** của đất.
   - **Tính khí từng loài** — **Kraken** đánh chìm thuyền bè; **Bộ Xương** mạnh lên lúc nửa đêm, yếu đi dưới nắng và tìm bóng râm khi trời sáng; **Mộc Tinh** dập lửa rừng và trừng phạt kẻ đốn cây trong lùm của nó; **Heo Rừng** mặc kệ người cho tới khi bị đánh; **Kỳ Lân** che chở cừu non trước nanh sói và chữa lành đồng loại.
   - **Săn bắn** — thợ săn đuổi kịp con hươu đang chạy và **mang thịt về làng**, nhưng tha cho loài đã chạm ngưỡng tuyệt chủng.
-- **67 Quyền Năng Trên Thanh Hoàng Gia**: Sáu học phái (*Kiến Tạo, Tài Nguyên, Vương Quốc, Sinh Vật, Huyền Thoại, Đại Họa*) trên **thanh công cụ mới** — mỗi nút kèm tên, lời giải và phím tắt — với VFX bốn tầng: vụ nổ, nhát chém, tia chớp, thiên thạch, UFO và âm thanh **Lo-Fi BGM + SFX Web Audio API**.
+- **67 Quyền Năng Trên Thanh Hoàng Gia**: Sáu học phái (*Kiến Tạo, Tài Nguyên, Vương Quốc, Sinh Vật, Huyền Thoại, Đại Họa*) trên **thanh công cụ mới** — mỗi nút kèm tên, lời giải và phím tắt — với hiệu ứng ánh sáng và âm thanh riêng cho từng quyền năng (xem chương Ⅵ).
 - **Biên Niên Sử Nhấp Tọa Độ & Inspector Sâu**: Nhấp vào bất kỳ biến cố lịch sử nào để ống kính bay thẳng tới chiến trường; đánh dấu Nhân vật Yêu thích (`★`), đổi tên (`✎`), soi **Binh chủng, Chiến thuật công/thủ, Gia đình, Công hội, Thánh vật, Sĩ khí**, cùng **lòng trung thành và ước nguyện** của từng cư dân, **chính thể, ngân khố, bất ổn, hiệp ước và quốc sách hội đồng** của từng thành; bảng **Đo lường Nhận thức** (`🧠`) cho từng cư dân; an toàn dữ liệu với **`SaveManager v8`** (lưu cả trí nhớ học được, hiệp ước, sổ chiến tranh, chính thể, ngân khố, lòng trung thành, ước nguyện và hội đồng quốc gia; đọc được mọi bản lưu từ `v1`) và **Autosave 60 giây**.
+
+### Ⅵ. Thanh Âm & Ánh Sáng Của Thế Giới — Âm Thanh Theo Vị Trí, Nhạc Theo Thời Thế & Ánh Lửa Trong Đêm
+
+Toàn bộ âm thanh và hình ảnh đều **sinh bằng mã** (không một tệp âm thanh hay ảnh động nào), và chẳng bao giờ chạm tới dòng vận mệnh của thế giới.
+
+- **Âm thanh có chỗ đứng**: mỗi tiếng gươm, tiếng cung, tiếng búa đều phát ra **từ đúng nơi nó xảy ra** — lệch trái lệch phải theo ống kính, nhỏ dần khi ở xa và **im bặt khi ở ngoài tầm nghe**; thu nhỏ tầm mắt thì tiếng vụn vặt lùi xa như nhìn bản đồ.
+- **Bàn trộn ba kênh**: hiệu ứng, âm nền và nhạc đi qua một **bộ giới hạn âm lượng** (không bao giờ vỡ tiếng khi trăm sự cùng xảy ra) và một **hồi âm không gian** tự sinh; **ngân sách giọng** dành chỗ cho biến cố lớn trước tiếng gà kêu chó sủa.
+- **Biên niên có tiếng**: hơn 40 loại biến cố — thăng thiên kỷ nguyên, đăng quang, nổi loạn, phản bội, trống trận, hòa ước, cống nạp, cưới hỏi, sinh nở, lễ hội, thuyền ra khơi, công trình sụp đổ… — mỗi loại một khúc riêng, vang lên tại chính thành trì nơi nó diễn ra.
+- **Nhạc theo thời thế**: nhạc nền Lo-Fi tự soạn theo **ba tâm trạng** — *ban ngày* thong thả, *đêm* thưa và trầm với tiếng chuông, *chiến tranh* dồn dập trống kèn khi có vương quốc đang giao chiến gần tầm mắt (hoặc quá một phần ba thế giới chìm trong binh lửa); đổi tâm trạng đúng nhịp, không chập chờn.
+- **Âm nền sống**: tiếng sóng khi nhìn ra biển, gió trên núi tuyết, lửa reo khi rừng cháy, chim hót ban ngày và dế kêu ban đêm — tất cả theo đúng những gì ống kính đang thấy; tạm dừng thời gian thì muông thú cũng lặng.
+- **Bốn thanh âm lượng** trong *Menu* (*Tổng · Hiệu ứng · Nhạc · Âm nền*), được ghi nhớ giữa các lần chơi; âm thanh tự ngưng khi chuyển sang thẻ khác.
+- **Ánh sáng trong đêm**: lửa, phép thuật, tia chớp và vụ nổ **tỏa sáng xuyên màn đêm**; Thái Dương Bạo Phát có cột sáng, vòng sóng xung kích và chớp màn hình; động đất để lại gợn sóng mặt đất.
+- **Rung màn hình theo chấn thương**: rung mạnh dần theo cường độ, êm dần theo thời gian, nhẹ đi khi biến cố ở xa ống kính.
+- **Chăm sóc người chơi**: chớp màn hình **bị giới hạn độ sáng và dưới 3 lần mỗi giây** (chuẩn an toàn cho người nhạy cảm ánh sáng); khi hệ điều hành bật *giảm chuyển động*, rung màn hình tắt hẳn và chớp sáng dịu đi.
+- **Tự điều tiết**: hạt hiệu ứng ngoài tầm mắt không được sinh ra, mọi mảng hiệu ứng đều có trần, và khi khung hình tụt dưới 40 FPS thì lượng hạt tự giảm một nửa.
 
 ---
 
@@ -158,6 +173,7 @@ Chiến tranh trong **RE.Rinascita** là những **chiến dịch tổ chức b�
 | Soi xét một linh hồn (*Inspect*) | `I` |
 | Thu nhỏ / Nới rộng cọ quyền năng | `[` / `]` |
 | Bật / Tắt SFX · Nhạc nền Lo-Fi | `M` · `B` |
+| Chỉnh âm lượng Tổng · Hiệu ứng · Nhạc · Âm nền | *Menu* → thanh trượt |
 | Họa Cảnh Thuần Khiết (*Photo Mode* — ẩn UI) | `F` |
 | Mở bảng mật lệnh | `?` |
 | Đóng trình đơn / bảng | `Esc` |
@@ -174,7 +190,8 @@ Dẫu chở nặng một thế giới nơi từng cư dân, từng con thú đ�
   - `diplomacy.js` (ước lượng sức mạnh · chọn mục tiêu · sổ chiến tranh · hòa ước có điều khoản), `statecraft.js` (chính thể · ngân khố · ổn định · chiếm đóng), `treaties.js` (hiệp ước theo thời đại), `mind.js` (lòng trung thành · ước nguyện · ký ức xã hội), `council.js` (hội đồng quốc gia chấm điểm & tự học).
   - `rlBrain.js` (bộ não học tăng cường: 216 trạng thái × 9 ý định), `rlMlp.js` + `rlMlpWeights.js` (trực giác MLP `12 → 16 → 9` cho `T3 → T6`).
   - `tools/trainRlMlp.mjs` (huấn luyện MLP bằng Evolution Strategies tất định), `tools/rlSoak.mjs` (đo tử vong theo thời kỳ & chi phí RL), `tools/civSoak.mjs` (chạy song song nhiều thế giới không đồ họa hàng trăm năm để đo chiến tranh, hòa ước, nội loạn, hiệp ước, ước nguyện và quốc sách — kết quả trong [`docs/civ-soak.md`](./docs/civ-soak.md)).
-  - `renderer.js`, `render/` (*atlas nhân vật · sinh vật · công trình · đường sá*), `art/` (họa sư công trình), `title/` (cổng đón điện ảnh), `vfx.js`.
+  - `renderer.js`, `render/` (*atlas nhân vật · sinh vật · công trình · đường sá*), `art/` (họa sư công trình), `title/` (cổng đón điện ảnh), `vfx.js` (hạt · ánh sáng cộng dồn · rung màn hình · chớp màn hình có giới hạn).
+  - `audio.js` (bàn trộn · âm thanh theo vị trí · ngân sách giọng · bảng âm biến cố), `audioMusic.js` (nhạc thích ứng ba tâm trạng, lên lịch trước trên đồng hồ âm thanh), `audioAmbience.js` (âm nền theo khung nhìn). Kế hoạch & kiểm toán: [`docs/sfx-vfx-upgrade.md`](./docs/sfx-vfx-upgrade.md).
 - **Tối ưu Khung Hình Mượt Như Lụa**:
   - Địa hình chia thành **mảnh `256 px`** (nướng ở độ phân giải gấp đôi cho họa tiết `32 px`) — chỉ vẽ lại mảnh vừa đổi thay.
   - Biên cương làng được **ghi nhớ thành nét vẽ sẵn (`Path2D`)** và chỉ họa khi nằm trong tầm mắt.
@@ -195,7 +212,7 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **354 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia):
+Khởi chạy **376 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia — cùng âm thanh theo vị trí, nhạc thích ứng, âm nền và hiệu ứng ánh sáng):
 
 ```bash
 npm test
