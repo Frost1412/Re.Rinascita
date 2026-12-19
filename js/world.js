@@ -502,6 +502,14 @@ export class World {
             if (this.majorEvents.length > 80) this.majorEvents.pop();
             this.events = this.majorEvents;
         }
+        // Presentation hook (audio cues); never feeds back into the simulation.
+        if (this.onEvent) {
+            try {
+                this.onEvent(entry);
+            } catch {
+                // a cue must never break a simulation tick
+            }
+        }
     }
 
     /** Smooth day/night rhythm (0 = noon, 1 = midnight) synced to simulation ticks. */

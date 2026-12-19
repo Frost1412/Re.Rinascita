@@ -6,16 +6,16 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=33.0';
+import { Engine } from './engine.js?v=34.0';
 import { SaveManager } from './saveManager.js?v=32.0';
-import { I18n } from './i18n.js?v=32.0';
+import { I18n } from './i18n.js?v=33.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon, eventIcon } from './icons.js?v=10.0';
-import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
+import { mountTitleScreen } from './title/titleScreen.js?v=34.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 import { councilFavours, CTX_WAR } from './council.js';
-import { TICKS_PER_YEAR } from './world.js?v=32.0';
+import { TICKS_PER_YEAR } from './world.js?v=33.0';
 
 const TAB_CATEGORIES = Object.freeze({
     genesis: ['genesis'],
@@ -987,6 +987,12 @@ function init() {
         lblMenuSfx.textContent = t('hud.menu.sfx');
         lblMenuBgm.textContent = t('hud.menu.bgm');
         lblMenuLang.textContent = t('hud.menu.lang');
+        const lblMenuVol = document.getElementById('lblMenuVol');
+        if (lblMenuVol) lblMenuVol.textContent = t('hud.menu.vol');
+        for (const ch of ['master', 'sfx', 'music', 'ambience']) {
+            const el = document.getElementById(`lblVol_${ch}`);
+            if (el) el.textContent = t(`hud.vol.${ch}`);
+        }
         lblHelpTitle.textContent = t('hud.help.title');
         btnCloseHelp.setAttribute('aria-label', t('hud.help.close'));
         renderHelpSheet();
@@ -1059,7 +1065,7 @@ function init() {
 
     tabButtons.forEach((btn) => {
         btn.addEventListener('click', () => {
-            engine.audio.playClick();
+            engine.audio.playTabChime(btn.dataset.tab);
             tabButtons.forEach((b) => {
                 b.classList.toggle('is-active', b === btn);
                 b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
@@ -1165,7 +1171,9 @@ function init() {
     // Menu dropdown (save / load / export / import / laws / codex / sound / language)
     const btnMenu = document.getElementById('btnMenu');
     const hudMenu = document.getElementById('hudMenu');
-    const menuItems = () => [...hudMenu.querySelectorAll('[role^="menuitem"]')];
+    // Focus order: the menu items plus the volume sliders (ArrowUp/Down move between them,
+    // ArrowLeft/Right and Home/End stay native on a slider and set its level).
+    const menuItems = () => [...hudMenu.querySelectorAll('[role^="menuitem"], .hud-menu-vol input[type="range"]')];
     const isMenuOpen = () => !hudMenu.classList.contains('is-hidden');
     const openMenu = (focusFirst = false) => {
         hudMenu.classList.remove('is-hidden');
@@ -1196,6 +1204,8 @@ function init() {
     hudMenu.addEventListener('keydown', (e) => {
         const items = menuItems();
         const i = items.indexOf(document.activeElement);
+        const onSlider = document.activeElement?.matches?.('input[type="range"]');
+        if (onSlider && (e.key === 'Home' || e.key === 'End')) return;
         let next = null;
         if (e.key === 'ArrowDown') next = items[(i + 1) % items.length];
         else if (e.key === 'ArrowUp') next = items[(i - 1 + items.length) % items.length];
@@ -1355,7 +1365,7 @@ function init() {
             'Generate a new world? Unsaved progress will be lost.',
             'Generare un nuovo mondo? I progressi non salvati andranno persi.'
         )) return;
-        engine.audio.playClick();
+        engine.audio.playPresetSelect();
         lastConfirmedPreset = presetSelect.value;
         engine.regenerateWorld(presetSelect.value);
         showToast(t('toast.newWorld'));
@@ -1384,6 +1394,25 @@ function init() {
         engine.clearAll();
         showToast(t('toast.cleared'));
     });
+
+    // Volume sliders (master / effects / music / ambience), persisted by the audio engine.
+    for (const input of document.querySelectorAll('.hud-menu-vol input[data-vol]')) {
+        const ch = input.dataset.vol;
+        const out = input.parentElement.querySelector('output');
+        const show = () => {
+            if (out) out.textContent = input.value;
+        };
+        input.value = String(Math.round(engine.audio.getVolume(ch) * 100));
+        show();
+        input.addEventListener('input', () => {
+            engine.audio.unlock();
+            engine.audio.setVolume(ch, Number(input.value) / 100);
+            show();
+        });
+        input.addEventListener('change', () => {
+            if (ch === 'sfx' || ch === 'master') engine.audio.playClick();
+        });
+    }
 
     btnSound.addEventListener('click', () => {
         engine.audio.toggleMute();

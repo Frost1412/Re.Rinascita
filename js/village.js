@@ -462,7 +462,7 @@ export class Village {
         }
         this.recalcMaxPop();
         const node = this.techNode;
-        world?.logEvent('tech', 'event.tech', `${this.name} → ${node.names.en}`);
+        world?.logEvent('tech', 'event.tech', `${this.name} → ${node.names.en}`, this.centerX, this.centerY);
         return true;
     }
 

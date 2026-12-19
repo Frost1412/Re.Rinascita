@@ -36,6 +36,12 @@ import { TreatyMethods } from './treaties.js';
 import { CouncilMethods } from './council.js';
 import { MindAIMethods, colonistScore, topBy, addAffinity, affinityOf, isKin, loyaltyOf, AFFINITY_MARRIAGE, AFFINITY_KIN, LOYALTY_REBEL } from './mind.js';
 
+/** The AI's audio placed at tile coords (x, y) for the next play call; floor keeps big moments audible off-screen. */
+function sfxAt(ai, x, y, floor = 0) {
+    const a = ai?.audio;
+    return a?.at ? a.at(x * ai.world.tileSize, y * ai.world.tileSize, floor ? { floor } : null) : a;
+}
+
 /** Spawned civilised people start aged ADULT_AGE_MIN..+SPAN of their lifespan (childhood ends at 0.14). */
 const ADULT_AGE_MIN = 0.15;
 const ADULT_AGE_SPAN = 0.15;
@@ -1056,7 +1062,7 @@ export class AISystem {
                     this.vfx?.spawnBurst(e.x * this.world.tileSize, e.y * this.world.tileSize, 12, { color: '#ff9f1c', minSpeed: 15, maxSpeed: 45, size: 2.5, life: 0.7, gravity: -20 });
                     this.vfx?.spawnPillar?.(e.x * this.world.tileSize, e.y * this.world.tileSize, '#ff9f1c', 16, 0.9);
                     this.vfx?.spawnRing?.(e.x * this.world.tileSize, e.y * this.world.tileSize, 28, '#ffd166', 0.55);
-                    this.audio?.playPhoenixRebirth?.();
+                    sfxAt(this, e.x, e.y)?.playPhoenixRebirth?.();
                     this.world.logEvent('festival', 'event.phoenixRebirth', e.name);
                     continue;
                 }
@@ -1110,7 +1116,7 @@ export class AISystem {
                     if (v) {
                         const key = (v.leaderRating ?? 5) >= 7 ? 'event.stateFuneral' : 'event.rulerDied';
                         this.world.logEvent('skull', key, `${v.name}: ${e.name}`, v.centerX, v.centerY);
-                        this.audio?.playRoyalFuneral?.();
+                        sfxAt(this, v.centerX + 0.5, v.centerY + 0.5, 0.3)?.playRoyalFuneral?.();
                         // Remember the fallen ruler so the election can favour their children.
                         v.lastLeaderId = e.id;
                         v.leaderId = null;
@@ -1297,7 +1303,7 @@ export class AISystem {
                         this.world.logEvent('war', 'event.coup', `${v.name}: ${usurper.name} → ${curLeader.name}`);
                         this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 0.7);
                         this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, '#ff595e', 18, 0.95);
-                        this.audio?.playCoupAlarm?.();
+                        sfxAt(this, v.centerX + 0.5, v.centerY + 0.5, 0.3)?.playCoupAlarm?.();
                         curLeader.role = 'soldier';
                         curLeader.caste = 'worker';
                         curLeader.takeDamage(curLeader.maxHp * 0.6);
@@ -1845,7 +1851,7 @@ export class AISystem {
             this._adjustKingdomTrust(v.kingdomId, partner.kingdomId, HARBOR_TRADE_TRUST);
             this._adjustKingdomTrust(partner.kingdomId, v.kingdomId, HARBOR_TRADE_TRUST);
             this.vfx?.spawnText?.((v.centerX + 0.5) * this.world.tileSize, v.centerY * this.world.tileSize - 6, `+${HARBOR_TRADE_GOLD}g`, '#ffd166', 1.1);
-            this.audio?.playTradeBell?.();
+            sfxAt(this, v.centerX + 0.5, v.centerY + 0.5)?.playTradeBell?.();
             this.world.logEvent('village', 'event.trade', `${v.name} ↔ ${partner.name}`);
             return true;
         }
@@ -2755,7 +2761,7 @@ export class AISystem {
                     member.homeBuildingId = null;
                     member.workBuildingId = null;
                 }
-                this.audio?.playVillageFounded();
+                sfxAt(this, tx + 0.5, ty + 0.5, 0.25)?.playVillageFounded?.();
                 this.world.logEvent('🏰', 'event.village', `${village.name} (${village.race})`, tx, ty);
                 break; // Found at most 1 village per check cycle
             }
@@ -3010,7 +3016,7 @@ export class AISystem {
             e.path = [];
         }
         home.electNewLeader(settlers.filter((e) => !e.isChild()), w, false);
-        this.audio?.playVillageFounded?.();
+        sfxAt(this, best.x + 0.5, best.y + 0.5, 0.25)?.playVillageFounded?.();
         w.logEvent('🚩', 'event.homeland', `${home.name} (${race})`, best.x, best.y);
         return home;
     }
@@ -3087,7 +3093,7 @@ export class AISystem {
         const claims = founders.length > 0 ? new Map(founders.map((e) => [e.id, { bonus: 50 }])) : null;
         if (settlers.length > 0) colony.electNewLeader(settlers, w, false, claims);
         for (const e of founders) e._completeGoal(this, colony);
-        this.audio?.playVillageFounded?.();
+        sfxAt(this, tgt.x + 0.5, tgt.y + 0.5, 0.25)?.playVillageFounded?.();
         this.vfx?.spawnPillar?.((tgt.x + 0.5) * w.tileSize, (tgt.y + 0.5) * w.tileSize, colony.color || '#ffd166', 18, 1.1);
         this.world.logEvent('🚩', 'event.colonize', `${homeVillage.kingdomName} → ${colony.name}`, tgt.x, tgt.y);
         return colony;
@@ -3148,7 +3154,7 @@ export class AISystem {
             a.resources[bRes] = (a.resources[bRes] ?? 0) + mult;
             a.resources.gold += (a.race === 'human' ? 2 : 1);
             b.resources.gold += (b.race === 'human' ? 2 : 1);
-            this.audio?.playTradeBell?.();
+            sfxAt(this, a.centerX + 0.5, a.centerY + 0.5)?.playTradeBell?.();
             this.vfx?.spawnText?.((a.centerX + 0.5) * this.world.tileSize, a.centerY * this.world.tileSize - 8, `+${mult} ${bRes}`, '#72efdd', 1.1);
             return true;
         }
@@ -3232,7 +3238,7 @@ export class AISystem {
                     target.bloodFeuds.add(v.kingdomId);
                 }
                 this._setKingdomRelation(v.kingdomId, target.kingdomId, 'war');
-                this.audio?.playWarHorn?.();
+                sfxAt(this, target.centerX + 0.5, target.centerY + 0.5, 0.35)?.playWarHorn?.();
                 this.world.logEvent('war', WAR_REASON_EVENTS[pick.reason] ?? 'event.mobilize', `${v.kingdomName} → ${target.name} (${target.kingdomName})`, target.centerX, target.centerY);
                 // The target's defensive allies and overlord answer the call to arms.
                 this._callToArms(target.kingdomId, v.kingdomId);
@@ -3495,7 +3501,7 @@ export class AISystem {
                     this._adjustKingdomTrust(a.kingdomId, b.kingdomId, 18);
                     this._adjustKingdomTrust(b.kingdomId, a.kingdomId, 18);
                     this._signTruce(a.kingdomId, b.kingdomId);
-                    this.audio?.playPeaceTreaty?.();
+                    sfxAt(this, a.centerX + 0.5, a.centerY + 0.5, 0.35)?.playPeaceTreaty?.();
                     this.world.logEvent('☮', 'event.crisisPact', `${a.kingdomName} ↔ ${b.kingdomName}`);
                     continue;
                 }
@@ -3546,7 +3552,7 @@ export class AISystem {
                             if (tr < 12) this._adjustKingdomTrust(x, y, 12 - tr);
                         }
                         this._signTruce(a.kingdomId, b.kingdomId);
-                        this.audio?.playPeaceTreaty?.();
+                        sfxAt(this, a.centerX + 0.5, a.centerY + 0.5, 0.35)?.playPeaceTreaty?.();
                         this.world.logEvent('☮', 'event.peace', `${a.kingdomName} ↔ ${b.kingdomName}`);
                     } else if (tier === 'trade_pact' && prevTier === 'trade_pact' && simRandom() < 0.28) {
                         // Envoys exchange gifts: a trade pact deepens toward friendship. (Royal marriages
@@ -3572,7 +3578,7 @@ export class AISystem {
                     if (tier === 'war' && prevTier !== 'war' && !barred && !secondFront &&
                         simRandom() < Math.min(this._allianceDeterrence(a, b), this._allianceDeterrence(b, a))) {
                         this._setKingdomRelation(a.kingdomId, b.kingdomId, 'war');
-                        this.audio?.playWarHorn?.();
+                        sfxAt(this, a.centerX + 0.5, a.centerY + 0.5, 0.4)?.playWarHorn?.();
                         this.world.logEvent('⚔', 'event.war', `${a.kingdomName} vs ${b.kingdomName}`);
                         // A falling-out: the weaker realm is the one defending, and calls its allies.
                         const aWeaker = this._kingdomPower(a.kingdomId) < this._kingdomPower(b.kingdomId);
@@ -3941,7 +3947,7 @@ export class AISystem {
 
             this.vfx?.spawnExplosion((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, 1.0);
             this.vfx?.spawnPillar?.((centerX + 0.5) * this.world.tileSize, (centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
-            this.audio?.playWarHorn?.();
+            sfxAt(this, centerX + 0.5, centerY + 0.5, 0.35)?.playWarHorn?.();
             this.world.logEvent('war', 'event.annexed', `${captor.name} ← ${oldName}`, centerX, centerY);
             this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${oldName} (${prevKingdomName})`, centerX, centerY);
             return;
@@ -3997,7 +4003,7 @@ export class AISystem {
 
         this.vfx?.spawnExplosion((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, 1.0);
         this.vfx?.spawnPillar?.((v.centerX + 0.5) * this.world.tileSize, (v.centerY + 0.5) * this.world.tileSize, captor.color || '#ffd166', 24, 1.2);
-        this.audio?.playWarHorn?.();
+        sfxAt(this, v.centerX + 0.5, v.centerY + 0.5, 0.35)?.playWarHorn?.();
         this.world.logEvent('war', 'event.conquest', `${captor.kingdomName} → ${v.name} (${prevKingdomName})`, v.centerX, v.centerY);
     }
 
@@ -4060,7 +4066,7 @@ export class AISystem {
                             this._adjustKingdomTrust(donor.kingdomId, rec.kingdomId, 6);
                             this._adjustKingdomTrust(rec.kingdomId, donor.kingdomId, 6);
                         }
-                        this.audio?.playTradeBell?.();
+                        sfxAt(this, rec.centerX + 0.5, rec.centerY + 0.5)?.playTradeBell?.();
                         this.world.logEvent('village', 'event.aidShipment', `${donor.name} → ${rec.name}`, rec.centerX, rec.centerY);
                     }
 

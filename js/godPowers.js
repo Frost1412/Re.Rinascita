@@ -83,6 +83,16 @@ export class GodPowers {
     }
 
     /**
+     * The audio engine placed at world pixel (wx, wy) for its next play call (stereo pan and distance
+     * from the camera), or null without audio. Cosmetic only: never touches the simulation.
+     */
+    _sfx(wx, wy) {
+        const a = this.audio;
+        if (!a) return null;
+        return typeof a.at === 'function' ? a.at(wx, wy) : a;
+    }
+
+    /**
      * Applies a power centered at grid tile (tx, ty).
      * @param {string} toolId
      * @param {number} tx
@@ -109,7 +119,7 @@ export class GodPowers {
         if (toolId.startsWith('spawn:')) {
             const raceId = toolId.slice(6);
             this.ai.spawnEntity(raceId, tx + 0.5 + (simRandom() - 0.5) * 0.4, ty + 0.5 + (simRandom() - 0.5) * 0.4);
-            this.audio?.playSpawn(raceId);
+            this._sfx(wx, wy)?.playSpawn(raceId);
             return true;
         }
 
@@ -193,7 +203,7 @@ export class GodPowers {
         }
 
         this.vfx.spawnRainDrops(wx, wy, (r + 0.6) * ts, false);
-        this.audio?.playRain(false);
+        this._sfx(wx, wy)?.playRain(false);
         return true;
     }
 
@@ -220,7 +230,7 @@ export class GodPowers {
 
         this.ai.damageEntitiesInRadius(cx + 0.5, cy + 0.5, r + 0.8, 12, 0, true);
         this.vfx.spawnRainDrops(wx, wy, (r + 0.6) * ts, true);
-        this.audio?.playRain(true);
+        this._sfx(wx, wy)?.playRain(true);
         return true;
     }
 
@@ -234,7 +244,7 @@ export class GodPowers {
             }
         }
         this.vfx.spawnPlagueSpores(wx, wy, (r + 0.6) * ts);
-        this.audio?.playPlague();
+        this._sfx(wx, wy)?.playPlague();
         return true;
     }
 
@@ -262,7 +272,8 @@ export class GodPowers {
         }
 
         this.vfx.spawnHealSparkles(wx, wy, (r + 0.6) * ts);
-        this.audio?.playHeal();
+        this.vfx.spawnFlash?.(wx, wy, (r + 1.6) * ts, '#caf0f8', 0.5);
+        this._sfx(wx, wy)?.playHeal();
         return true;
     }
 
@@ -294,7 +305,7 @@ export class GodPowers {
     _lightningStrike(cx, cy, wx, wy) {
         const w = this.world;
         this.vfx.spawnLightningBolt(wx, wy);
-        this.audio?.playLightning();
+        this._sfx(wx, wy)?.playLightning();
 
         for (let dy = -2; dy <= 2; dy++) {
             for (let dx = -2; dx <= 2; dx++) {
@@ -323,10 +334,10 @@ export class GodPowers {
     }
 
     _meteor(cx, cy, wx, wy) {
-        this.audio?.playFire();
+        this._sfx(wx, wy)?.playMeteorFall();
         // The falling meteor is purely visual; the impact runs on the simulation clock after the
         // ~0.9 s fall, so it also happens headless or when rendering is skipped.
-        this.vfx?.spawnMeteor?.(wx, wy, () => this.audio?.playExplosion(1.6));
+        this.vfx?.spawnMeteor?.(wx, wy, () => this._sfx(wx, wy)?.playExplosion(1.6));
         this.ai.scheduleSimEvent(METEOR_FALL_SECONDS, () => {
             const w = this.world;
             for (let dy = -4; dy <= 4; dy++) {
@@ -366,8 +377,8 @@ export class GodPowers {
 
     _earthquake(cx, cy, r, wx, wy) {
         const w = this.world;
-        this.vfx.addShake(11);
-        this.audio?.playEarthquake();
+        this.vfx.addShake(11, wx, wy);
+        this._sfx(wx, wy)?.playEarthquake();
 
         for (let dy = -r; dy <= r; dy++) {
             for (let dx = -r; dx <= r; dx++) {
@@ -391,8 +402,10 @@ export class GodPowers {
             }
         }
 
-        // Dust puffs
-        for (let i = 0; i < 14; i++) {
+        // Dust puffs (cosmetic: skipped when the quake is off-screen) and a ground ripple
+        const quakeSeen = this.vfx.isVisible ? this.vfx.isVisible(wx, wy, r * 11 + 64) : true;
+        this.vfx.spawnRing?.(wx, wy, (r + 1) * 22, 'rgba(160, 145, 130, 0.75)', 0.7);
+        for (let i = 0; quakeSeen && i < 14; i++) {
             this.vfx.emit(
                 wx + (Math.random() - 0.5) * r * 22,
                 wy + (Math.random() - 0.5) * r * 22,
@@ -414,8 +427,8 @@ export class GodPowers {
     _tnt(cx, cy, r, wx, wy) {
         const w = this.world;
         this.vfx.spawnExplosion(wx, wy, 1.35);
-        this.vfx.addShake(10);
-        this.audio?.playExplosion(1.2);
+        this.vfx.addShake(10, wx, wy);
+        this._sfx(wx, wy)?.playExplosion(1.2);
 
         for (let dy = -r; dy <= r; dy++) {
             for (let dx = -r; dx <= r; dx++) {
@@ -450,8 +463,8 @@ export class GodPowers {
         this.ai.maxWildlifeEntities = prevMax;
 
         this.vfx.spawnExplosion(wx, wy, 1.5);
-        this.vfx.addShake(15);
-        this.audio?.playExplosion(1.6);
+        this.vfx.addShake(15, wx, wy);
+        this._sfx(wx, wy)?.playCrabzillaRoar();
         this.world.logEvent('crabzilla', 'event.crabzilla', `(${cx},${cy})`);
         return true;
     }
@@ -460,7 +473,7 @@ export class GodPowers {
         this.vfx.spawnUfo(wx, wy, (ux, uy) => {
             const tx = Math.floor(ux / this.world.tileSize);
             const ty = Math.floor(uy / this.world.tileSize);
-            this.audio?.playLightning();
+            this._sfx(ux, uy)?.playPlasmaZap();
             this.vfx.spawnExplosion(ux, uy + 24, 0.75);
             const tile = this.world.getTile(tx, ty);
             if (tile && !tile.isWater()) {
@@ -471,7 +484,7 @@ export class GodPowers {
             this.ai.damageEntitiesInRadius(tx + 0.5, ty + 0.5, 2.6, 55, 2.2, false);
             this.ai.damageBuildingsInRadius(tx + 0.5, ty + 0.5, 2.2, 110);
         });
-        this.audio?.playHeal();
+        this._sfx(wx, wy)?.playUfoHum();
         this.world.logEvent('ufo', 'event.ufo', `(${cx},${cy})`);
         return true;
     }
@@ -491,7 +504,7 @@ export class GodPowers {
             }
         }
         if (placed > 0) {
-            this.audio?.playPaint();
+            this._sfx(wx, wy)?.playPaint();
             this.vfx.spawnHealSparkles(wx, wy, 14);
         }
         return placed > 0;
@@ -504,7 +517,7 @@ export class GodPowers {
             }
         }
         this.vfx.spawnHealSparkles(wx, wy, 36);
-        this.audio?.playHeal();
+        this.audio?.playPeaceTreaty();
         this.world.logEvent('peace', 'event.peace', 'All Realms');
         return true;
     }
@@ -516,7 +529,7 @@ export class GodPowers {
             }
         }
         this.vfx.spawnExplosion(wx, wy, 0.7);
-        this.audio?.playLightning();
+        this.audio?.playWarHorn();
         this.world.logEvent('war', 'event.war', 'All Realms');
         return true;
     }
@@ -527,15 +540,17 @@ export class GodPowers {
         if (village) {
             village.addTech(35, this.world);
             this.vfx.spawnHealSparkles(wx, wy, 28);
-            this.audio?.playVillageFounded();
+            this._sfx(wx, wy)?.playVillageFounded();
             return true;
         }
         // Fallback: boost nearest village within 16 tiles
         const near = this.ai.villages.find((v) => dist(v.centerX, v.centerY, cx, cy) <= 16);
         if (near) {
             near.addTech(35, this.world);
-            this.vfx.spawnHealSparkles((near.centerX + 0.5) * this.world.tileSize, (near.centerY + 0.5) * this.world.tileSize, 28);
-            this.audio?.playVillageFounded();
+            const nx = (near.centerX + 0.5) * this.world.tileSize;
+            const ny = (near.centerY + 0.5) * this.world.tileSize;
+            this.vfx.spawnHealSparkles(nx, ny, 28);
+            this._sfx(nx, ny)?.playVillageFounded();
             return true;
         }
         return false;
@@ -551,7 +566,7 @@ export class GodPowers {
         entity.hp = entity.maxHp;
         entity.gainXp(25);
         this.vfx.spawnHealSparkles(wx, wy, 18);
-        this.audio?.playHeal();
+        this._sfx(wx, wy)?.playMagicChime();
         this.world.logEvent('crown', 'event.blessed', entity.name);
         return true;
     }
@@ -560,8 +575,12 @@ export class GodPowers {
         const w = this.world;
         const r = 6;
         this.vfx.spawnExplosion(wx, wy, 2.2);
-        this.vfx.addShake(18);
-        this.audio?.playExplosion(2.0);
+        this.vfx.addShake(18, wx, wy);
+        this.vfx.spawnFlash?.(wx, wy, 230, '#fff1c1', 1.1);
+        this.vfx.flashScreen?.('#fff6e0', 0.6, 0.8, wx, wy);
+        this.vfx.spawnPillar?.(wx, wy, '#ffe8a3', 40, 1.2);
+        this.vfx.spawnRing?.(wx, wy, 150, '#ffd166', 0.9);
+        this._sfx(wx, wy)?.playSolarNova();
         for (let dy = -r; dy <= r; dy++) {
             for (let dx = -r; dx <= r; dx++) {
                 const d = Math.hypot(dx, dy);

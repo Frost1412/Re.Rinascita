@@ -4,7 +4,7 @@
  * The background is the game's own live world, directed by CinematicBackdrop.
  */
 import { WORLD_PRESETS, PALETTE } from '../config.js';
-import { World } from '../world.js?v=32.0';
+import { World } from '../world.js?v=33.0';
 import { CinematicBackdrop } from './cinematicBackdrop.js';
 
 const LANGS = ['vi', 'en', 'it'];

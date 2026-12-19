@@ -644,9 +644,9 @@ export class Renderer {
         // 6. Glowing night fireflies / sunlit pollen motes
         this._drawMotes(ctx, elapsedTime, nightFactor);
 
-        // 7. VFX particles, lightning bolts, meteors & shockwaves
+        // 7. VFX particles, lightning bolts, meteors & shockwaves (base pass; additive light comes after the tint)
         if (vfx) {
-            vfx.render(ctx);
+            vfx.render(ctx, nightFactor, true);
         }
 
         // 8. Optional coordinate grid
@@ -670,6 +670,20 @@ export class Renderer {
         if (nightFactor > 0.02) {
             ctx.fillStyle = `rgba(12, 24, 52, ${(nightFactor * 0.24).toFixed(3)})`;
             ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
+        }
+
+        // 11. Additive VFX light over the tint (fire, magic, lightning glow brighter at night), then the
+        //     full-screen flash (lightning, meteor impact, nuke)
+        if (vfx) {
+            if (vfx.renderGlow) {
+                ctx.save();
+                ctx.translate(cam.viewWidth * 0.5 + sx, cam.viewHeight * 0.5 + sy);
+                ctx.scale(cam.zoom, cam.zoom);
+                ctx.translate(-cam.x, -cam.y);
+                vfx.renderGlow(ctx, nightFactor);
+                ctx.restore();
+            }
+            vfx.renderScreen?.(ctx, cam.viewWidth, cam.viewHeight);
         }
     }
 
