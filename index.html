@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;0,900;1,700;1,800;1,900&family=VT323&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./css/style.css?v=29.0" />
+    <link rel="stylesheet" href="./css/style.css?v=30.0" />
     <link rel="stylesheet" href="./css/title.css?v=27.1" />
 </head>
 <body>
@@ -207,6 +207,13 @@
                     <span class="hud-menu-sep" role="separator"></span>
                     <button type="button" class="hud-menu-item" role="menuitemcheckbox" aria-checked="true" id="btnSound" data-keep-open><span class="hm-ico"></span><span class="hm-lbl" id="lblMenuSfx">SFX</span><kbd class="hm-key">M</kbd></button>
                     <button type="button" class="hud-menu-item" role="menuitemcheckbox" aria-checked="true" id="btnMusic" data-keep-open><span class="hm-ico"></span><span class="hm-lbl" id="lblMenuBgm">Music</span><kbd class="hm-key">B</kbd></button>
+                    <div class="hud-menu-vol" role="group" aria-labelledby="lblMenuVol">
+                        <span class="hm-lbl hm-vol-title" id="lblMenuVol">Volume</span>
+                        <label class="hm-vol-row"><span class="hm-vol-name" id="lblVol_master">Master</span><input type="range" min="0" max="100" step="5" data-vol="master" aria-labelledby="lblVol_master" /><output class="hm-vol-val">80</output></label>
+                        <label class="hm-vol-row"><span class="hm-vol-name" id="lblVol_sfx">Effects</span><input type="range" min="0" max="100" step="5" data-vol="sfx" aria-labelledby="lblVol_sfx" /><output class="hm-vol-val">80</output></label>
+                        <label class="hm-vol-row"><span class="hm-vol-name" id="lblVol_music">Music</span><input type="range" min="0" max="100" step="5" data-vol="music" aria-labelledby="lblVol_music" /><output class="hm-vol-val">80</output></label>
+                        <label class="hm-vol-row"><span class="hm-vol-name" id="lblVol_ambience">Ambience</span><input type="range" min="0" max="100" step="5" data-vol="ambience" aria-labelledby="lblVol_ambience" /><output class="hm-vol-val">80</output></label>
+                    </div>
                     <span class="hud-menu-sep" role="separator"></span>
                     <div class="hud-menu-lang" role="group" aria-labelledby="lblMenuLang">
                         <span class="hm-lbl" id="lblMenuLang">Language</span>
@@ -362,6 +369,6 @@
         </div>
     </div>
 
-    <script type="module" src="./js/main.js?v=33.0"></script>
+    <script type="module" src="./js/main.js?v=34.0"></script>
 </body>
 </html>

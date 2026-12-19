@@ -24,6 +24,15 @@ import { mlpWeightsFor, predictMlpPrior } from './rlMlp.js';
 import { scoutIntel, INTEL_REFRESH_TICKS } from './diplomacy.js';
 import { PROWL_CHASE_BONUS, PROWL_COURAGE_MULT, PROWL_ARMED_CONTACT, isArmedCitizen } from './beastPressure.js';
 
+/** Combat sound of a ranged class by its projectile; melee classes clash steel. */
+const COMBAT_SFX = Object.freeze({ arrow: 'playBow', cannon: 'playCannonFire', plasma: 'playPlasmaZap' });
+
+/** The AI's audio placed at tile (x, y) for the next play call (headless or mock audio: as is). */
+function sfxAt(ai, x, y) {
+    const a = ai?.audio;
+    return a?.at ? a.at(x * ai.world.tileSize, y * ai.world.tileSize) : a;
+}
+
 /** Hunger at which a citizen wakes up / skips sleep to eat (starvation damage starts at 95). */
 export const CRITICAL_HUNGER = 85;
 /** revo_v29: chance a T1 civilian underrates a monster (once per monster). */
@@ -2663,7 +2672,7 @@ export class Entity {
                 this.gainXp(8 + added * 4);
                 ai.vfx?.spawnBurst(hx * w.tileSize, hy * w.tileSize - 8, 5, { color: '#ffd166', minSpeed: 10, maxSpeed: 26, size: 1.5, life: 0.6, gravity: -18 });
                 ai.vfx?.spawnText?.(hx * w.tileSize, hy * w.tileSize - 14, '📜', '#fff3b0', 1.2);
-                ai.audio?.playScoutReport?.();
+                sfxAt(ai, hx, hy)?.playScoutReport?.();
             }
             this.scoutMemory = [];
             this.scoutGoal = null;
@@ -2860,7 +2869,7 @@ export class Entity {
                 targetVillage.recalcMaxPop();
                 targetVillage.addTech(12, ai.world);
                 this.gainXp(14);
-                ai.audio?.playBuildingDone();
+                sfxAt(ai, blueprint.x + 1, blueprint.y + 1)?.playBuildingDone?.();
                 if (isAlliedBuild && targetVillage.id !== village.id) {
                     if (village.kingdomId !== targetVillage.kingdomId) {
                         ai._adjustKingdomTrust(village.kingdomId, targetVillage.kingdomId, 6);
@@ -3131,7 +3140,7 @@ export class Entity {
                         const bt = ai.world.getTile(Math.floor(bx), Math.floor(by));
                         if (bt && !bt.isWater()) ai.world.igniteTile(bt, 30);
                     }
-                    ai.audio?.playHit?.();
+                    sfxAt(ai, bx, by)?.playHit?.();
                     if (destroyed) {
                         enemyVillage.recalcMaxPop();
                         ai.vfx?.spawnExplosion?.(bx * ai.world.tileSize, by * ai.world.tileSize, bld.type === BuildingType.TOWN_HALL ? 1.15 : 0.65);
@@ -3181,7 +3190,7 @@ export class Entity {
                     } else {
                         ai.vfx?.spawnSlash?.(prey.x * ai.world.tileSize, prey.y * ai.world.tileSize - 2, Math.atan2(prey.y - this.y, prey.x - this.x), '#f8f9fa', 8);
                     }
-                    ai.audio?.playHit?.();
+                    sfxAt(ai, prey.x, prey.y)?.[hasRanged ? 'playBow' : 'playHit']?.();
                     if (killed) {
                         const yieldAmt = RACES[prey.race]?.meatYield ?? 8;
                         this.inventory.meat = (this.inventory.meat || 0) + yieldAmt;
@@ -3298,7 +3307,7 @@ export class Entity {
                 }
 
                 this._emitBloodHit(ai, enemy);
-                ai.audio?.playHit();
+                sfxAt(ai, enemy.x, enemy.y)?.[COMBAT_SFX[clsDef?.projectile] ?? 'playSwordClash']?.();
                 if (killed) {
                     this.awardKill(enemy, ai);
                     if (this.memory) this.memory.morale = Math.min(100, (this.memory.morale ?? 75) + 12);
@@ -3729,7 +3738,7 @@ export class Entity {
         this.facing = target.x >= this.x ? 1 : -1;
         const killed = target.takeDamage(this.getDamage(ai), { source: this });
         this._emitBloodHit(ai, target);
-        ai.audio?.playHit();
+        sfxAt(ai, target.x, target.y)?.playHit?.();
         if (killed) this.awardKill(target, ai);
         const fx = beh.onHit;
         if (fx) {
@@ -3738,11 +3747,11 @@ export class Entity {
             }
             if (fx.poison) {
                 target.poisonTimer = fx.poison;
-                ai.audio?.playPoisonHiss?.();
+                sfxAt(ai, target.x, target.y)?.playPoisonHiss?.();
             }
             if (fx.freeze) {
                 target.frozenTimer = fx.freeze;
-                ai.audio?.playFrostShatter?.();
+                sfxAt(ai, target.x, target.y)?.playFrostShatter?.();
                 const ft = ai.world.getTile(Math.floor(target.x), Math.floor(target.y));
                 if (fx.snow && ft && ft.type !== TileType.LAVA) {
                     ft.type = TileType.SNOW;
@@ -3848,7 +3857,7 @@ export class Entity {
             if (this.attackCooldown <= 0) {
                 this.facing = best.x >= this.x ? 1 : -1;
                 const sunk = best.takeDamage(this.getDamage(ai));
-                ai.audio?.playHit?.();
+                sfxAt(ai, best.x, best.y)?.playHit?.();
                 ai.vfx?.spawnBurst?.(best.x * ai.world.tileSize, best.y * ai.world.tileSize, 5, { color: '#caf0f8', minSpeed: 8, maxSpeed: 24, size: 1.5, life: 0.5, gravity: 40 });
                 this.attackCooldown = beh.attackCooldown;
                 if (sunk) {

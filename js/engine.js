@@ -4,14 +4,14 @@
  */
 
 import { CONFIG, TileType } from './config.js';
-import { World } from './world.js?v=32.0';
+import { World } from './world.js?v=33.0';
 import { Camera } from './camera.js';
 import { Input } from './input.js';
-import { Renderer } from './renderer.js?v=33.0';
-import { AISystem } from './simulationAI.js?v=32.0';
-import { ParticleSystem } from './vfx.js?v=26.0';
-import { GodPowers } from './godPowers.js?v=26.0';
-import { AudioEngine } from './audio.js?v=26.0';
+import { Renderer } from './renderer.js?v=34.0';
+import { AISystem } from './simulationAI.js?v=33.0';
+import { ParticleSystem } from './vfx.js?v=27.0';
+import { GodPowers } from './godPowers.js?v=27.0';
+import { AudioEngine } from './audio.js?v=27.0';
 
 export class Engine {
     /**
@@ -46,6 +46,10 @@ export class Engine {
         this.vfx = new ParticleSystem();
         this.ai.vfx = this.vfx;
         this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
+        // World chronicle → event sound cues (positional when the entry has a place)
+        this.world.onEvent = (entry) => this.audio.onWorldEvent(entry);
+        this._warCheckTimer = 0;
+        this._warNearView = false;
         this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
         this.renderer = new Renderer(this.canvas, this.world, this.camera);
 
@@ -328,6 +332,27 @@ export class Engine {
         }
     }
 
+    /**
+     * Music war mood: a realm at war has its town in or near the view, or more than 30% of realms are at war.
+     * @param {{left:number, top:number, right:number, bottom:number}} vb visible world-pixel bounds
+     */
+    _isWarNearView(vb) {
+        const villages = this.ai.villages;
+        if (!villages || villages.length === 0) return false;
+        const ts = this.world.tileSize;
+        const padX = (vb.right - vb.left) * 0.5;
+        const padY = (vb.bottom - vb.top) * 0.5;
+        let atWar = 0;
+        for (const v of villages) {
+            if (!v.isAtWar?.()) continue;
+            atWar++;
+            const wx = (v.centerX + 0.5) * ts;
+            const wy = (v.centerY + 0.5) * ts;
+            if (wx >= vb.left - padX && wx <= vb.right + padX && wy >= vb.top - padY && wy <= vb.bottom + padY) return true;
+        }
+        return atWar / villages.length > 0.3;
+    }
+
     _loop(timestamp) {
         if (!this.running) return;
 
@@ -344,6 +369,10 @@ export class Engine {
         this._updateFollowCamera(dt);
 
         try {
+            // VFX view culling (world px), set before the sim ticks so their spawns are culled to the view
+            const vb = this.camera.getVisibleBounds();
+            this.vfx.setView(vb.left, vb.top, vb.right, vb.bottom);
+
             // Fixed-timestep simulation ticks scaled by time speed
             if (this.speed > 0) {
                 this.accumulator += dt * this.speed;
@@ -361,7 +390,25 @@ export class Engine {
 
             // Update VFX & ambient environment/creature sounds
             this.vfx.update(dt);
-            this.audio.updateAmbience(dt, this.world, this.ai);
+            const nightFactor = this.renderer.getNightFactor(this.elapsedTime);
+            this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor);
+
+            // Audio listener follows the camera; ambience beds and the music mood follow the view
+            this.audio.setListener({
+                x: this.camera.x,
+                y: this.camera.y,
+                halfW: (vb.right - vb.left) * 0.5,
+                halfH: (vb.bottom - vb.top) * 0.5,
+                zoom: this.camera.zoom,
+                tileSize: this.world.tileSize,
+            });
+            this.audio.updateAmbience(dt, this.world, this.ai, { night: nightFactor, paused: this.speed === 0, bounds: vb });
+            this._warCheckTimer -= dt;
+            if (this._warCheckTimer <= 0) {
+                this._warCheckTimer = 1;
+                this._warNearView = this._isWarNearView(vb);
+            }
+            this.audio.updateMusic(dt, { war: this._warNearView, night: nightFactor > 0.45 });
 
             // Detect hovered entity under cursor for crisp pixel outline highlight
             if (this.input.isPointerInside && !this.input.isPanning) {
@@ -400,6 +447,7 @@ export class Engine {
 
             if (this._fpsTimer >= 0.5) {
                 this.fps = Math.round(this._frameCount / this._fpsTimer);
+                this.vfx.updateQualityFromFps(this.fps); // adaptive VFX emission (1 at >=55 fps, 0.5 under 40)
                 this._frameCount = 0;
                 this._fpsTimer = 0;
             }

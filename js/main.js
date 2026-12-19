@@ -6,16 +6,16 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=33.0';
+import { Engine } from './engine.js?v=34.0';
 import { SaveManager } from './saveManager.js?v=32.0';
-import { I18n } from './i18n.js?v=32.0';
+import { I18n } from './i18n.js?v=33.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';
 import { getIcon, eventIcon } from './icons.js?v=10.0';
 import { mountTitleScreen } from './title/titleScreen.js?v=33.0';
 import { MAX_TECH_TIER, getTechName } from './techTree.js';
 import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 import { councilFavours, CTX_WAR } from './council.js';
-import { TICKS_PER_YEAR } from './world.js?v=32.0';
+import { TICKS_PER_YEAR } from './world.js?v=33.0';
 
 const TAB_CATEGORIES = Object.freeze({
     genesis: ['genesis'],
@@ -987,6 +987,12 @@ function init() {
         lblMenuSfx.textContent = t('hud.menu.sfx');
         lblMenuBgm.textContent = t('hud.menu.bgm');
         lblMenuLang.textContent = t('hud.menu.lang');
+        const lblMenuVol = document.getElementById('lblMenuVol');
+        if (lblMenuVol) lblMenuVol.textContent = t('hud.menu.vol');
+        for (const ch of ['master', 'sfx', 'music', 'ambience']) {
+            const el = document.getElementById(`lblVol_${ch}`);
+            if (el) el.textContent = t(`hud.vol.${ch}`);
+        }
         lblHelpTitle.textContent = t('hud.help.title');
         btnCloseHelp.setAttribute('aria-label', t('hud.help.close'));
         renderHelpSheet();
@@ -1059,7 +1065,7 @@ function init() {
 
     tabButtons.forEach((btn) => {
         btn.addEventListener('click', () => {
-            engine.audio.playClick();
+            engine.audio.playTabChime(btn.dataset.tab);
             tabButtons.forEach((b) => {
                 b.classList.toggle('is-active', b === btn);
                 b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
@@ -1355,7 +1361,7 @@ function init() {
             'Generate a new world? Unsaved progress will be lost.',
             'Generare un nuovo mondo? I progressi non salvati andranno persi.'
         )) return;
-        engine.audio.playClick();
+        engine.audio.playPresetSelect();
         lastConfirmedPreset = presetSelect.value;
         engine.regenerateWorld(presetSelect.value);
         showToast(t('toast.newWorld'));
@@ -1384,6 +1390,25 @@ function init() {
         engine.clearAll();
         showToast(t('toast.cleared'));
     });
+
+    // Volume sliders (master / effects / music / ambience), persisted by the audio engine.
+    for (const input of document.querySelectorAll('.hud-menu-vol input[data-vol]')) {
+        const ch = input.dataset.vol;
+        const out = input.parentElement.querySelector('output');
+        const show = () => {
+            if (out) out.textContent = input.value;
+        };
+        input.value = String(Math.round(engine.audio.getVolume(ch) * 100));
+        show();
+        input.addEventListener('input', () => {
+            engine.audio.unlock();
+            engine.audio.setVolume(ch, Number(input.value) / 100);
+            show();
+        });
+        input.addEventListener('change', () => {
+            if (ch === 'sfx' || ch === 'master') engine.audio.playClick();
+        });
+    }
 
     btnSound.addEventListener('click', () => {
         engine.audio.toggleMute();
