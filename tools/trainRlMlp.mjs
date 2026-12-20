@@ -21,7 +21,9 @@
  * update was a random walk.)
  *
  * The update uses rank-normalised fitness, learning rate η and weight decay. θ starts from the
- * shipped weights (--init=shipped; or random / zero). Every --val-every generations, and at the start
+ * shipped weights (--init=shipped; or random / zero, or a weights module written by an earlier run).
+ * With --generations=0 a run only scores its start θ on the validation seeds and writes it: that is
+ * how weights trained in separate runs for different eras are combined into one module. Every --val-every generations, and at the start
  * and the end, θ is scored on held-out validation seeds (never used for the update); the weights
  * written are the best θ by validation score, so a run that finds nothing better than the shipped
  * prior writes the shipped prior back. Eras not trained keep their shipped weights. Every random
@@ -31,8 +33,8 @@
  */
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import { writeFileSync, appendFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
 import { availableParallelism } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -84,7 +86,8 @@ async function evaluate({ era, theta, scenario, seed, years }) {
         import(join(ROOT, 'js/entity.js')),
         import(join(ROOT, 'js/building.js')),
     ]);
-    mlp.setMlpWeightsOverride(theta ? { [era]: mlp.unflattenMlp(Float32Array.from(theta)) } : null);
+    // theta: the weights to score; null scores the module's own weights, 'none' runs without the prior.
+    mlp.setMlpWeightsOverride(theta === 'none' ? {} : theta ? { [era]: mlp.unflattenMlp(Float32Array.from(theta)) } : null);
     const w = new World(120, 120, 16);
     w.generate(scenario.preset, seed);
     const ai = new AISystem(w, null);
@@ -206,7 +209,7 @@ function parseArgs(argv) {
         const k = alias[k0] ?? k0;
         if (k === 'help') {
             console.log('usage: node tools/trainRlMlp.mjs [--eras=3,4,5,6] [--generations=120] [--pairs=24] [--years=200]\n'
-                + '  [--seeds-per=1] [--val-seeds=2] [--val-every=5] [--init=shipped|random|zero] [--log=file.jsonl]\n'
+                + '  [--seeds-per=1] [--val-seeds=2] [--val-every=5] [--init=shipped|random|zero|weights.js] [--log=file.jsonl]\n'
                 + '  [--sigma=0.08] [--lr=0.03] [--decay=0.001] [--seed=2901] [--workers=N] [--out=js/rlMlpWeights.js] [--quiet]\n'
                 + 'Cost per generation and era: 2 × pairs × scenarios × seeds-per runs of --years.');
             process.exit(0);
@@ -217,7 +220,7 @@ function parseArgs(argv) {
         else if (k in a) a[k] = Number(v);
         else throw new Error(`unknown option --${k0}`);
     }
-    if (!['shipped', 'random', 'zero'].includes(a.init)) throw new Error(`--init must be shipped, random or zero (got ${a.init})`);
+    if (!a.init) throw new Error('--init must be shipped, random, zero or a weights module path');
     return a;
 }
 
@@ -276,6 +279,8 @@ async function main() {
     const opt = parseArgs(process.argv.slice(2));
     const { MLP_PARAMS, unflattenMlp, flattenMlp } = await import(join(ROOT, 'js/rlMlp.js'));
     const { RL_MLP_WEIGHTS: SHIPPED, RL_MLP_META: SHIPPED_META } = await import(join(ROOT, 'js/rlMlpWeights.js'));
+    const INIT = ['shipped', 'random', 'zero'].includes(opt.init) ? null
+        : (await import(pathToFileURL(resolve(opt.init)).href)).RL_MLP_WEIGHTS;
     const log = (...m) => opt.quiet || console.log(...m);
     const logLine = (o) => opt.log && appendFileSync(opt.log, `${JSON.stringify(o)}\n`);
     const pool = makePool(Math.max(1, opt.workers));
@@ -301,7 +306,8 @@ async function main() {
             const train = (s) => trainingSeeds(s, opt.seedsPer);
             const val = (s) => validationSeeds(s, opt.valSeeds);
             const theta = new Float32Array(MLP_PARAMS);
-            if (opt.init === 'shipped' && SHIPPED?.[era]) theta.set(flattenMlp(SHIPPED[era]));
+            if (INIT?.[era]) theta.set(flattenMlp(INIT[era]));
+            else if (opt.init === 'shipped' && SHIPPED?.[era]) theta.set(flattenMlp(SHIPPED[era]));
             else if (opt.init === 'random') for (let i = 0; i < MLP_PARAMS; i++) theta[i] = 0.1 * gauss();
             const v0 = await score(theta, val);
             let best = { theta: Float32Array.from(theta), val: v0.fitness, gen: 0 };

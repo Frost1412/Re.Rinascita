@@ -2993,7 +2993,9 @@ export class Entity {
             if (!foe || !foe.isAlive() || dist(this.x, this.y, foe.x, foe.y) > 14) {
                 const ignored = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
                 const next = ai.findNearestEnemyFor(this, SHELTER_RECHECK_TILES, false, (o) => !o.raceDef.isCivilized && o.id !== ignored);
-                if (next) {
+                // The spatial hash is built once per step: a creature removed since (despawned, gone
+                // off-map) can still turn up in it. Only a registered one counts.
+                if (next && ai.getEntity(next.id) === next) {
                     this.memory.shelterFromId = next.id;
                     foe = next;
                 }
@@ -3044,6 +3046,13 @@ export class Entity {
             if (!dest || distToBuilding(this.x, this.y, dest) > SHELTER_MAX_TILES) {
                 dest = null;
                 const foe = ai.getEntity(this.memory.shelterFromId);
+                if (!foe) {
+                    this.memory.shelterFromId = null;
+                    this.memory.shelterId = null;
+                    this.state = EntityState.IDLE;
+                    this.stateTimer = 0.4;
+                    return;
+                }
                 const dx = this.x - foe.x;
                 const dy = this.y - foe.y;
                 const d = Math.hypot(dx, dy) || 1;
