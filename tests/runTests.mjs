@@ -1339,7 +1339,8 @@ test('v28.0 Mandatory Town Hall Demolition, Direct Land Annexation, Tribe A Buil
     assert.ok(roadCount >= 3, 'Nearby peaceful partners must pave connecting peace roads between cities');
 });
 
-// ===================== Lifecycle & invariant regressions (logic-review phase 2) ==============
+// ===================== Lifecycle & invariant regressions (logic-review phase 2) =====================
+
 /** Flat all-grass world with an AISystem and the given villages registered. */
 function makeFlatWorld(size = 60) {
     const w = new World(size, size, 16);
@@ -3288,7 +3289,6 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./vfxUpgrade.mjs')).default(test);
 (await import('./audioUpgrade.mjs')).default(test);
 (await import('./sfxBank.mjs')).default(test);
-=======
 (await import('./musicComposer.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);

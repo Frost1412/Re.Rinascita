@@ -82,6 +82,21 @@ export default function register(test) {
         assert.equal(new AudioEngine().onWorldEvent({ textKey: 'event.age', x: 3, y: 3 }), true);
     });
 
+    test('Audio onWorldEvent: a music stinger replaces a fanfare cue, never a plain one', () => {
+        const engine = new AudioEngine();
+        engine.setListener(VIEW);
+        engine.music.onWorldEvent = () => true; // the score played a stinger
+        const played = [];
+        engine.playTechUp = () => played.push('tech');
+        engine.playCoins = () => played.push('coins');
+        assert.equal(engine.onWorldEvent({ textKey: 'event.tech', x: 2, y: 2 }), true);
+        assert.equal(engine.onWorldEvent({ textKey: 'event.tribute', x: 2, y: 2 }), true);
+        assert.deepEqual(played, ['coins']);
+        engine.music.onWorldEvent = () => false; // no stinger (rate-limited / far away)
+        engine.onWorldEvent({ textKey: 'event.tech', x: 2, y: 2 });
+        assert.deepEqual(played, ['coins', 'tech']);
+    });
+
     test('Audio World.logEvent feeds onEvent and survives a throwing hook', () => {
         const w = new World(16, 16, 16);
         const seen = [];

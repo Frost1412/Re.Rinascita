@@ -84,6 +84,9 @@ export class VoiceBudget {
  * every logEvent site), so nothing plays twice. global: heard everywhere, unpanned; floor: minimum
  * gain when off-screen.
  */
+/** Cues that are themselves a melody: skipped when the music already played a stinger for the event. */
+export const MUSICAL_CUES = new Set(['playEraAscension', 'playTechUp', 'playCoronation', 'playPeaceTreaty']);
+
 export const EVENT_CUES = Object.freeze({
     'event.age': { cue: 'playEraAscension', global: true },
     'event.seasonCycle': { cue: 'playSeasonShift', global: true },
@@ -391,9 +394,12 @@ export class AudioEngine {
 
     /** Plays the cue of a world event (World.logEvent hook). Returns true when a cue was attempted. */
     onWorldEvent(entry) {
-        this.music.onWorldEvent(entry, this.view); // score: scene pulses + stingers (music bus)
+        const stung = this.music.onWorldEvent(entry, this.view); // score: scene pulses + stingers (music bus)
         const c = entry ? EVENT_CUES[entry.textKey] : null;
         if (!c || typeof this[c.cue] !== 'function') return false;
+        // A fanfare-like cue and a music stinger for the same moment would play two tunes at once:
+        // when the score took the moment, it carries it alone.
+        if (stung && MUSICAL_CUES.has(c.cue)) return true;
         if (!c.global && Number.isFinite(entry.x) && Number.isFinite(entry.y)) {
             this.atTile(entry.x, entry.y, c.floor ? { floor: c.floor } : null);
         } else if (!c.global) {
