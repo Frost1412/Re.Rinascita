@@ -34,7 +34,7 @@
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import { writeFileSync, appendFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { availableParallelism } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -279,8 +279,8 @@ async function main() {
     const opt = parseArgs(process.argv.slice(2));
     const { MLP_PARAMS, unflattenMlp, flattenMlp } = await import(join(ROOT, 'js/rlMlp.js'));
     const { RL_MLP_WEIGHTS: SHIPPED, RL_MLP_META: SHIPPED_META } = await import(join(ROOT, 'js/rlMlpWeights.js'));
-    const INIT = ['shipped', 'random', 'zero'].includes(opt.init) ? null
-        : (await import(pathToFileURL(resolve(opt.init)).href)).RL_MLP_WEIGHTS;
+    const initModule = ['shipped', 'random', 'zero'].includes(opt.init) ? null : await import(pathToFileURL(resolve(opt.init)).href);
+    const INIT = initModule?.RL_MLP_WEIGHTS ?? null;
     const log = (...m) => opt.quiet || console.log(...m);
     const logLine = (o) => opt.log && appendFileSync(opt.log, `${JSON.stringify(o)}\n`);
     const pool = makePool(Math.max(1, opt.workers));
@@ -356,12 +356,12 @@ async function main() {
     } finally {
         await pool.close();
     }
-    writeFileSync(opt.out, renderModule(result, opt, fitnessScore, validation, unflattenMlp, SHIPPED, SHIPPED_META));
+    writeFileSync(opt.out, renderModule(result, opt, fitnessScore, validation, unflattenMlp, SHIPPED, SHIPPED_META, initModule?.RL_MLP_META));
     logLine({ kind: 'done', fitnessScore, t: secs() });
     log(`wrote ${opt.out}`);
 }
 
-function renderModule(result, opt, fitnessScore, validation, unflattenMlp, shipped, shippedMeta) {
+function renderModule(result, opt, fitnessScore, validation, unflattenMlp, shipped, shippedMeta, initMeta) {
     const arr = (v) => `new Float32Array([${Array.from(v, (x) => Number(x.toFixed(4))).join(', ')}])`;
     const trained = Object.keys(result).map(Number);
     const eras = [...new Set([...trained, ...Object.keys(shipped || {}).map(Number)])].sort((a, b) => a - b);
@@ -371,9 +371,15 @@ function renderModule(result, opt, fitnessScore, validation, unflattenMlp, shipp
     }).join('\n');
     const meta = {
         seed: opt.seed, generations: opt.generations, pairs: opt.pairs, years: opt.years, sigma: opt.sigma, lr: opt.lr,
-        decay: opt.decay, seedsPer: opt.seedsPer, valSeeds: opt.valSeeds, init: opt.init, eras: trained.sort((a, b) => a - b), fitnessScore,
+        decay: opt.decay, seedsPer: opt.seedsPer, valSeeds: opt.valSeeds, init: initMeta ? basename(opt.init) : opt.init, eras: trained.sort((a, b) => a - b), fitnessScore,
         keptGeneration: Object.fromEntries(trained.map((e) => [e, result[e].bestGen])), validation,
     };
+    // Started from an earlier run's module: keep that run's record (how the start weights were trained).
+    if (initMeta) {
+        const { timestamp, carried: older, ...prev } = initMeta;
+        meta.initFrom = { ...prev, trainedAt: timestamp ?? null };
+        void older;
+    }
     // Eras this run did not train keep the weights (and the record) of the module they came from.
     const carried = eras.filter((e) => !result[e]);
     if (carried.length && shippedMeta) {
