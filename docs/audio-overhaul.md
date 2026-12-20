@@ -12,7 +12,7 @@ Still no audio assets: every sample is computed from code at runtime.
 | File | Role |
 |---|---|
 | `js/audioDsp.js` | Pure DSP library, no Web Audio, runs in Node and workers. Envelopes and breakpoint curves, polyBLEP oscillators, FM, white/pink/brown noise, RBJ biquads (time-varying cutoff), one-pole, comb/allpass, Freeverb-style reverb, echo, Karplus-Strong string, modal resonator banks (bar, marimba, membrane, timpani, church and hand bells, plate, disc, wood, stone), glottal source plus formant filter bank with vowel morphing, waveshaping, granular scatter, DC blocker, fades, K-weighted loudness, normalisation, resampling, WAV encoder, FFT and spectrum metrics. Randomness only through an injected seeded RNG (`mulberry32`). |
-| `js/sfxBank.js` | Recipes: 86 cues, 2 to 6 variants each (296 buffers). Each cue is layered (transient + body + tail). `renderCue(id, variant, { sr, seed })` is deterministic. Exports `CUE_IDS`, `SFX_CUES` (category, variants, length, rate, loudness, mix gain, pitch spread), `CATEGORIES`, `WARM_ORDER`, `previewWet`. |
+| `js/sfxBank.js` | Recipes: 86 cues, 2 to 6 variants each (304 buffers, 296 of them warmed at start). Each cue is layered (transient + body + tail). `renderCue(id, variant, { sr, seed })` is deterministic. Exports `CUE_IDS`, `SFX_CUES` (category, variants, length, rate, loudness, mix gain, pitch spread), `CATEGORIES`, `WARM_ORDER`, `previewWet`. |
 | `js/sfxWorker.js` | Module worker that renders cues off the main thread and transfers the samples. |
 | `js/sfxCache.js` | `SfxCache`: warm-up (worker; without module workers, idle-time slices sized to the gaps between frames), `AudioBuffer` store, round-robin pick that never repeats the last variant, urgent requests for cues played before they are ready, stats. |
 | `js/audio.js` | `AudioEngine` keeps every public method and signature. Each `play*` is now one line that maps to a cue and a route in `SFX_ROUTE` (rate-limit gap, priority, reverb send, UI flag). `_sfx()` checks readiness, spends a voice, picks a variant and starts an `AudioBufferSourceNode` with a small random playback-rate change. Music, ambience beds, `EVENT_CUES` and `onWorldEvent` are unchanged. |
@@ -46,8 +46,8 @@ playback rate of ±1 to 6 % (none for UI and fanfares).
 ### Warm-up, cost and memory (measured)
 
 - Buffers are mono, rendered at 32 kHz (24 kHz for low-content cues such as booms, drones and big
-  creatures); the context resamples. 33.1 MB of Float32 samples for all 296 buffers; 31.4 MB is
-  warmed (two cues without a game caller, waves and wind, render on first use).
+  creatures); the context resamples. 33.1 MB of Float32 samples for all 304 buffers; the 296
+  warmed at start take 31.4 MB (waves and wind, which no game code calls, render on first use).
 - Node, whole bank: 2.0 to 4.5 s of single-thread CPU depending on machine load; the slowest cue
   (`era`, a 3.3 s fanfare) takes about 140 ms per variant.
 - Headless Chrome: after `unlock()`, the worker renders everything in about 3.4 to 3.7 s. Main-thread
