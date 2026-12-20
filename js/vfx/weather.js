@@ -246,8 +246,8 @@ export class Weather {
         const area = (r - l) * (b - t);
         // global front: density per area, capped (snow is sparser but lives longer)
         const cap = Math.floor(MAX_DROPS * Math.max(0.25, q));
-        const want = Math.min(cap, Math.round((area / 850) * this.precip * q));
-        let budget = Math.max(0, Math.min(24, want - this.n));
+        const want = Math.min(cap, Math.round((area / 380) * this.precip * q));
+        let budget = Math.max(0, Math.min(48, want - this.n));
         for (let i = 0; i < budget * 3 && budget > 0; i++) {
             const x = l - 20 + Math.random() * (r - l + 40);
             const gy = t + Math.random() * (b - t + 30);
