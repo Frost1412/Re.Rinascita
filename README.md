@@ -224,7 +224,7 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **376 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia — cùng âm thanh theo vị trí, nhạc thích ứng, âm nền và hiệu ứng ánh sáng):
+Khởi chạy **462 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia — cùng hành vi NPC (23 ca hồi quy), thành trì cuối cùng đầu hàng, ngân hàng SFX 86 tín hiệu, bộ soạn nhạc 11 cảnh, âm thanh theo vị trí, nhạc thích ứng, âm nền và hiệu ứng ánh sáng):
 
 ```bash
 npm test
@@ -241,6 +241,12 @@ node tools/rlSoak.mjs --seeds=4 --years=50
 
 ```bash
 node tools/civSoak.mjs --seeds 11-22 --years 400 --out soak.json
+```
+
+Đo hành vi NPC (tử vong theo thời kỳ, diệt chủng tộc, đi lại vô ích) — chi tiết và số liệu trước/sau trong [`docs/npc-review.md`](./docs/npc-review.md):
+
+```bash
+node tools/npcSoak.mjs --seeds 31-34 --years 100 --jobs 4 --out npc.json
 ```
 
 Đo nhịp tim hiệu năng trực tiếp trong Console trình duyệt:
