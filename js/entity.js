@@ -67,7 +67,7 @@ export const CREATURE_GIVE_UP_SECONDS = 3;
 export const CREATURE_CHASE_MAX_SECONDS = 20;
 /** Seconds a given-up target stays blacklisted. */
 export const CREATURE_BLACKLIST_SECONDS = 10;
-/** A creature only takes on a faster non-prey creature this close (tiles beyond its reach). */
+/** A creature only takes on a faster non-prey creature that is not fighting anyone this close (tiles beyond its reach). */
 export const CHASE_FASTER_CONTACT = 2;
 /** Seconds a creature remembers who hit it (retaliation, threat assessment). */
 export const CREATURE_GRUDGE_SECONDS = 8;
@@ -108,6 +108,19 @@ export const SOLDIER_RETREAT_HP = 0.28;
 export const RETREAT_RECOVER_MARGIN = 0.3;
 /** A unit already fighting a monster keeps at it while the odds stay above this share of the engage odds. */
 export const FIGHT_ODDS_HYSTERESIS = 0.7;
+/**
+ * Seconds a combatant whose beast broke off (killed, out of sight, given up, or not to be fought)
+ * stays on guard falling back toward the village core before standing down: the next beast of a
+ * hit-and-run pack is taken up from there (defend <-> idle flip-flop at T1).
+ */
+export const BEAST_REGROUP_SECONDS = 3;
+/**
+ * A child safe inside a shelter stays while the beast lingers (adults leave after 30 s), but no longer
+ * than this: a beast that cannot get at it (across water, say) would otherwise keep it in for good.
+ */
+export const CHILD_SHELTER_MAX_SECONDS = 90;
+/** A unit on its way to a study / smithing session that makes no headway this long gives that site up. */
+export const SESSION_STALL_SECONDS = 6;
 /** Non-combatants only take on a monster when the help at hand is this many times its power. */
 export const CIVILIAN_FIGHT_ODDS = 1.25;
 /** Soldiers / militia engage a monster without the village's backing when local power reaches this share of it. */
@@ -314,6 +327,8 @@ export class Entity {
             /** Threat temporarily ignored after giving up on it (unreachable / never hit) */
             ignoreThreatId: null,
             ignoreThreatTimer: 0,
+            /** Beast kind given up on with it: the rest of its pack is let go too while it runs (regroup) */
+            ignoreThreatRace: null,
             /** Approach progress toward the current gather/build target */
             progressKey: null,
             progressBest: Infinity,
@@ -708,7 +723,10 @@ export class Entity {
             this.memory.commitTimer = Math.max(0, this.memory.commitTimer - dt);
             if (this.memory.ignoreThreatTimer > 0) {
                 this.memory.ignoreThreatTimer = Math.max(0, this.memory.ignoreThreatTimer - dt);
-                if (this.memory.ignoreThreatTimer === 0) this.memory.ignoreThreatId = null;
+                if (this.memory.ignoreThreatTimer === 0) {
+                    this.memory.ignoreThreatId = null;
+                    this.memory.ignoreThreatRace = null;
+                }
             }
             if (this.memory.skipTargets?.size > 0) {
                 for (const [key, left] of this.memory.skipTargets) {
@@ -1358,8 +1376,11 @@ export class Entity {
             // ...and run from monsters to the nearest shelter.
             if (village) {
                 // Not a monster the child just gave up sheltering from (blocked route): no shelter loop.
+                // Nor a sea creature, which cannot follow a child standing on land.
                 const ignored = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
-                const danger = ai.findNearestEnemyFor(this, 6, false, (o) => !o.raceDef.isCivilized && o.id !== ignored);
+                const onLand = !ai.world.getTile(Math.floor(this.x), Math.floor(this.y))?.isWater();
+                const danger = ai.findNearestEnemyFor(this, 6, false, (o) =>
+                    !o.raceDef.isCivilized && o.id !== ignored && !(onLand && o.isAquatic()));
                 if (danger) {
                     if (!(this.state === EntityState.REST && this.memory.restReason === 'shelter')) this._callParents(ai);
                     this._enterRest('shelter');
@@ -1475,11 +1496,13 @@ export class Entity {
             // Only react to threats we can actually reach (no fighting a kraken out in deep water)
             // and not to one we recently gave up on.
             const ignoredId = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
+            const ignoredRace = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatRace : null;
             const fireImmune = this.isFireImmune();
             const sail = this.canSail(ai);
             const reach = this.getAttackRange(ai);
             let threat = ai.findNearestEnemyFor(this, detectRange, inActiveAssault, (o, d) =>
-                o.id !== ignoredId && (d <= reach || isTileWalkable(ai.world, Math.floor(o.x), Math.floor(o.y), fireImmune, sail))
+                o.id !== ignoredId && !this._letBeastGo(o, d, reach, ignoredRace) &&
+                (d <= reach || isTileWalkable(ai.world, Math.floor(o.x), Math.floor(o.y), fireImmune, sail))
             );
             const threatD = threat ? dist(this.x, this.y, threat.x, threat.y) : Infinity;
             seenThreat = threat;
@@ -1495,11 +1518,7 @@ export class Entity {
                     this.memory.intentReason = 'Fleeing to shelter';
                     threat = null;
                 } else if (verdict === 'hold') {
-                    if (this.state === EntityState.DEFEND && this.target?.entityId === threat.id) {
-                        this.state = EntityState.IDLE;
-                        this.target = null;
-                        this.stateTimer = 0;
-                    }
+                    if (this.state === EntityState.DEFEND && this.target?.entityId === threat.id) this._regroupOrStandDown(village, true, 0);
                     this.memory.holdFromId = threat.id;
                     threat = null;
                 }
@@ -1509,10 +1528,9 @@ export class Entity {
             if (threat && recovering && threatD > this.getReachTo(threat, ai) + 0.8) threat = null;
             if (threat && !hasHuntTarget && (!hasBuildingTarget || (threatD < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
                 this.state = EntityState.DEFEND;
-                this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
+                this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y, beast: !threat.raceDef.isCivilized };
             } else if (this.state === EntityState.DEFEND && !hasBuildingTarget && !hasHuntTarget && (!this.target || this.stateTimer <= 0)) {
-                this.state = EntityState.IDLE;
-                this.target = null;
+                this._regroupOrStandDown(village, this.target?.kind === 'entity' && this.target.beast);
             }
         }
 
@@ -1661,6 +1679,37 @@ export class Entity {
             if (combatant ? dist(o.x, o.y, m.x, m.y) <= r : dist(o.x, o.y, this.x, this.y) <= 3) pow += o._combatPower();
         });
         return pow;
+    }
+
+    /**
+     * A beast this unit lets go instead of taking it on (`d` its distance, `reach` this unit's): one
+     * that is not after anyone and stands out of reach, when it is a prowler heading back to the wild
+     * at dawn, or one of a pack this unit just gave up chasing (`ignoredRace`, for the ignore timer).
+     * Chasing a fleeing pack wolf by wolf made defenders flip defend <-> idle every few seconds.
+     */
+    _letBeastGo(o, d, reach, ignoredRace) {
+        if (o.raceDef.isCivilized || o.combatTargetId != null || d <= reach + 1) return false;
+        return Boolean(o.prowlLeaving) || (ignoredRace != null && o.race === ignoredRace);
+    }
+
+    /**
+     * Ends a DEFEND whose foe is gone, out of sight, given up or not to be fought. A combatant at home
+     * (not marching) that was fighting a beast (`lostBeast`) regroups: it stays on guard
+     * BEAST_REGROUP_SECONDS falling back toward the village core, and the next beast in sight takes up
+     * the fight without standing down. Anyone else goes idle (`idleTimer`: its new state timer, null
+     * to keep it).
+     */
+    _regroupOrStandDown(village, lostBeast, idleTimer = null) {
+        const combatant = this.role === 'soldier' || this.role === 'leader' || this.isMilitia;
+        if (lostBeast && combatant && village && this.campaignId == null) {
+            this.state = EntityState.DEFEND;
+            this.target = { kind: 'regroup', x: village.centerX + 0.5, y: village.centerY + 0.5 };
+            this.stateTimer = BEAST_REGROUP_SECONDS;
+            return;
+        }
+        this.state = EntityState.IDLE;
+        this.target = null;
+        if (idleTimer != null) this.stateTimer = idleTimer;
     }
 
     /**
@@ -1873,11 +1922,22 @@ export class Entity {
         return going;
     }
 
+    /**
+     * A session's site this unit cannot get to (no progress for SESSION_STALL_SECONDS on the way):
+     * the session ends and the job's tile is skipped for a while, so the task board offers another
+     * (the same blocked school claimed again and again kept a unit walking on the spot).
+     */
+    _sessionSiteStalled(sess) {
+        if ((this.memory.noProgress ?? 0) < SESSION_STALL_SECONDS) return false;
+        this.memory.skipTargets.set(`t:${Math.floor(sess.x)},${Math.floor(sess.y)}`, 20);
+        return true;
+    }
+
     _sessionStudy(dt, ai, village, sess) {
         const site = village.buildings.find((b) => b.id === sess.buildingId && b.constructed && !b.ruined);
         if (!site) return false;
         if (distToBuilding(this.x, this.y, site) > 2.2) {
-            if (sess.time > 18) return false;
+            if (sess.time > 18 || this._sessionSiteStalled(sess)) return false;
             const seat = buildingRingPoint(site, (this.id * 1.91) % (Math.PI * 2), 0.4);
             this._moveToward(dt, ai, seat.x, seat.y);
             return true;
@@ -1908,7 +1968,7 @@ export class Entity {
         const forge = village.buildings.find((b) => b.id === sess.buildingId && b.constructed && !b.ruined);
         if (!forge) return false;
         if (distToBuilding(this.x, this.y, forge) > 1.8) {
-            if (sess.time > 18) return false;
+            if (sess.time > 18 || this._sessionSiteStalled(sess)) return false;
             const sp = this._buildingStandPoint(ai, forge);
             this._moveToward(dt, ai, sp.x, sp.y);
             return true;
@@ -2992,7 +3052,9 @@ export class Entity {
             let foe = this.memory.shelterFromId != null ? ai.getEntity(this.memory.shelterFromId) : null;
             if (!foe || !foe.isAlive() || dist(this.x, this.y, foe.x, foe.y) > 14) {
                 const ignored = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
-                const next = ai.findNearestEnemyFor(this, SHELTER_RECHECK_TILES, false, (o) => !o.raceDef.isCivilized && o.id !== ignored);
+                const onLand = !ai.world.getTile(Math.floor(this.x), Math.floor(this.y))?.isWater();
+                const next = ai.findNearestEnemyFor(this, SHELTER_RECHECK_TILES, false, (o) =>
+                    !o.raceDef.isCivilized && o.id !== ignored && !(onLand && o.isAquatic()));
                 // The spatial hash is built once per step: a creature removed since (despawned, gone
                 // off-map) can still turn up in it. Only a registered one counts.
                 if (next && ai.getEntity(next.id) === next) {
@@ -3028,8 +3090,9 @@ export class Entity {
             this.memory.shelterTravel = this.shelterTimer > 0 ? 0 : (this.memory.shelterTravel ?? 0) + dt;
             this.memory.shelterTotal = (this.memory.shelterTotal ?? 0) + dt;
             // ...or 30 s in all: a beast that lingers without attacking is ignored for a while (a child
-            // already inside stays there: it has no work to get back to).
-            const lingered = this.memory.shelterTotal > 30 && !(this.isChild() && this.shelterTimer > 0);
+            // already inside stays there, it has no work to get back to, up to CHILD_SHELTER_MAX_SECONDS).
+            const lingered = this.memory.shelterTotal > 30 &&
+                !(this.isChild() && this.shelterTimer > 0 && this.memory.shelterTotal <= CHILD_SHELTER_MAX_SECONDS);
             if ((this.memory.noProgress ?? 0) >= REST_STALL_SECONDS || this.memory.shelterTravel > 20 || lingered) {
                 this.memory.shelterTravel = 0;
                 this.memory.shelterTotal = 0;
@@ -3314,12 +3377,22 @@ export class Entity {
             return;
         }
 
+        // ===== BRANCH R: REGROUP (see BEAST_REGROUP_SECONDS) =====
+        if (this.target?.kind === 'regroup') {
+            if (this.stateTimer <= 0 || !village) {
+                this.target = null;
+                this.state = EntityState.IDLE;
+                this.stateTimer = 0.5;
+            } else if (dist(this.x, this.y, this.target.x, this.target.y) > 3) {
+                this._moveToward(dt, ai, this.target.x, this.target.y);
+            }
+            return;
+        }
+
         // ===== BRANCH B: COMBAT AGAINST HOSTILE ENTITY =====
         const enemy = this.target?.entityId ? ai.getEntity(this.target.entityId) : null;
         if (!enemy || !enemy.isAlive()) {
-            this.target = null;
-            this.state = EntityState.IDLE;
-            this.stateTimer = 0.5;
+            this._regroupOrStandDown(village, Boolean(this.target?.beast), 0.5);
             return;
         }
 
@@ -3331,9 +3404,8 @@ export class Entity {
             dist(enemy.x, enemy.y, village.centerX + 0.5, village.centerY + 0.5) > Math.max(20, village.getUrbanRadius() + 6)) {
             mem.ignoreThreatId = enemy.id;
             mem.ignoreThreatTimer = 8;
-            this.target = null;
-            this.state = EntityState.IDLE;
-            this.stateTimer = 0.5;
+            mem.ignoreThreatRace = enemy.race;
+            this._regroupOrStandDown(village, true, 0.5);
             return;
         }
 
@@ -3346,11 +3418,10 @@ export class Entity {
         if (mem.defendNoHitTimer >= 6) {
             mem.ignoreThreatId = enemy.id;
             mem.ignoreThreatTimer = 10;
+            mem.ignoreThreatRace = enemy.raceDef.isCivilized ? null : enemy.race;
             mem.defendNoHitTimer = 0;
             mem.defendTargetId = null;
-            this.target = null;
-            this.state = EntityState.IDLE;
-            this.stateTimer = 0.5;
+            this._regroupOrStandDown(village, !enemy.raceDef.isCivilized, 0.5);
             return;
         }
 
@@ -4115,10 +4186,12 @@ export class Entity {
         if (other.sheltered) return false;
         const reach = this.getReachTo(other, ai);
         if (d < reach) return true;
-        // No hopeless chase of a faster creature that is not its prey and not after it (a bear seeing
-        // off a fox or a direwolf ran 20 s legs after quarry it could never catch): only up close.
+        // No hopeless chase of a faster creature that is not its prey and is not fighting anyone (a bear
+        // seeing off a fox or a direwolf ran 20 s legs after quarry it could never catch): only up close.
+        // One that is fighting (this creature, a villager, a sheep) stands its ground, so guardians,
+        // retaliators and defenders still go for it.
         if (!other.raceDef?.isCivilized && !(Array.isArray(this.raceDef.prey) && this.raceDef.prey.includes(other.race)) &&
-            other.combatTargetId !== this.id && d > reach + CHASE_FASTER_CONTACT &&
+            other.combatTargetId == null && d > reach + CHASE_FASTER_CONTACT &&
             other.getSpeed(ai) > this.getSpeed(ai) * 1.05) return false;
         const t = ai.world.getTile(Math.floor(other.x), Math.floor(other.y));
         if (!t) return false;

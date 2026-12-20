@@ -32,7 +32,7 @@
  * generation and validation (the training curve). Writes js/rlMlpWeights.js rounded to 4 decimals.
  */
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
-import { writeFileSync, appendFileSync } from 'node:fs';
+import { writeFileSync, appendFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, resolve } from 'node:path';
 import { availableParallelism } from 'node:os';
@@ -192,7 +192,8 @@ if (!isMainThread) {
             parentPort.postMessage({ id: job.id, error: String(err?.stack || err) });
         }
     });
-} else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+} else if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
+    // argv[1] resolved: run through a symlinked path the module URL is the real one (as in npcSoak.mjs).
     await main();
 }
 

@@ -972,6 +972,7 @@ test('v25.0 Sustainable Forestry Conservation Lock, Consolidated Empires & Blood
 
     // Blood Hegemon / Blood Feud refuses auto-peace at warTimer >= 100
     const ai = new AISystem(w, new AudioEngine());
+    ai._lastOfRace = () => false; // peace refusal between two lone towns: the last-town capitulation (tests/lastStand.mjs) is off here
     const empA = new Village('orc', 10, 18, w);
     const empB = new Village('elf', 28, 18, w);
     empA.doctrine = 'blood_hegemon';
@@ -1006,6 +1007,7 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
         }
     }
     const ai = new AISystem(w, new AudioEngine());
+    ai._lastOfRace = () => false; // conquest of a lone town: the last-town capitulation (tests/lastStand.mjs) is off here
     const orcCity = new Village('orc', 10, 15, w);
     const humanCity = new Village('human', 26, 15, w);
     orcCity.techLevel = 3;
@@ -1217,6 +1219,7 @@ test('v28.0 Mandatory Town Hall Demolition, Direct Land Annexation, Tribe A Buil
         }
     }
     const ai = new AISystem(w, new AudioEngine());
+    ai._lastOfRace = () => false; // conquest of a lone town: the last-town capitulation (tests/lastStand.mjs) is off here
     const orc = new Village('orc', 10, 20, w);
     const human = new Village('human', 26, 20, w); // dist = 16 <= 28 -> Direct Land Annexation!
     human.exodusDone = true; // A5: the last human town's refugees have already left (exodus tested in npcAiA5.mjs)
@@ -1750,7 +1753,8 @@ test('H13 Workers ignore unreachable threats, give up hitless fights and leave D
             wolf.x = Math.min(38, g.x + 4);
             wolf.y = 20.5;
             tick(ai, g);
-            if (g.state !== 'defend') gaveUpAfter = (i + 1) * 0.25;
+            // Dropping the foe is giving up: a soldier then regroups (still DEFEND, no target foe) or idles.
+            if (!(g.state === 'defend' && g.target?.entityId === wolf.id)) gaveUpAfter = (i + 1) * 0.25;
         }
         assert.ok(gaveUpAfter > 0 && gaveUpAfter <= 6.5, `gave up after ${gaveUpAfter}s`);
         assert.strictEqual(g.memory.ignoreThreatId, wolf.id);
@@ -3293,6 +3297,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./musicComposer.mjs')).default(test);
 (await import('./npcBehavior.mjs')).default(test);
 (await import('./npcBehaviorSoak.mjs')).default(test);
+(await import('./lastStand.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);
