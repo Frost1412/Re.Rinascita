@@ -7,6 +7,9 @@ changed, how it is tested, and the numbers before and after on the same seeds.
 - **Base:** commit `3a0bf4d` (the branch point).
 - **Fixed:** the citizen and creature fixes below (commits `bf8d994`, `06f5f39`, `7ae5fca`).
 - **Final:** the fixed simulation plus the MLP weights kept from the retraining (new T3 weights).
+- **Round 2:** the last-town capitulation, soldiers regrouping after a beast, fixes from an
+  independent review of round 1, a test for every fix, T4–T6 retrained (none kept). See
+  [Round 2](#round-2-extinctions-war-deaths-pursuit-retraining); the sections before it describe round 1.
 
 The columns below are **base** (`3a0bf4d`), **fixed** (`06f5f39`: the behaviour fixes with the
 shipped MLP weights; one more fix, for a crash, came after it) and **final** (this branch: all fixes
@@ -169,7 +172,7 @@ Reading it:
   (15.0 → 24.0).
 - **Bears** spend 8 % of their time attacking instead of 45 %.
 - **War deaths** move with the campaigns of a few worlds; T1 war deaths rose (0.18 → 0.62 per 100
-  citizen-years). See open points.
+  citizen-years). Traced and addressed in round 2 (war deaths per citizen-year).
 
 ### rlSoak: era frozen, 16 seeds × 50 years (seeds 4100–4115)
 Mortality per 100 citizen-years (beast and war deaths counted over the 16 worlds) and resources
@@ -195,7 +198,7 @@ gained per citizen-year:
 - One race died out in one world at T1, T2 and T6 each (3 of 384 race-worlds; base 0). The T1 one
   is the humans of seed 4103, conquered by orcs. With fewer beast deaths the T1 worlds are fuller
   at year 50 (mean 205 citizens instead of 180; the median human town 38 instead of 15), and more
-  of their deaths are war deaths (see open points).
+  of their deaths are war deaths (traced in round 2: the three extinctions).
 - RL cost: all columns are under 0.08 ms/tick; the base and fixed timings were taken under heavy
   machine load (they are not comparable with the final one, taken on a quieter machine).
 
@@ -317,22 +320,311 @@ ship them as the starting table, as the MLP weights are shipped. Against it, for
 If it is revisited, harvest from the fixed simulation only, keep cells with enough visits, and judge
 it with `tools/trainRlMlp.mjs`'s held-out seeds and `tools/rlSoak.mjs`.
 
+## Round 2: extinctions, war deaths, pursuit, retraining
+Commits after round 1 (`a8a063d`): `5772141` (capitulation, regroup, session stall), `4195391` (fixes
+from an independent review of round 1, tests for every fix), then the trainer guard, the soak bounds
+and this section. Columns: **base** `3a0bf4d`, **round 1** `a8a063d`, **round 2** (this branch; MLP
+weights unchanged from round 1).
+
+### The three extinctions: root cause
+All three were the only town of their race at war with an orc realm (orc–elf wars start as a blood
+feud). The peace rules would not let the war stop before the town fell:
+- a winner `CRUSHING_BALANCE` (0.7) stronger and not worn out takes everything, so it refuses terms;
+- no peace while the winner is taking one of the loser's towns (capture progress ≥ 5);
+- a one-town realm has no border town to cede;
+- peace is weighed only at the diplomacy cadence (10 s, about 1.7 game years), and a town falls in
+  far less (seed 4108: 20 elves → 2 in 2.7 years).
+
+| world | people | what happened |
+|---|---|---|
+| T1 seed 4103 | humans, one town of 6 | conquered by orcs at year 11.7 |
+| T2 seed 4108 | elves, one town of 20 | 20 → 2 in 2.7 years, made an orc province at year 21.8 |
+| T6 seed 4100 | elves, one town of 22 | 22 → 4 within a year, annexed by orcs at year 26 (15 war + 13 other deaths) |
+
+The A5 exodus is meant to let a people outlive its last town but came too late in both traced cases:
+at T6 its trigger (capture under way, hall below half, or 8 or fewer people and outnumbered) never
+fired before the annexation (the capture completes about 3 s after the hall falls); at T2 it fired at
+2 people with no adult, and the homeland could not be founded.
+
+The larger T1–T2 towns are not the cause by themselves: the extinction needs a lone town of its race
+and a war that cannot end.
+
+### Fix: a people's last town capitulates (`js/diplomacy.js`, `js/simulationAI.js`)
+`_lastOfRace(v)`: no other town of `v`'s race has anyone left. For such a town:
+- `_evaluatePeace` skips the crushing-winner and town-under-capture bars, so its realm can offer
+  terms once worn out (`PEACE_OFFER_EXHAUSTION`) like any loser;
+- if the winner refuses the terms, the realm **capitulates** (`_capitulate`) instead of fighting on;
+- in the siege, when its hall is down with enemies in the core, it capitulates instead of being
+  captured.
+
+`_capitulate(v, captor)`: from the captor's fifth era (`TREATY_ERA.vassal`), when neither realm is
+bound to a lord and `v`'s has no vassal, a vassalage (`treaties.js`); otherwise `v` pays what it can of
+the tribute price (all, a half or a quarter: `CAPITULATION_PRICE_MULTS`) under a bought-peace truce,
+which renews at its end (the 2026-12-17 extortion-loop rule). Either way a truce ends the war, the
+race and kingdom stay, an `event.capitulation` line is logged. No new save field and no new truce
+term kind (save validation accepts it as is).
+
+Effect on the three worlds: all three peoples survive (seed 4100 at T6: 16 elves in 2 towns at
+year 50); war deaths in those worlds 17 → 5 (T1), 31 → 18 (T2), 17 → 16 (T6).
+
+### War deaths per citizen-year
+War deaths here are the `rlSoak` count (killed by a civilised unit); "broad" adds tower and siege
+splash hits, which `rlSoak` files under "other". Frozen era, 50 years, mean ± standard error of the
+ratio over seeds.
+
+Per era, 48 seeds × 50 years (seeds 4100–4147, `continents`), the same worlds for every column:
+
+| era | base | round 1 | round 2 | round 2 ÷ base |
+|---|---|---|---|---|
+| T1 | 0.041 ± 0.015 | 0.073 ± 0.025 | 0.089 ± 0.019 | 2.2× (+0.048) |
+| T2 | 0.331 ± 0.034 | 0.424 ± 0.034 | 0.344 ± 0.031 | 1.04× |
+| T3 | 0.437 ± 0.037 | — | 0.376 ± 0.047 | 0.86× |
+| T4 | 0.375 ± 0.036 | — | 0.312 ± 0.035 | 0.83× |
+| T5 | 0.362 ± 0.036 | — | 0.316 ± 0.032 | 0.87× |
+| T6 | 0.312 ± 0.034 | — | 0.322 ± 0.036 | 1.03× |
+| all eras | 0.332 (broad 0.398) | — | 0.305 (broad 0.373) | 0.92× |
+| races died out | 5 / 1152 (T3 1, T5 1, T6 3) | T1 1 / 192, T2 3 / 192 | **0 / 1152** | |
+| capitulations | — | — | T1 1, T2 5, T3 17, T4 13, T5 11, T6 6 | |
+
+Round 1 was measured at T1–T2 only (the eras it changed most). The base itself lost races at T3, T5
+and T6 on 48 seeds; the 16-seed check of round 1 simply had none.
+
+The 16-seed `rlSoak` set (4100–4115) used for every other table, war deaths per 100 citizen-years (count):
+
+| era | base | round 1 | round 2 |
+|---|---|---|---|
+| T1 | 0.039 (24) | 0.122 (83) | 0.075 (54) |
+| T2 | 0.314 (318) | 0.433 (442) | 0.316 (317) |
+| T3 | 0.382 (419) | 0.395 (434) | 0.415 (462) |
+| T4 | 0.420 (497) | 0.407 (487) | 0.305 (366) |
+| T5 | 0.408 (511) | 0.390 (489) | 0.295 (372) |
+| T6 | 0.308 (371) | 0.332 (402) | 0.448 (546) |
+| all eras | 0.336 | 0.362 | 0.325 |
+| races died out | 0 / 384 | 3 / 384 | 0 / 384 |
+
+Reading them:
+- **Overall war deaths are 8 % under the base** (48 seeds), inside the ~20 % target, and no race dies
+  out. T2's round-1 rise (+28 %) is gone (+4 %).
+- **16 seeds are too few per era**: T6 is +45 % over base on the 16-seed set and +3 % on 48 seeds;
+  one campaign moves an era of 16 worlds by ±30 deaths.
+- **T1 stays about twice the base** (+0.05 deaths per 100 citizen-years, about 2 standard errors).
+  T1 towns are 21 % larger now that the packs kill half as many (citizen-years 180 844 → 219 731), and
+  there are 36 % more campaigns (103 → 140) with about twice the deaths each; the extra dead are
+  spread over many worlds (no single war), a third of them children. Turning the retreat hysteresis
+  off leaves it unchanged (0.094 ± 0.022), as the T2 ablations did in round 1. T1 deaths as a whole
+  halved (2.22 → 1.1 per 100 citizen-years), and softening war is a balance call left to the user
+  (decisions.md, 2026-12-16), so no T1 war rule was added.
+
+### `defend ↔ idle` at T1 (`js/entity.js`)
+A direwolf pack strikes and falls back. The soldier lost its wolf (it fled out of sight, was given up
+on after 6 s without a hit, or the verdict turned to hold), went idle, saw the next wolf, went back to
+defend: 741 `defend ↔ idle` pairs in the 12-run soak. Changes:
+- **Regroup** (`BEAST_REGROUP_SECONDS = 3`): a soldier, leader or militia at home whose beast broke off
+  stays in DEFEND with a `regroup` target, walking back toward the village core; the next beast in
+  sight takes up the fight from there without passing through idle. Civilians and units on a
+  campaign stand down as before.
+- **Let go** (`_letBeastGo`): a beast that is after nobody and stands out of reach is not taken up
+  when it is a prowler leaving at dawn (`prowlLeaving`), or of the kind this unit just gave up on
+  (`ignoreThreatRace`, for the ignore timer), so a fleeing pack is not chased wolf by wolf.
+
+A leash radius was not added: the give-up rule already drops a foe more than max(20, urban radius +
+6) tiles from the core, and the flip-flop happened inside town.
+
+npcSoak, 12 worlds × 100 years (seeds 31–34 × three presets), round 1 → round 2: T1 ping-pong
+21.8 → 14.2 per citizen-hour, `defend ↔ idle` pairs 741 → 321, T1 returns 1.63 → 1.20 per
+citizen-minute; T1 deaths 2.21 → 1.79 per 100 citizen-years (beast 1.60 → 1.39). T2 is unchanged
+(15.5 → 15.7): there the commonest pair is `gather ↔ idle`.
+
+### Sessions at a site out of reach (`js/entity.js`)
+Found by the soak after the regroup change: a soldier on a study errand to a school seat it could not
+reach walked on the spot (no progress for 26 s and counting): the session ended after 18 s and the
+task board handed it the same school again. A study or smithing session now ends after
+`SESSION_STALL_SECONDS` (6) without headway and the job's tile is skipped for 20 s (the existing
+`skipTargets`), so the board offers another.
+
+### Independent review of round 1
+Four findings, each reproduced before the fix:
+- **Slow guardians stood by** (`_canPursue`, fix 12 of round 1). The no-hopeless-chase rule also gated
+  guardian duty, retaliation and defence: an ent, golem, bear or wisp 5 tiles from a wolf or direwolf
+  mauling a villager did nothing (base: engaged at once). The rule now applies only to a creature that
+  is not fighting anyone; one that is stands its ground and can be caught. A bear still lets a passing
+  fox go.
+- **Children kept inside for good** (fix 3 of round 1). The child's danger check counted sea creatures,
+  and a child inside no longer gave up its shelter: a reef shark offshore kept a coastal child in for
+  180 of 180 s (base 30 s). Children (and the shelter re-check) now ignore sea creatures while on land,
+  and a child inside comes out after `CHILD_SHELTER_MAX_SECONDS` (90 s, five day–night cycles) even
+  if a land beast lingers where it cannot reach (across a river).
+- **Tests too weak.** Seven round-1 fixes could be reverted with the behaviour suite still green. Each
+  now has a test that fails with its fix reverted (checked one by one, table below). The soak test's
+  thresholds were all met by the base; they now include bounds the base misses (below). A crash in a
+  soak world showed only "Command failed"; the test now prints the soak's stderr.
+- **`tools/trainRlMlp.mjs` run through a symlinked path did nothing** (its main guard compared the real
+  module path with `argv[1]`). It now resolves `argv[1]` with `realpathSync`, like `npcSoak.mjs`.
+
+Each fix against the test that catches it (the test fails with that fix undone in a copy of the tree,
+`npcBehavior.mjs` otherwise green):
+
+| fix | failing test with the fix reverted |
+|---|---|
+| shelter re-check (round 1, #11) | a sheltered citizen keeps hiding from the next beast of the pack… |
+| crash guard (`7ae5fca`) | same test; its wilds case throws the original `Cannot read properties of null (reading 'x')` |
+| child ignore timer (#2) | children hide from beasts that can reach them, not from a sea creature or a beast they gave up on |
+| child stays inside (#3) | a child safe inside stays while the beast lingers, and comes out after `CHILD_SHELTER_MAX_SECONDS` |
+| child shelter cap (round 2) | same test |
+| sea creatures (round 2) | children hide from beasts that can reach them… |
+| nearest hospital / quarantine (#10) | the sick and the wounded go to the nearest hospital, not the first one built |
+| `noFood` wiring (#9) | the brain sees an empty pantry |
+| civilian flee hysteresis (#5) | a wounded civilian keeps falling back until it has recovered `RETREAT_RECOVER_MARGIN` above its flee line |
+| guardians (round 2) | slow guardians and bears still go for a faster beast that is mauling a villager |
+| regroup, let-go (round 2) | soldiers who lose their beast regroup toward the core… |
+| session stall (round 2) | a study errand to a school it cannot reach is given up… |
+
+New soak bounds (`tests/npcBehaviorSoak.mjs`, seed 31 × continents, pangaea, desert), base → round 2:
+
+| bound | base | round 2 |
+|---|---|---|
+| T1 beast deaths per 100 citizen-years < 2 | 2.51 | 1.23 |
+| T1 ping-pong per citizen-hour < 25 | 31.3 | 12.4 |
+| T1 returns per citizen-minute < 1.8 | 2.13 | 1.06 |
+| share of adult time at meals < 18 % (eras with ≥ 5000 citizen-years) | T2 21 %, T3 31 % | T2 13 %, T3 14 % |
+| starving beside food < 1.2 % (same eras) | T3 1.7 % | T3 0.1 % |
+| bears' time spent attacking < 28 % | 33 % | 21 % |
+
+The base misses all six; the round-2 run meets them. The checks live in `assertSoakHealthy(S)` so they
+can be applied to any saved soak output.
+
+### Tests
+`npm test`: 405 tests, all passing.
+- `tests/lastStand.mjs` (new, 5 tests): `_lastOfRace`; a beaten last town capitulates to a crushing
+  winner (war over, race and kingdom kept, tribute paid, renewing truce, event logged, invariants
+  hold); with kin elsewhere the siege goes on; at T5 the result is a vassalage; a fallen hall
+  capitulates at once, and with a kin town the capture proceeds. With `_lastOfRace` forced false, 4 of
+  the 5 fail.
+- `tests/npcBehavior.mjs` (14 → 23 tests): the regroup and let-go test (soldiers that lose their
+  wolf regroup toward the core, take up the next wolf with no idle in between, stand down after
+  `BEAST_REGROUP_SECONDS`; a civilian stands down at once; a prowler leaving at dawn is let go), and
+  the eight tests in the table above.
+- `tests/npcBehaviorSoak.mjs`: the six bounds above; a soak crash prints its stderr.
+- Changed: the conquest tests that set up a lone town of its race (`runTests.mjs` v25, v26, v28;
+  `civIntelT3.mjs` two peace tests) switch the capitulation off (`ai._lastOfRace = () => false`) to
+  keep testing the conquest path they were written for. H13 counts dropping the foe as giving up (a
+  soldier now regroups rather than going idle).
+
+### Retraining T4–T6, T3 re-checked
+Run on the round-2 simulation (before the review fixes, which touch guardians and children only):
+`node tools/trainRlMlp.mjs --eras=4,5,6 --generations=10 --pairs=10 --years=30 --seeds-per=2
+--val-seeds=4 --val-every=2 --init=shipped --workers=7`, 61 minutes of wall clock (the machine was
+shared, load 20–80). Validation picked T4 generation 6 (3.129 → 3.145), T5 generation 10 (3.200 →
+3.213), T6 generation 4 (3.094 → 3.173).
+
+Held-out, on the final simulation, 40 world seeds per scenario never used for training or validation
+(`HO_OFFSET` 100; T5–T6 add the clash scenario), paired by world:
+
+| era | worlds | shipped | retrained | retrained − shipped |
+|---|---|---|---|---|
+| T4 | 120 | 3.0832 | 3.0968 | +0.014 ± 0.016 (57 wins) |
+| T5 | 160 | 3.1027 | 3.1018 | −0.001 ± 0.016 (77 wins) |
+| T6 | 160 | 3.0952 | 3.0604 | −0.035 ± 0.017 (68 wins) |
+
+None clears the 2-standard-error bar; T6's validation gain reversed. **T4, T5, T6 keep the shipped
+weights; `js/rlMlpWeights.js` is unchanged.**
+
+T3 re-checked on the round-2 simulation, the round-1 weights (shipped) against the 2026-12-16 ones:
+
+| set | worlds | shipped (round 1) | 2026-12-16 | old − shipped |
+|---|---|---|---|---|
+| `HO_OFFSET` 60 (commit `5772141`) | 60 | 3.0385 | 3.0404 | +0.002 ± 0.023 |
+| `HO_OFFSET` 80 (final simulation) | 120 | 3.0396 | 3.0292 | −0.010 ± 0.017 |
+| pooled | 180 | | | −0.006 ± 0.014 |
+
+The round-1 gain (+0.046 ± 0.018) does not reproduce on the round-2 simulation; the old weights are
+not better either, so the round-1 T3 weights stay. The prior moves fitness by a few hundredths at
+most (no prior at all: −0.022 ± 0.025 on the 60-world set).
+
+### Before and after
+**rlSoak**, era frozen, 16 seeds × 50 years: mortality per 100 citizen-years (beast and war deaths
+counted over the 16 worlds) and resources gained per citizen-year:
+
+| era | base `3a0bf4d` | round 1 `a8a063d` | round 2 |
+|---|---|---|---|
+| T1 | 2.22 (beast 1351, war 24) · gain 0.48 | 1.1 (beast 661, war 83) · gain 0.44 | 1.1 (beast 735, war 54) · gain 0.48 |
+| T2 | 0.47 (beast 112, war 318) · gain 0.61 | 0.59 (beast 86, war 442) · gain 0.62 | 0.49 (beast 84, war 317) · gain 0.65 |
+| T3 | 0.45 (beast 1, war 419) · gain 0.72 | 0.48 (beast 2, war 434) · gain 0.73 | 0.48 (beast 2, war 462) · gain 0.74 |
+| T4 | 0.49 (beast 2, war 497) · gain 0.81 | 0.48 (beast 1, war 487) · gain 0.81 | 0.38 (beast 1, war 366) · gain 0.81 |
+| T5 | 0.5 (beast 0, war 511) · gain 0.84 | 0.47 (beast 0, war 489) · gain 0.84 | 0.37 (beast 0, war 372) · gain 0.84 |
+| T6 | 0.38 (beast 1, war 371) · gain 0.64 | 0.4 (beast 0, war 402) · gain 0.64 | 0.56 (beast 0, war 546) · gain 0.64 |
+| T1 ÷ T4–T6 (target 1.5–2.5×) | 4.86× | 2.44× | 2.52× |
+| races died out | 0 / 384 | 3 / 384 | 0 / 384 |
+| RL ms / tick (max era) | 0.1359 | 0.0274 | 0.0263 |
+
+T1 beast deaths per citizen-year are flat against round 1 (0.97 → 1.02 per 100; base 2.18). The T1 ÷
+T4–T6 ratio sits just above the band because T4–T5 came out low on these 16 worlds (on 48 seeds their
+war deaths are 13–17 % under base).
+
+**npcSoak**, 12 worlds × 100 years, eras free (seeds 31–34 × continents, pangaea, desert):
+
+| metric | base | round 1 | round 2 |
+|---|---|---|---|
+| deaths / 100 cy, all eras | 1.242 | 1.005 | 0.926 |
+| buildings finished | 4174 | 4723 | 4638 |
+| extinctions / collapses | 0 / 0 | 0 / 0 | 0 / 0 |
+| T1 deaths / 100 cy (beast, war) | 2.606 (2.422, 0.183) | 2.214 (1.598, 0.615) | 1.79 (1.385, 0.402) |
+| T1 ping-pong / citizen-hour | — | 21.8 | 14.2 |
+| T1 returns / citizen-minute | 2.11 | 1.63 | 1.20 |
+| T1 deliveries, builds per adult-hour | 26.5, 18.4 | 26.2, 20.5 | 25.5, 19.1 |
+| T2 deaths / 100 cy (beast, war) | 0.546 (0.159, 0.385) | 0.503 (0.108, 0.392) | 0.488 (0.092, 0.396) |
+| T2 ping-pong / citizen-hour | — | 15.5 | 15.7 |
+| T2 rest (of which eat) | 24.4 % (20.1 %) | 19.0 % (13.3 %) | 18.7 % (12.6 %) |
+| T3 deaths / 100 cy (war) | 0.634 | 0.343 | 0.462 |
+| T3 starving beside food | 0.9 % | 0.4 % | 0.2 % |
+| T4 / T5 ping-pong per citizen-hour | — | 14.2 / 16.4 | 12.8 / 7.2 |
+| stuck (any era) | ≤ 0.2 % | ≤ 0.3 % | ≤ 0.2 % |
+| culture: non-zero cells / village, max \|Q\|, NaN | 23.4, 51.5, 0 | 22.8, 4.50, 0 | 22.9, 4.51, 0 |
+| bears' time spent attacking | 45.0 % | 8.0 % | 16.3 % |
+
+Bears attack more than in round 1 because they again go for beasts that are fighting (the guardian
+fix); a passing fox is still let go. (The base's "—" ping-pong: the 12-world base run predates that
+counter; on seed 31 alone the base has 31.3 at T1.)
+
+**civSoak**, 12 seeds × 200 years, `continents`, eras free:
+
+| metric | base | round 1 | round 2 |
+|---|---|---|---|
+| deaths / 100 cy T1 (war, beast) | 4.13 (0.55, 3.52) | 1.89 (0.29, 1.58) | 1.75 (0.26, 1.45) |
+| T2 | 0.58 (0.33, 0.18) | 0.50 (0.35, 0.11) | 0.51 (0.36, 0.09) |
+| T3 | 0.24 (0.18, 0) | 0.39 (0.30, 0) | 0.29 (0.24, 0) |
+| T4 | 0.16 (0.12, 0) | 0.14 (0.11, 0) | 0.27 (0.21, 0) |
+| T5 | 0.06 (0.03, 0) | 0.22 (0.16, 0) | 0.22 (0.14, 0) |
+| T6 | 0 | 0.01 | 0.04 (0.03, 0) |
+| population plateau | 258.6 | 258.6 | 258.6 |
+| first year of T3 / T4 / T5 / T6 (median) | 50 / 78 / 88 / 105 | 54 / 75 / 88 / 104 | 53 / 70 / 91 / 115 |
+| seeds reaching T6 | 9 / 12 | 9 / 12 | 7 / 12 |
+| campaigns (orc share) | 603 (81 %) | 439 (66 %) | 476 (64 %) |
+| conquests, annexed towns | 97, 60 | 62, 44 | 62, 50 |
+| capitulations | — | — | 3 |
+| kingdoms at years 181–200 | 2.9 | 3.3 | 3.1 |
+| council (T5+): mean reward slope, second-half − first-half | +0.0023, +0.075 | +0.0057, +0.064 | +0.0059, +0.134 |
+| culture non-zero cells per village at year 100 | 22.5 | 22.6 | 22.7 |
+
+Fewer seeds reached T6 within 200 years (7 of 12, against 9) and T4 deaths rose; with 12 free-running
+worlds both are within the swing of a few wars and were not chased further.
+
 ## Open points
-- **War deaths after the fixes.** T1 beast deaths halved, so T1–T2 villages are larger, and war
-  deaths rose at T1–T3 in the frozen-era soak and at T3/T5 in the 200-year soak, while campaigns and
-  conquests fell. Ablations on 4 T3 worlds (no retreat hysteresis 249, no lesson filter 210, old meal
-  thresholds 189, all fixes 266, base 138 war deaths) are inside the swing of a single campaign
-  (±30 deaths per world), so no one change is to blame on that evidence. The new T3 weights bring T3
-  back to the base level. Worth a look by whoever owns the war system: the T1 race extinction is an
-  orc conquest; the T2 and T6 ones were not traced.
-- **T1 mortality ratio** sits at 2.44×, inside the 1.5–2.5× band but near its top (recorded in
-  `decisions.md`, 2026-12-20).
-- **T5/T6 MLP** not retrained (time budget). The T4 retraining did not beat the shipped weights on
-  held-out worlds and was dropped.
+- **T1 war deaths** stay about twice the base (0.041 → 0.089 per 100 citizen-years, 48 seeds), from
+  larger T1 towns and more campaigns; every other era is within 4 % of the base or below, and T1
+  mortality as a whole is half the base. A T1 war damper would be a balance change (user's call).
+- **T1 ÷ T4–T6 mortality** is 2.52× on the 16-seed set, just over the 1.5–2.5× band, because T4–T5
+  war deaths came out low there; it moves with late-era war noise.
+- **MLP prior:** no retrained era beat the shipped weights on held-out worlds in round 2, and the
+  round-1 T3 gain did not reproduce on the round-2 simulation. With ±0.15 per action the prior only
+  reorders near-tied choices; further training is unlikely to pay without a stronger prior or a
+  different fitness.
+- **Regroup and the renderer:** a regrouping soldier is in DEFEND, so `renderer.js` draws its attack
+  lunge while it walks back (up to 3 s). Left alone (renderer owned elsewhere); a `target.kind ===
+  'regroup'` check there would stop it.
+- **civSoak (12 × 200 y):** fewer seeds reached T6 (7 of 12 against 9) and T4 deaths rose (0.14 →
+  0.27 per 100 citizen-years); not chased, within the swing of a few wars on 12 free-running worlds.
 - **Decision-source telemetry:** `sourceOf` calls a choice "culture" whenever |Q_culture| is the
   largest learned term, however tiny (mean |Q| < 0.001); 57 % "culture" at T2 mostly means "instinct
   with a trace of culture". Reporting only, behaviour unaffected.
 - **Sleep** rarely starts (fatigue seldom passes 48 by night): by design, left as is.
-- **`defend ↔ idle`** remains the commonest T1 ping-pong pair: packs strike and fall back, and soldiers
-  follow. A pursuit memory for soldiers would be the next step.
-
