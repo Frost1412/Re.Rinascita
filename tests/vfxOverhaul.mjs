@@ -6,12 +6,15 @@ import assert from 'node:assert/strict';
 import { ParticleSystem, MAX_FX, MAX_DECALS, MAX_LIGHTS, LIFE_MAX_PER_FRAME } from '../js/vfx.js';
 import { buildVfxAtlas, PUFF_TONE_IDS, PUFF_SIZES } from '../js/vfx/pixelSprites.js';
 import { DecalLayer } from '../js/vfx/decals.js';
-import { LightMap } from '../js/vfx/lightMap.js';
+import { LightMap, lightFalloff, srgbToLinear } from '../js/vfx/lightMap.js';
 import { Weather, MAX_DROPS, DROP_SNOW, DROP_RAIN } from '../js/vfx/weather.js';
 import { setSimRandomOverride } from '../js/simContext.js';
 import { World } from '../js/world.js';
 import { AISystem } from '../js/simulationAI.js';
 import { GodPowers } from '../js/godPowers.js';
+import { SaveManager } from '../js/saveManager.js';
+import { Engine } from '../js/engine.js';
+import { WorldPass } from '../js/render/worldPass.js';
 
 const VIEW = [0, 0, 640, 360];
 
@@ -89,6 +92,75 @@ function fakeWorld({ season = 'summer', type = 'grass', burning = 0 } = {}) {
 }
 
 /** Fake AI: a village of houses and a crowd of workers swinging at a tree. */
+/**
+ * Mean relative luminance (WCAG, linear) of a 10-degree field of view centred on (cx, cy), as the night
+ * frame would show a white world: the light map (ambient + lights, clamped), the additive flash glow, then
+ * the full-screen flash overlay. field = world px of the field (341 x 256 CSS px / zoom).
+ */
+function fieldLuma(vfx, cx, cy, fw, fh, night = 1) {
+    const LM = vfx.lightMap;
+    LM.begin(vfx.viewL, vfx.viewT, vfx.viewR, vfx.viewB, vfx.ambientLight(night), true, 1);
+    vfx._collectLights(night);
+    const gain = (0.5 + 0.7 * night) * (vfx.reducedMotion ? 0.6 : 1);
+    const sfa = vfx.screenFlash.alpha > 0.004 ? vfx.screenFlash.alpha : 0;
+    const px = [0, 0, 0];
+    const NX = 16;
+    const NY = 12;
+    let sum = 0;
+    for (let j = 0; j < NY; j++) {
+        for (let i = 0; i < NX; i++) {
+            const x = cx - fw / 2 + ((i + 0.5) * fw) / NX;
+            const y = cy - fh / 2 + ((j + 0.5) * fh) / NY;
+            LM.sample(x, y, px);
+            for (const f of vfx.flashes) {
+                const d = Math.hypot(x - f.x, y - f.y) / f.radius;
+                if (d >= 1) continue;
+                const ratio = Math.max(0, f.life / f.maxLife);
+                const a = Math.min(1, ratio * ratio * gain) * lightFalloff(d, 5);
+                px[0] += (a * f.rgb[0]) / 255;
+                px[1] += (a * f.rgb[1]) / 255;
+                px[2] += (a * f.rgb[2]) / 255;
+            }
+            const c = px.map((v) => Math.min(1, v) * (1 - sfa) + sfa);
+            sum += 0.2126 * srgbToLinear(c[0]) + 0.7152 * srgbToLinear(c[1]) + 0.0722 * srgbToLinear(c[2]);
+        }
+    }
+    return sum / (NX * NY);
+}
+
+/** Flashes in a luminance series: rises of >= 0.1 from the last low (each followed by a fall); max per 1 s. */
+function flashRate(series, dt) {
+    const rises = [];
+    let lo = series[0];
+    let hi = series[0];
+    let dir = 0;
+    for (let i = 1; i < series.length; i++) {
+        const v = series[i];
+        if (dir >= 0) {
+            hi = Math.max(hi, v);
+            if (hi - v >= 0.1) {
+                dir = -1;
+                lo = v;
+            }
+        }
+        if (dir <= 0) {
+            lo = Math.min(lo, v);
+            if (v - lo >= 0.1) {
+                rises.push(i * dt);
+                dir = 1;
+                hi = v;
+            }
+        }
+    }
+    let maxIn1s = 0;
+    for (let a = 0; a < rises.length; a++) {
+        let n = 0;
+        for (let b = a; b < rises.length && rises[b] - rises[a] < 1; b++) n++;
+        maxIn1s = Math.max(maxIn1s, n);
+    }
+    return { flashes: rises.length, maxIn1s };
+}
+
 function fakeAi(workers = 40) {
     const buildings = [];
     for (let i = 0; i < 12; i++) {
@@ -373,6 +445,169 @@ export default (test) => {
         rm.spawnNova(320, 180, 96);
         assert.ok(rm.screenFlash.alpha <= 0.45 * 0.3 + 1e-9 || rm.screenFlash.alpha <= 0.18, 'dimmed under reduced motion');
         assert.equal(rm.trauma, 0, 'no shake under reduced motion');
+    });
+
+    test('VFX photosensitivity: field luminance (light map + glow + flash) pulses under 3 Hz under spam', () => {
+        const R2 = (r) => (Math.random() - 0.5) * r;
+        const cases = [
+            ['lightning dragged (180 ms cooldown)', (v, f) => f % 11 === 0 && v.spawnLightningBolt(320 + R2(48), 200 + R2(48))],
+            ['lightning every frame', (v) => v.spawnLightningBolt(320 + R2(64), 200 + R2(64))],
+            ['TNT every 0.25 s', (v, f) => f % 15 === 0 && v.spawnExplosion(320 + R2(40), 200 + R2(40), 1.4)],
+            ['small blasts every 0.1 s', (v, f) => f % 6 === 0 && v.spawnExplosion(320 + R2(40), 200 + R2(40), 0.75)],
+            ['meteor rain', (v, f) => f % 7 === 0 && v.spawnMeteor(320 + R2(60), 200 + R2(60), () => {})],
+            ['inspire spam', (v, f) => f % 9 === 0 && v.spawnBlessing(320 + R2(80), 200 + R2(60), 40, 'inspire')],
+            ['war banners', (v, f) => f % 20 === 0 && v.spawnWarDeclared(320 + R2(80), 200 + R2(60))],
+        ];
+        for (const zoom of [1, 2, 4, 6]) {
+            for (const [name, step] of cases) {
+                const { r, lit } = withSeed(17, () => {
+                    const vfx = new ParticleSystem(1200);
+                    vfx.setView(0, 0, 640, 400, zoom);
+                    const series = [];
+                    for (let f = 0; f < 180; f++) {
+                        step(vfx, f);
+                        vfx.update(1 / 60);
+                        series.push(fieldLuma(vfx, 320, 200, 341 / zoom, 256 / zoom));
+                    }
+                    return { r: flashRate(series, 1 / 60), lit: Math.max(...series) - Math.min(...series) };
+                });
+                assert.ok(r.maxIn1s <= 2, `${name} at zoom ${zoom}: ${r.maxIn1s} flashes in one second`);
+                assert.ok(r.flashes < 9, `${name} at zoom ${zoom}: ${r.flashes} flashes in 3 s`);
+                if (name.startsWith('lightning') && zoom === 2) assert.ok(r.flashes >= 2 && lit > 0.3, `${name}: lightning still lights the night`);
+            }
+        }
+        // the lightning light: brightest strike, not the sum, and no step when the strike ends
+        const vfx = viewed(400);
+        vfx.spawnLightningBolt(320, 200);
+        const lights = () => {
+            vfx.lightMap.begin(0, 0, 640, 360, [0.3, 0.3, 0.5], true, 1);
+            vfx._collectLights(1);
+            let best = 0;
+            for (let i = 0; i < vfx.lightMap.count; i++) if (vfx.lightMap.data[i * 7 + 2] === 150) best = Math.max(best, vfx.lightMap.data[i * 7 + 6]);
+            return best;
+        };
+        let prev = lights();
+        let maxStep = 0;
+        for (let f = 0; f < 40; f++) {
+            vfx.update(1 / 60);
+            if (f === 3) vfx.spawnLightningBolt(330, 190); // inside the gap: no second light
+            const now = lights();
+            maxStep = Math.max(maxStep, Math.abs(now - prev));
+            prev = now;
+        }
+        assert.ok(maxStep < 0.12, `bolt light decays smoothly (largest frame step ${maxStep.toFixed(3)})`);
+        assert.ok(vfx.bolts.filter((b) => b.lit).length <= 1, 'a strike inside the gap adds no light');
+    });
+
+    test('VFX resetWorld: a new, cleared or loaded world starts with no effects of the old one', () => {
+        const fill = (vfx) => {
+            let impacts = 0;
+            let beams = 0;
+            vfx.updateAmbient(0.1, fakeWorld({ burning: 30 }), fakeAi(10), 0.6, 1);
+            vfx.spawnNova(320, 180, 96);
+            vfx.spawnQuake(200, 150, 60);
+            vfx.spawnExplosion(100, 100, 1.2);
+            vfx.spawnLightningBolt(300, 200);
+            vfx.spawnMeteor(320, 180, () => impacts++);
+            vfx.spawnUfo(200, 200, () => beams++);
+            vfx.spawnRainDrops(220, 120, 40, true);
+            vfx.spawnDeath(150, 150, 'human', false, true, true);
+            vfx.addShake(12, 320, 180);
+            vfx.flashScreen('#ffffff', 0.4, 0.5);
+            for (let i = 0; i < 10; i++) vfx.update(1 / 60);
+            vfx.updateAmbient(0.6, fakeWorld({ burning: 30 }), fakeAi(10), 0.6, 2);
+            return () => ({ impacts, beams });
+        };
+        const vfx = viewed(1200);
+        const counts = fill(vfx);
+        assert.ok(vfx.activeCount > 0 && vfx.decals.count > 0 && vfx.fxCount > 0 && vfx.meteors.length && vfx.ufos.length);
+        assert.ok(vfx._seenBuilt.size > 0 && vfx.weather.cells.some((c) => c.active));
+        vfx.resetWorld();
+        assert.equal(vfx.activeCount, 0);
+        assert.equal(vfx.decals.count, 0);
+        assert.equal(vfx.fxCount, 0);
+        for (const k of ['bolts', 'shockwaves', 'meteors', 'ufos', 'projectiles', 'pillars', 'texts', 'slashes', 'flashes']) assert.equal(vfx[k].length, 0, k);
+        assert.equal(vfx.weather.activeCount, 0);
+        assert.ok(!vfx.weather.cells.some((c) => c.active) && vfx.weather.precip === 0);
+        assert.equal(vfx._seenBuilt.size + vfx._seenRuin.size + vfx._vesselX.size, 0, 'id-keyed memories forgotten');
+        assert.ok(vfx.trauma === 0 && vfx.screenFlash.alpha === 0 && vfx.shakeX === 0);
+        drain(vfx, 12);
+        assert.deepEqual(counts(), { impacts: 0, beams: 0 }, 'the old world\'s meteor and UFO never land on the new one');
+
+        // the three engine paths call it: regenerate, clear all, load a save
+        const w = new World(40, 40, 16);
+        w.generate('continents', 77);
+        const ai = new AISystem(w, null);
+        const calls = { n: 0 };
+        const spyVfx = { resetWorld: () => calls.n++, onWorldEvent() {} };
+        const fakeEngine = { world: w, ai, vfx: spyVfx, camera: { fitToWorld() {} }, _emitStats() {}, onInspectTile: null };
+        Engine.prototype.regenerateWorld.call(fakeEngine, 'continents', 78);
+        assert.equal(calls.n, 1, 'regenerateWorld');
+        Engine.prototype.clearAll.call(fakeEngine);
+        assert.equal(calls.n, 2, 'clearAll');
+        const w2 = new World(40, 40, 16);
+        w2.generate('continents', 79);
+        const ai2 = new AISystem(w2, null);
+        ai2.seedStarterWorld();
+        const save = JSON.parse(JSON.stringify(SaveManager.serialize({ world: w2, ai: ai2, camera: {} })));
+        SaveManager.deserialize(fakeEngine, save);
+        assert.equal(calls.n, 3, 'loading a save');
+    });
+
+    test('VFX light map margin covers the screen shake at any zoom', () => {
+        for (const zoom of [0.35, 1, 4]) {
+            const vfx = new ParticleSystem(200);
+            vfx.setView(0, 0, 1280 / zoom, 800 / zoom, zoom);
+            vfx.addShake(40, 640 / zoom, 400 / zoom);
+            for (let i = 0; i < 3; i++) vfx.update(1 / 60);
+            vfx.renderLight(stubCtx(), 1);
+            const shakeWorld = Math.max(Math.abs(vfx.shakeX), Math.abs(vfx.shakeY), vfx.shakeIntensity) / zoom;
+            assert.ok(shakeWorld > 0, 'shaking');
+            assert.ok(vfx.lightMap.l <= vfx.viewL - shakeWorld && vfx.lightMap.r >= vfx.viewR + shakeWorld, `zoom ${zoom}`);
+            assert.ok(vfx.lightMap.t <= vfx.viewT - shakeWorld && vfx.lightMap.b >= vfx.viewB + shakeWorld, `zoom ${zoom}`);
+        }
+    });
+
+    test('VFX UFO cap: a saucer dropped by the cap still fires every beam it had left (gameplay is not capped)', () => {
+        const beamsOf = (n) => withSeed(5, () => {
+            const vfx = viewed(400);
+            let beams = 0;
+            for (let i = 0; i < n; i++) {
+                vfx.spawnUfo(320, 180, () => beams++);
+                for (let k = 0; k < 3; k++) vfx.update(1 / 30);
+            }
+            drain(vfx, 14, 1 / 30);
+            return { beams, left: vfx.ufos.length };
+        });
+        const one = beamsOf(1);
+        assert.ok(one.beams >= 6, `one saucer fires its beams (${one.beams})`);
+        const many = beamsOf(40); // far over the cap
+        assert.equal(many.beams, 40 * one.beams);
+        assert.equal(many.left, 0);
+    });
+
+    test('VFX flames are y-sorted in the world pass; no atlas means the renderer keeps its own fire', () => {
+        const vfx = viewed(400);
+        vfx.updateAmbient(0.1, fakeWorld({ burning: 3 }), fakeAi(0), 0, 1);
+        const pass = new WorldPass();
+        const drawn = [];
+        const kind = pass.register('vfxFlame', (ctx, ref, x, y, a) => drawn.push(['flame', y, a]));
+        const ent = pass.register('entity', (ctx, ref, x, y) => drawn.push(['unit', y]));
+        // headless there is no atlas canvas: nothing is queued and the renderer falls back to its own fire
+        assert.equal(vfx.canDrawFlames, false);
+        assert.equal(vfx.collectFlames(pass, kind), 0);
+        // with an atlas canvas (stubbed here) the flames join the pass
+        vfx.atlas = { ...vfx.atlas, canvas: {} };
+        assert.equal(vfx.canDrawFlames, true);
+        assert.equal(vfx.collectFlames(pass, kind), 4, '3 burning tiles + the roof of the badly damaged house');
+        // a unit one row south of the burning tile (5, 5) stands in front of the flames; one on the row
+        // above stands behind them
+        pass.add(ent, (6 + 0.5) * 16, null, 5.5 * 16, 6.5 * 16);
+        pass.add(ent, (4 + 0.5) * 16, null, 5.5 * 16, 4.5 * 16);
+        pass.flush({});
+        const order = drawn.map((d) => d[0]).join(',');
+        assert.equal(order, 'unit,flame,flame,flame,flame,unit');
+        assert.ok(drawn.some((d) => d[0] === 'flame' && d[2] < 0), 'roof flames sort with their building');
     });
 
     test('VFX world events: era-up fireworks, coronation, war banners resolve villages; garbage is ignored', () => {

@@ -23,7 +23,7 @@ photosensitivity caps). That pass made the VFX cheap and safe; this one makes th
 | `js/vfx/lightMap.js` (new) | Night light map: a world-aligned low-res buffer filled with the ambient light (moonlit blue at night, amber at dusk, grey under storms), lights added with `lighter`, then multiplied over the world. Lights live in a preallocated `Float32Array`, are culled to the view and capped (200, `dropped` counter). Texel size 1/2/4… world units keeps the buffer under 480 × quality texels wide. |
 | `js/vfx/weather.js` (new) | Weather tied to season, biome and the rain / acid powers: the view is sampled for season, desert and water share; random fronts are wetter in autumn / winter / spring and dry over deserts; drops become snow over winter or snow tiles and vanish over sand and lava; slanted rain streaks with splashes and ripples on water; wind-blown autumn leaves and spring petals; drifting cloud shadows (replace the renderer's ellipses), dark rain-cell clouds under the rain and acid powers, dusk / damp mist banks. Drop counts scale with quality and reduced motion (half). |
 | `js/vfx.js` | Rewritten on top of the above, same public API. Particles carry an atlas sprite, animation mode (once over life, loop, puff growth + dither fade, tumble-then-settle), drag and flags (glow, streak, lands as splat, splash, light, settle). Signature sequences in a pooled effect table (24 slots). See "Effects" below. |
-| `js/renderer.js` | Pass order: terrain → overlays (fire blocks dropped when the VFX layer draws flames) → borders, roads → **VFX ground decals** → y-sorted world → **VFX base pass** → **weather cloud shadows** → birds → **light map** (replaces the flat night tint when it draws) → **additive glow** → capture rings, entity overlays, village labels, fireflies → **popup texts** → grid, cursor → age tint → **screen pass** (season grade, night vignette, flash). The old order is kept for a VFX object without the new methods. |
+| `js/renderer.js` | Pass order: terrain → overlays (legacy fire blocks only when the VFX atlas could not be built) → borders, roads → **VFX ground decals** → y-sorted world (**VFX flames** are items of this pass, so units in front of a fire cover it) → **VFX base pass** → **weather cloud shadows** → birds → **light map** (replaces the flat night tint when it draws) → **additive glow** → capture rings, entity overlays, village labels, fireflies → **popup texts** → grid, cursor → age tint → **screen pass** (season grade, night vignette, flash). The old order is kept for a VFX object without the new methods. |
 | `js/engine.js` | `world.onEvent` also calls `vfx.onWorldEvent(entry, tileSize)`; `updateAmbient` gets `elapsedTime` (work chips sync with the work animation). |
 | `js/godPowers.js` | Earthquake uses `spawnQuake`, nuke uses `spawnNova`; heal / inspire / bless / peace use `spawnBlessing`; war adds `spawnWarDeclared`. Calls use `?.` so stub VFX objects in tests keep working. |
 | `js/simulationAI.js` | One VFX-only line in the death block: `this.vfx.spawnDeath?.(…)`. |
@@ -81,8 +81,9 @@ optional 5th `elapsed`. Members: `decals` (DecalLayer), `lightMap` (LightMap), `
 ## Budgets kept
 
 - Pools and caps: particle pool 1200; effect sequences 24; decals 140; lights 200; weather drops 480 and
-  leaves 40; the old array caps are unchanged. Effects spawned by a sequence end within the sequence's
-  time plus their own life.
+  leaves 40; UFOs 16; the other old array caps are unchanged. Effects spawned by a sequence end within the
+  sequence's time plus their own life. Caps never change gameplay: a meteor or UFO dropped by its cap
+  still delivers its impact / every remaining beam at once.
 - No allocation per particle, light, drop or decal: preallocated pools and typed buffers for lights, drops,
   leaves and building caches; colour and light-sprite caches are bounded; CSS strings for the ambient and the
   grade are rebuilt only when the value changes.
@@ -91,8 +92,17 @@ optional 5th `elapsed`. Members: `decals` (DecalLayer), `lightMap` (LightMap), `
   for, the small particle glows are dropped first (big transient lights, then buildings, fires and lava are
   added before them).
 - Reduced motion: no shake, steady bolt, dimmed flashes, no light flicker, half the weather.
-- Photosensitivity: every full-screen flash still goes through `flashScreen` (≤ 0.45 alpha, ≥ 0.4 s apart);
-  big local lights share that pace.
+- Photosensitivity: the screen flash (≤ 0.45 alpha) and every large light pulse share one pace,
+  `_takePulse`: one pulse per 0.55 s (pulses in the same frame count as one), so at most 2 in any second.
+  "Large" is a radius of 60 world px or 120 screen px (zoomed in, small lights fill the view). This covers
+  big flashes, explosion heat light (flash and fireball glow), the lightning light (one light for all lit
+  strikes, the brightest, decaying smoothly; a strike inside the gap adds no light), firework bursts,
+  blessing / banner / nova lights (those wait for the next free slot instead of being dropped). Big lights
+  do not flicker. A test samples the mean WCAG luminance of a 10° field (light map, glow and flash) under
+  lightning, TNT, blast, meteor, blessing and banner spam at zoom 1, 2, 4 and 6 and requires at most 2
+  flashes in any second.
+- World changes: `resetWorld()` (new world, Clear All, loading a save) drops every effect, decal, light,
+  weather cell, meteor and UFO of the old world (their callbacks are not fired) and the id-keyed caches.
 - Determinism: Math.random only; nothing writes simulation state. Tests run the new APIs with a throwing
   `simRandom` override, and run a generated world for 1200 ticks with powers and world events with and
   without the VFX attached and compare the entities, villages, tick and event count.

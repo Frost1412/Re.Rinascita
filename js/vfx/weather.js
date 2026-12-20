@@ -82,6 +82,28 @@ export class Weather {
         return this.n + this.nLeaves;
     }
 
+    /** Back to a clear sky with nothing falling (new, cleared or loaded world); clouds keep drifting. */
+    reset() {
+        this.n = 0;
+        this.nLeaves = 0;
+        this.leafSeq.fill(-1);
+        for (const c of this.cells) c.active = false;
+        this.precip = 0;
+        this.target = 0;
+        this.overcast = 0;
+        this.fogAmount = 0;
+        this._forced = null;
+        this._sampleTimer = 0;
+        this._frontTimer = 6 + Math.random() * 10;
+        this.share.spring = 0;
+        this.share.summer = 1;
+        this.share.autumn = 0;
+        this.share.winter = 0;
+        this.share.desert = 0;
+        this.share.water = 0;
+        this.dominant = 'summer';
+    }
+
     /** Forces the front (debug, demos, tests): kind 'rain' | 'snow' | 'clear' | null (back to automatic). */
     force(kind, intensity = 1) {
         this._forced = kind ? { kind, intensity: clamp01(intensity) } : null;
