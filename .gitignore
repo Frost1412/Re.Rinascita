@@ -20,3 +20,5 @@ HANDOFF.md
 
 # Rendered SFX previews (tools/renderSfx.mjs)
 out/
+# Offline renders of the procedural score (tools/renderMusic.mjs)
+tools/out/

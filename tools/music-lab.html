@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RE.Rinascita — music lab</title>
+<link rel="icon" href="data:,">
+<style>
+    :root { color-scheme: dark; --bg: #14161b; --panel: #1d2028; --line: #2c3140; --text: #d9dde6; --dim: #8b93a5; --acc: #e7b65a; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 13px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 12px 18px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; }
+    header h1 { font-size: 15px; margin: 0; color: var(--acc); font-weight: 600; }
+    header .note { color: var(--dim); }
+    main { display: grid; grid-template-columns: 340px 1fr; gap: 14px; padding: 14px 18px; }
+    section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+    h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin: 0 0 10px; }
+    label { display: grid; grid-template-columns: 96px 1fr 38px; gap: 8px; align-items: center; margin: 6px 0; }
+    select, button, input[type=range] { width: 100%; }
+    select, button { background: #262a35; color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; font: inherit; }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--acc); }
+    button.primary { background: var(--acc); color: #1a1a1a; border: none; font-weight: 600; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .row button { width: auto; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    pre { margin: 0; white-space: pre-wrap; font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--text); }
+    .kv { display: grid; grid-template-columns: 110px 1fr; gap: 2px 10px; font: 12px/1.6 ui-monospace, Menlo, monospace; }
+    .kv span:nth-child(odd) { color: var(--dim); }
+    .bar { height: 6px; background: #262a35; border-radius: 3px; overflow: hidden; }
+    .bar i { display: block; height: 100%; background: var(--acc); width: 0; }
+</style>
+</head>
+<body>
+<header>
+    <h1>Music lab</h1>
+    <span class="note">Dev page for the adaptive score (js/audioMusic.js, musicComposer.js, musicSynth.js). Not linked from the game.</span>
+</header>
+<main>
+    <div>
+        <section>
+            <h2>Transport</h2>
+            <div class="row">
+                <button class="primary" id="start">Start audio</button>
+                <button id="stop">Stop</button>
+            </div>
+            <label>Music vol <input type="range" id="vol" min="0" max="1" step="0.01" value="0.8"><span id="volv">80</span></label>
+        </section>
+        <section>
+            <h2>Force</h2>
+            <label>Scene <select id="scene"></select><span></span></label>
+            <label>Era <select id="era"><option value="">game</option><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select><span></span></label>
+            <label>Race <select id="race"><option value="human">human</option><option value="elf">elf</option><option value="dwarf">dwarf</option><option value="orc">orc</option><option value="wild">wild</option></select><span></span></label>
+            <label>Intensity <select id="intensity"><option value="">plan</option><option>0</option><option>1</option><option>2</option><option>3</option></select><span></span></label>
+        </section>
+        <section>
+            <h2>Simulated game state (scene = auto)</h2>
+            <div id="signals"></div>
+            <label>Title <input type="checkbox" id="sig-title"><span></span></label>
+            <label>Paused <input type="checkbox" id="sig-paused"><span></span></label>
+        </section>
+        <section>
+            <h2>Stingers</h2>
+            <div class="grid" id="stingers"></div>
+        </section>
+        <section>
+            <h2>Instrument audition</h2>
+            <label>Instrument <select id="inst"></select><span></span></label>
+            <div class="row" id="keys"></div>
+        </section>
+    </div>
+    <div>
+        <section>
+            <h2>Now playing</h2>
+            <div class="kv" id="now"></div>
+        </section>
+        <section>
+            <h2>Sample bank</h2>
+            <div class="bar"><i id="bankbar"></i></div>
+            <div class="kv" id="bank" style="margin-top:8px"></div>
+        </section>
+        <section>
+            <h2>Log</h2>
+            <pre id="log"></pre>
+        </section>
+    </div>
+</main>
+<script type="module">
+import { AudioEngine } from '../js/audio.js';
+import { SCENE_IDS, STINGER_KINDS } from '../js/musicComposer.js';
+import { INSTRUMENT_IDS, INSTRUMENTS, sampleKeys } from '../js/musicSynth.js';
+
+const $ = (id) => document.getElementById(id);
+const audio = new AudioEngine();
+window.audio = audio;
+const music = audio.music;
+const SIGNALS = ['night', 'dawn', 'winter', 'water', 'war', 'battle', 'mourning', 'festival', 'cataclysm'];
+const state = { title: false, paused: false, era: 3, race: 'human' };
+for (const s of SIGNALS) state[s] = 0;
+
+$('scene').innerHTML = `<option value="">auto (simulated state)</option>` + SCENE_IDS.map((s) => `<option>${s}</option>`).join('');
+$('scene').value = 'day';
+$('signals').innerHTML = SIGNALS.map((s) => `<label>${s} <input type="range" min="0" max="1" step="0.05" value="0" data-sig="${s}"><span>0</span></label>`).join('');
+$('stingers').innerHTML = STINGER_KINDS.map((k) => `<button data-st="${k}">${k}</button>`).join('');
+$('inst').innerHTML = INSTRUMENT_IDS.map((i) => `<option>${i}</option>`).join('');
+const NOTES = [36, 43, 48, 55, 60, 64, 67, 72, 76, 79, 84, 91];
+const NN = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const nm = (m) => NN[m % 12] + (Math.floor(m / 12) - 1);
+$('keys').innerHTML = NOTES.map((m) => `<button data-midi="${m}">${nm(m)}</button>`).join('');
+
+function applyForce() {
+    music.forceScene($('scene').value || null);
+    const era = $('era').value;
+    music.forceContext(era ? { era: Number(era), race: $('race').value } : null);
+    state.race = $('race').value;
+    const lvl = $('intensity').value;
+    music.forceIntensity(lvl === '' ? null : Number(lvl));
+}
+
+$('start').onclick = () => {
+    audio.bgmMuted = false;
+    audio.unlock();
+    applyForce();
+    audio.startBgm();
+    audio.setVolume('music', Number($('vol').value));
+};
+$('stop').onclick = () => audio.stopBgm();
+$('vol').oninput = (e) => {
+    audio.setVolume('music', Number(e.target.value));
+    $('volv').textContent = Math.round(e.target.value * 100);
+};
+for (const id of ['scene', 'era', 'race', 'intensity']) $(id).onchange = applyForce;
+document.querySelectorAll('[data-sig]').forEach((el) => {
+    el.oninput = () => {
+        state[el.dataset.sig] = Number(el.value);
+        el.nextElementSibling.textContent = el.value;
+    };
+});
+$('sig-title').onchange = (e) => (state.title = e.target.checked);
+$('sig-paused').onchange = (e) => (state.paused = e.target.checked);
+document.querySelectorAll('[data-st]').forEach((b) => (b.onclick = () => {
+    const ok = music.stinger(b.dataset.st, { force: true });
+    if (!ok) $('log').textContent = 'start the audio first\n' + $('log').textContent;
+}));
+document.querySelectorAll('[data-midi]').forEach((b) => (b.onclick = () => {
+    if (!audio.ctx || !music.nodes) return;
+    const inst = $('inst').value;
+    const def = INSTRUMENTS[inst];
+    music.bank.request(inst, 0);
+    music._kickIdle();
+    const midi = def.kind === 'perc' ? def.roots[0] : Number(b.dataset.midi);
+    setTimeout(() => music._note({ t: 0, d: 2, inst, midi, vel: 0.9, layer: 'stinger' }, audio.ctx.currentTime + 0.02, 0.5, null, music.nodes.stinger), 80);
+}));
+
+const total = sampleKeys().length;
+let last = performance.now();
+setInterval(() => {
+    const t = performance.now();
+    state.era = Number($('era').value || 3);
+    music.update((t - last) / 1000, state);
+    last = t;
+    const d = music.debug();
+    const b = d.bar ?? {};
+    const rows = {
+        scene: `${d.scene ?? '-'}  (wants ${d.want}${d.armed ? `, switching to ${d.armed}` : ''})`,
+        song: b.song ?? '-',
+        section: `${b.section ?? '-'}  bar ${(b.barInSection ?? 0) + 1}, phrase bar ${(b.barInPhrase ?? 0) + 1}/${b.phraseBars ?? '-'}  ${b.form ?? ''}`,
+        key: b.key ? `${NN[b.key.tonic]} ${b.key.mode}` : '-',
+        chord: b.chord ?? '-',
+        tempo: d.bpm ? `${d.bpm} bpm` : '-',
+        intensity: b.intensity ?? '-',
+        'era / race': `T${b.era ?? '-'} ${b.race ?? ''}`,
+        band: b.arr ? `lead ${b.arr.lead}, counter ${b.arr.counter}, arp ${b.arr.arp}, bass ${b.arr.bass}, pad ${b.arr.pad}, drums ${b.arr.kit}` : '-',
+        voices: d.voices,
+        'sfx level': d.sfxLevel.toFixed(3),
+        pulses: Object.entries(d.pulses).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', '),
+    };
+    $('now').innerHTML = Object.entries(rows).map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+    $('bankbar').style.width = `${(100 * d.ready) / total}%`;
+    $('bank').innerHTML = Object.entries({
+        ready: `${d.ready} / ${total} samples (${(d.bank.bytes / 1e6).toFixed(1)} MB)`,
+        pending: d.pending,
+        'render time': `${d.bank.renderMs.toFixed(0)} ms in ${d.bank.slices} slices, longest slice ${d.bank.maxSliceMs.toFixed(2)} ms`,
+        reverb: d.reverb ? 'ready' : 'rendering',
+    }).map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+    $('log').textContent = d.log.slice().reverse().join('\n');
+}, 250);
+</script>
+</body>
+</html>

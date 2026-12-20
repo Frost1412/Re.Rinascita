@@ -1586,6 +1586,7 @@ function init() {
             if (i18n.setLang(lang)) applyTranslations();
         },
     });
+    engine.isTitleActive = () => Boolean(titleScreen?.isActive()); // title theme while it is up
 
     // Photo Mode (F): hide/show all HUD chrome to admire the living pixel world
     window.addEventListener('keydown', (e) => {
