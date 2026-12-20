@@ -17,3 +17,6 @@ node_modules/
 
 # Session handoff note
 HANDOFF.md
+
+# Rendered SFX previews (tools/renderSfx.mjs)
+out/

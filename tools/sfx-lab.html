@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SFX lab</title>
+<link rel="icon" href="data:,">
+<style>
+    :root { color-scheme: dark; --bg: #14161b; --panel: #1d2027; --line: #2c313b; --text: #e6e8ec; --dim: #8b93a3; --accent: #e0b25a; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+    header h1 { font-size: 15px; margin: 0 8px 0 0; }
+    header label { display: flex; gap: 6px; align-items: center; color: var(--dim); }
+    main { display: grid; grid-template-columns: 1fr 300px; gap: 16px; padding: 16px; }
+    aside { position: sticky; top: 64px; align-self: start; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
+    aside h2, section h2 { font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); }
+    #pad { width: 100%; aspect-ratio: 4 / 3; background: #0d0f13; border: 1px solid var(--line); border-radius: 4px; cursor: crosshair; display: block; }
+    #status, #padInfo { color: var(--dim); white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; margin-top: 8px; }
+    section { margin-bottom: 18px; }
+    section h2 button { margin-left: 8px; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    td:nth-child(1) { width: 130px; } td:nth-child(2) { width: 420px; } td:nth-child(3) { width: 180px; }
+    td { padding: 4px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+    td.id { font-weight: 600; white-space: nowrap; }
+    td.meta { color: var(--dim); font: 11px ui-monospace, monospace; white-space: nowrap; }
+    canvas.wave { width: 160px; height: 28px; display: block; background: #0d0f13; border-radius: 3px; }
+    button { background: #2a2f39; color: var(--text); border: 1px solid #3a404c; border-radius: 4px; padding: 3px 8px; cursor: pointer; font: inherit; }
+    button:hover { border-color: var(--accent); }
+    button.sel { background: var(--accent); color: #111; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    .vars { display: flex; gap: 4px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+    <h1>SFX lab</h1>
+    <button id="unlock">Start audio</button>
+    <label><input type="checkbox" id="gameLevel" checked> in-game level</label>
+    <label><input type="checkbox" id="wet" checked> route reverb</label>
+    <label>volume <input type="range" id="vol" min="0" max="1" step="0.05" value="0.8"></label>
+    <label><input type="text" id="filter" placeholder="filter cues" size="14"></label>
+    <span id="warm" style="color: var(--dim)"></span>
+</header>
+<main>
+    <div id="bank"></div>
+    <aside>
+        <h2>Spatial test</h2>
+        <canvas id="pad" width="400" height="300"></canvas>
+        <div id="padInfo">Click the pad to play the selected cue at that spot through the engine (pan, distance, culling). The box is the screen.</div>
+        <h2 style="margin-top: 14px">Selected</h2>
+        <div id="status">Nothing selected.</div>
+    </aside>
+</main>
+<script type="module" src="./sfxLab.js"></script>
+</body>
+</html>
