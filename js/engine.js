@@ -50,8 +50,11 @@ export class Engine {
         this.vfx = new ParticleSystem();
         this.ai.vfx = this.vfx;
         this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
-        // World chronicle → event sound cues (positional when the entry has a place)
-        this.world.onEvent = (entry) => this.audio.onWorldEvent(entry);
+        // World chronicle → event sound cues (positional when the entry has a place) and civ-event visuals
+        this.world.onEvent = (entry) => {
+            this.audio.onWorldEvent(entry);
+            this.vfx.onWorldEvent?.(entry, this.world.tileSize);
+        };
         // Per-frame audio inputs, reused (no allocation in the loop)
         this._listener = { x: 0, y: 0, halfW: 1, halfH: 1, zoom: 1, tileSize: this.world.tileSize };
         this._ambOpts = { night: 0, paused: false, bounds: null };
@@ -381,7 +384,7 @@ export class Engine {
             // Update VFX & ambient environment/creature sounds
             this.vfx.update(dt);
             const nightFactor = this.renderer.getNightFactor(this.elapsedTime);
-            this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor);
+            this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor, this.elapsedTime);
 
             // Audio listener follows the camera; ambience beds and the music mood follow the view
             const lis = this._listener;
