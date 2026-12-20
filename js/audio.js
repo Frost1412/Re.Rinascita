@@ -384,6 +384,7 @@ export class AudioEngine {
 
     /** Plays the cue of a world event (World.logEvent hook). Returns true when a cue was attempted. */
     onWorldEvent(entry) {
+        this.music.onWorldEvent(entry, this.view); // score: scene pulses + stingers (music bus)
         const c = entry ? EVENT_CUES[entry.textKey] : null;
         if (!c || typeof this[c.cue] !== 'function') return false;
         if (!c.global && Number.isFinite(entry.x) && Number.isFinite(entry.y)) {
@@ -1197,9 +1198,14 @@ export class AudioEngine {
         }
     }
 
-    /** Music mood from the game state (night, wars in or near the view). */
+    /** Music scene from the game state (see MusicStateTracker in musicState.js). */
     updateMusic(dt, state) {
         this.music.update(dt, state);
+    }
+
+    /** A short composed phrase on the music bus for a big moment (rate-limited by the director). */
+    musicStinger(kind) {
+        return this.music.stinger(kind);
     }
 }
 
