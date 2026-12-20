@@ -51,9 +51,18 @@ export class Engine {
         this.ai.vfx = this.vfx;
         this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
         // World chronicle → event sound cues (positional when the entry has a place) and civ-event visuals
+        // (each consumer on its own: a failing sound cue must not cost the visual, nor the other way round)
         this.world.onEvent = (entry) => {
-            this.audio.onWorldEvent(entry);
-            this.vfx.onWorldEvent?.(entry, this.world.tileSize);
+            try {
+                this.audio.onWorldEvent(entry);
+            } catch (err) {
+                console.warn('[RE.Rinascita] audio world event failed:', err);
+            }
+            try {
+                this.vfx.onWorldEvent?.(entry, this.world.tileSize);
+            } catch (err) {
+                console.warn('[RE.Rinascita] VFX world event failed:', err);
+            }
         };
         // Per-frame audio inputs, reused (no allocation in the loop)
         this._listener = { x: 0, y: 0, halfW: 1, halfH: 1, zoom: 1, tileSize: this.world.tileSize };
@@ -172,6 +181,7 @@ export class Engine {
     /** Regenerates a fresh procedural world for the given preset. */
     regenerateWorld(preset = this.world.preset, seed) {
         this.world.generate(preset, seed);
+        this.vfx.resetWorld?.();
         this.ai.seedStarterWorld();
         this.inspectedTile = null;
         this.inspectedEntity = null;
@@ -185,6 +195,7 @@ export class Engine {
     /** Clears all entities, villages, buildings, fires, and lava, resetting terrain to shallow ocean. */
     clearAll() {
         this.ai.reset();
+        this.vfx.resetWorld?.();
         this.world.burningTiles.clear();
         this.world.lavaTiles.clear();
         this.world.tickCount = 0;
@@ -364,7 +375,7 @@ export class Engine {
         try {
             // VFX view culling (world px), set before the sim ticks so their spawns are culled to the view
             const vb = this.camera.getVisibleBounds();
-            this.vfx.setView(vb.left, vb.top, vb.right, vb.bottom);
+            this.vfx.setView(vb.left, vb.top, vb.right, vb.bottom, this.camera.zoom);
 
             // Fixed-timestep simulation ticks scaled by time speed
             if (this.speed > 0) {

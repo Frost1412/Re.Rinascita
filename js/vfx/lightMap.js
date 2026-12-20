@@ -14,6 +14,18 @@
 import { makeCanvas, paintLight, imgToCanvas } from './pixelSprites.js';
 
 const STRIDE = 7; // x, y, radius, r, g, b, intensity
+
+/** Light sprite falloff at distance d (0 centre .. 1 edge), as painted by paintLight(size, bands). */
+export function lightFalloff(d, bands = 6) {
+    if (d >= 1) return 0;
+    const v = (1 - d) * (1 - d) * 0.6 + (1 - d) * 0.4;
+    return Math.ceil(v * bands) / bands;
+}
+
+/** sRGB channel (0..1) to linear light. */
+export function srgbToLinear(c) {
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
 /** Max light-map width in texels at quality 1 (scaled down with quality). */
 const MAX_TEXELS = 480;
 
@@ -85,6 +97,34 @@ export class LightMap {
         d[o + 6] = intensity;
         this.count++;
         return true;
+    }
+
+    /**
+     * CPU-side sample of the light map at a world point, as render() would composite it (ambient, then
+     * every light added, the over-bright second pass, clamped): writes the multiplier per channel (0..1)
+     * into out and returns it. For tests and tools (photosensitivity checks), not used per frame.
+     */
+    sample(x, y, out = [0, 0, 0]) {
+        let r = this.ambient[0];
+        let g = this.ambient[1];
+        let b = this.ambient[2];
+        const d = this.data;
+        for (let i = 0; i < this.count; i++) {
+            const o = i * STRIDE;
+            const rad = d[o + 2];
+            const dist = Math.hypot(x - d[o], y - d[o + 1]);
+            if (dist >= rad) continue;
+            const I = d[o + 6];
+            let v = Math.min(1, I) * lightFalloff(dist / rad);
+            if (I > 1) v += Math.min(1, I - 1) * lightFalloff(dist / (rad * 0.6));
+            r += v * ((d[o + 3] & 0xf0) | 8) / 255;
+            g += v * ((d[o + 4] & 0xf0) | 8) / 255;
+            b += v * ((d[o + 5] & 0xf0) | 8) / 255;
+        }
+        out[0] = Math.min(1, r);
+        out[1] = Math.min(1, g);
+        out[2] = Math.min(1, b);
+        return out;
     }
 
     _sprite(r, g, b) {

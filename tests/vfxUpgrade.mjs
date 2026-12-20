@@ -289,7 +289,7 @@ export default (test) => {
         assert.equal(lights.flashes.length, 2, 'a big light 1 frame later waits');
         lights.spawnFlash(320, 180, 20, '#ffc46b', 0.2);
         assert.equal(lights.flashes.length, 3, 'small lights are not paced');
-        drain(lights, 0.5, 1 / 60);
+        drain(lights, 0.6, 1 / 60);
         lights.spawnFlash(320, 180, 78, '#bde0fe', 0.5);
         assert.equal(lights.flashes.length, 1, 'after the gap a big light shows again');
 

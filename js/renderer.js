@@ -117,6 +117,9 @@ export class Renderer {
         this.roads = new RoadLayer(world); // village roads as paved tiles, cached per village
         this.KIND_VESSEL = this.pass.register('vessel', (ctx, s) => this._drawVessel(ctx, s));
         this.KIND_ENTITY = this.pass.register('entity', (ctx, rec) => this._drawEntityBody(ctx, rec));
+        // fire flames from the VFX layer, y-sorted with what stands in front of / behind the fire
+        this._flameVfx = null;
+        this.KIND_FLAME = this.pass.register('vfxFlame', (ctx, ref, x, y, a) => this._flameVfx?.drawFlame(ctx, x, y, a));
         this.creatures = new CreatureSprites(this.atlas);
     }
 
@@ -606,8 +609,10 @@ export class Renderer {
         // 1. Rich offscreen terrain base
         this._drawTerrainChunks(ctx);
 
-        // 2. Animated water waves, lava glow & fire flames (flames come from the VFX layer when it has them)
-        this._vfxFlames = !!(vfx && vfx.renderGround);
+        // 2. Animated water waves, lava glow & fire flames (flames come from the VFX layer when it can draw
+        //    its flame sprites: they are then y-sorted in the world pass; otherwise the legacy fire blocks)
+        this._vfxFlames = !!(vfx && vfx.collectFlames && vfx.canDrawFlames);
+        this._flameVfx = this._vfxFlames ? vfx : null;
         this._drawAnimatedOverlays(ctx, elapsedTime);
 
         // 3. Ground layer: village borders, roads (under everything that stands up), then VFX ground
@@ -633,6 +638,7 @@ export class Renderer {
         } else {
             this._entCount = 0;
         }
+        if (this._vfxFlames) vfx.collectFlames(pass, this.KIND_FLAME);
         pass.flush(ctx);
         const layered = !!(vfx && vfx.renderLight);
         if (ai && !layered) {

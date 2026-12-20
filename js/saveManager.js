@@ -578,6 +578,7 @@ export class SaveManager {
     static deserialize(engine, data) {
         const state = SaveManager.buildState(engine.world, data);
         SaveManager._commit(engine, state);
+        engine.vfx?.resetWorld?.(); // effects of the previous world (decals, meteors, UFO beams…) go with it
         engine.camera?.fitToWorld?.();
     }
 

@@ -11,13 +11,15 @@
  *
  * Purely cosmetic: everything here uses Math.random (never the simulation RNG, see js/simContext.js)
  * and only reads world / AI state. The only callbacks into game code (meteor onImpact, UFO onBeam)
- * fire whether or not the effect is on screen.
+ * fire whether or not the effect is on screen, and still fire when a cap drops the effect.
  *
  * Frame contract (engine / renderer):
- *   setView(l, t, r, b)                          world-px view bounds, before the sim ticks (spawns cull to it)
+ *   setView(l, t, r, b, zoom)                    world-px view bounds + camera zoom, before the sim ticks
  *   update(dt) / updateAmbient(dt, world, ai, nightFactor, elapsed)
  *   renderGround(ctx)                            world transform, after terrain + roads: decals, fire beds
- *   render(ctx, nightFactor, true)               world transform, after entities: flames, particles, weather
+ *   collectFlames(pass, kind) / drawFlame(…)     fire flames as y-sorted items of the renderer's world pass
+ *   render(ctx, nightFactor, true)               world transform, after entities: particles, weather
+ *   resetWorld()                                 new / cleared / loaded world: drop every world-bound effect
  *   renderClouds(ctx)                            world transform: drifting cloud shadows, rain-cell clouds
  *   renderLight(ctx, nightFactor)                world transform: mist + light map (multiply); true if drawn
  *   renderGlow(ctx, nightFactor)                 world transform, after the light: additive light
@@ -29,6 +31,7 @@
 import {
     PX, buildVfxAtlas, PUFF_TONE_IDS, PUFF_SIZES, PUFF_FADES, GLYPH_TINT_IDS, GLYPH_TINTS, hexRgb, makeCanvas, imgToCanvas, paintLight,
 } from './vfx/pixelSprites.js';
+import { getFootprint } from './building.js';
 import { DecalLayer } from './vfx/decals.js';
 import { LightMap } from './vfx/lightMap.js';
 import { Weather } from './vfx/weather.js';
@@ -48,7 +51,8 @@ const MAX_PROJECTILES = 64;
 const MAX_FLASHES = 24;
 const MAX_BOLTS = 8;
 const MAX_METEORS = 16;
-const MAX_UFOS = 8;
+const MAX_UFOS = 16;
+const UFO_BEAM_EVERY = 1.65; // s between tractor-beam shots
 /** Effect sequences (smoke columns, nova cloud, fireworks, quake dust, light columns...). */
 export const MAX_FX = 24;
 export const MAX_DECALS = 140;
@@ -57,8 +61,10 @@ export const MAX_LIGHTS = 200;
 /** Screenshake: offset = SHAKE_MAX_OFFSET × trauma². addShake(18) starts at the full offset. */
 const SHAKE_MAX_OFFSET = 18;
 const SCREEN_FLASH_MAX = 0.45; // peak full-screen flash alpha (photosensitivity)
-const SCREEN_FLASH_GAP = 0.4; // s between flash starts: under 3 flashes per second
-const BIG_FLASH_RADIUS = 60; // world px: local lights this large are paced like screen flashes
+const SCREEN_FLASH_GAP = 0.55; // s between large brightness pulses: at most 2 in any one second
+const BIG_FLASH_RADIUS = 60; // world px: lights this large are paced like screen flashes
+const BIG_FLASH_SCREEN_PX = 120; // screen px: so are lights this large on screen (zoomed in, small lights fill it)
+const PULSE_BOOK_MAX = 2; // s: a deferrable light pulse waits at most this long for a free slot
 /** Trauma lost per second (linear, so decay is frame-rate independent). */
 const TRAUMA_DECAY = 1.15;
 /** Value-noise samples per second (smooth wobble, not per-frame white noise). */
@@ -72,6 +78,7 @@ export const LIFE_MAX_PER_FRAME = 4;
 const MAX_HOUSES = 24;
 const MAX_BLD_LIGHTS = 96;
 const MAX_DAMAGED = 24;
+const DSTR = 5; // damaged-building record: x, y (roof), hp ratio, width, y-sort depth of the building
 const HOUSE_REFRESH = 0.5;
 const HOUSE_SCAN_CAP = 4000;
 /** BuildingType.HOUSE (js/building.js); compared as a string to keep this module import-free. */
@@ -281,6 +288,7 @@ export class ParticleSystem {
         this.viewR = Infinity;
         this.viewB = Infinity;
         this._hasView = false;
+        this.viewZoom = 1; // camera zoom (screen px per world px), for the pulse size and the light-map margin
 
         // Adaptive quality: emission counts scale by this (0.5..1)
         this.quality = 1;
@@ -309,7 +317,7 @@ export class ParticleSystem {
         this._bldLights = new Float32Array(MAX_BLD_LIGHTS * 6); // x, y, radius, light idx, intensity, flicker
         this._bldLightKinds = new Array(MAX_BLD_LIGHTS).fill(null);
         this._bldLightCount = 0;
-        this._damaged = new Float32Array(MAX_DAMAGED * 4); // x, y (roof), hp ratio, width
+        this._damaged = new Float32Array(MAX_DAMAGED * DSTR); // x, y (roof), hp ratio, width, sort depth
         this._damagedCount = 0;
         this._seenBuilt = new Map(); // building id -> 1 constructed / 0 under construction (completion sparkle)
         this._seenRuin = new Map(); // building id -> time it was first seen ruined (smoulder)
@@ -394,12 +402,64 @@ export class ParticleSystem {
     // ------------------------------------------------------------------ view, quality, motion
 
     /** Sets the visible world-pixel bounds used for spawn and render culling (call once per frame). */
-    setView(left, top, right, bottom) {
+    setView(left, top, right, bottom, zoom) {
         this.viewL = left;
         this.viewT = top;
         this.viewR = right;
         this.viewB = bottom;
+        if (zoom > 0) this.viewZoom = zoom;
         this._hasView = true;
+    }
+
+    /**
+     * Forgets everything tied to the current world, for a new, cleared or loaded world: live particles,
+     * effect sequences, decals, lights, weather fronts and rain cells, bolts, meteors and UFOs (their
+     * callbacks are dropped, not fired: the world they would hit is gone), building caches and the
+     * seen-sets keyed by building / vessel ids (ids restart at 1), shake and flash.
+     */
+    resetWorld() {
+        for (let i = 0; i < this.maxParticles; i++) this.pool[i].active = false;
+        this.activeCount = 0;
+        this._cursor = 0;
+        this.bolts.length = 0;
+        this.shockwaves.length = 0;
+        this.meteors.length = 0;
+        this.ufos.length = 0;
+        this.projectiles.length = 0;
+        this.pillars.length = 0;
+        this.texts.length = 0;
+        this.slashes.length = 0;
+        this.flashes.length = 0;
+        for (let i = 0; i < MAX_FX; i++) this.fx[i].active = false;
+        this.fxCount = 0;
+        this.decals.clear();
+        this.lightMap.count = 0;
+        this.lightMap.dropped = 0;
+        this.weather.reset();
+        this._iters.burn = null;
+        this._iters.lava = null;
+        this._iterSets.burn = null;
+        this._iterSets.lava = null;
+        this._houseCount = 0;
+        this._houseTimer = 0;
+        this._bldLightCount = 0;
+        this._damagedCount = 0;
+        this._seenBuilt.clear();
+        this._seenRuin.clear();
+        this._vesselX.clear();
+        this._vesselY.clear();
+        this._lifeCursor = 0;
+        this._projCursor = 0;
+        this.ambientEmitted = 0;
+        this.lifeEmitted = 0;
+        this._lastSlash.t = -1;
+        this.trauma = 0;
+        this.shakeIntensity = 0;
+        this.shakeX = 0;
+        this.shakeY = 0;
+        this.screenFlash.alpha = 0;
+        this.screenFlash.decay = 0;
+        this._bigFlashAt = -Infinity;
     }
 
     /** True when (wx, wy) lies inside the view grown by `margin` world px. */
@@ -510,9 +570,10 @@ export class ParticleSystem {
 
     /**
      * Full-screen flash (drawn by renderScreen). Attenuated by source distance; dimmed under reduced motion.
-     * Photosensitivity guard: peak alpha is capped at SCREEN_FLASH_MAX and a new flash starts at most once
-     * per SCREEN_FLASH_GAP seconds (under 3 flashes a second, WCAG 2.3.1). Any rise of the overlay counts as
-     * a new flash, so re-triggering a flash that is still fading cannot make it pulse faster.
+     * Photosensitivity guard: peak alpha is capped at SCREEN_FLASH_MAX and the flash shares the pulse pace
+     * of every large light (_takePulse: one pulse per SCREEN_FLASH_GAP, under 3 a second, WCAG 2.3.1). Any
+     * rise of the overlay counts as a new flash, so re-triggering a flash that is still fading cannot make
+     * it pulse faster.
      */
     flashScreen(color = '#ffffff', alpha = 0.4, life = 0.25, wx, wy) {
         let a = alpha;
@@ -522,7 +583,7 @@ export class ParticleSystem {
         if (a <= 0.01) return;
         const f = this.screenFlash;
         if (a <= f.alpha) return; // the overlay is already this bright
-        if (this._shakeTime - (f.startedAt ?? -Infinity) < SCREEN_FLASH_GAP) return;
+        if (!this._takePulse()) return;
         f.startedAt = this._shakeTime;
         f.color = color;
         f.alpha = a;
@@ -531,17 +592,63 @@ export class ParticleSystem {
 
     /**
      * Additive radial light (hex colour) at a world point; stronger at night (it also lights the night
-     * light map). Large lights (radius >= 60, lightning, meteor, nuke) share the screen-flash pace: lights
-     * asked in the same frame count as one flash, a later one waits SCREEN_FLASH_GAP.
+     * light map). Large lights (radius >= 60, lightning, meteor, nuke) share the pulse pace (_takePulse):
+     * lights asked in the same frame count as one flash, a later one waits SCREEN_FLASH_GAP. Small ones are
+     * not paced and stay small in the light map too.
      */
     spawnFlash(wx, wy, radius = 48, color = '#ffd28a', life = 0.3) {
         if (!this.isVisible(wx, wy, radius + CULL_MARGIN)) return;
-        if (radius >= BIG_FLASH_RADIUS) {
-            const since = this._shakeTime - this._bigFlashAt;
-            if (since > 1e-9 && since < SCREEN_FLASH_GAP) return;
-            this._bigFlashAt = this._shakeTime;
+        const big = this._isBigLight(radius);
+        if (big && !this._takePulse()) return;
+        capPush(this.flashes, { x: wx, y: wy, radius, color, rgb: parseHex(color) || [255, 210, 140], life, maxLife: life, paced: big }, MAX_FLASHES);
+    }
+
+    /**
+     * Pulse pace shared by everything that brightens a large area at once: the screen flash, big local
+     * lights, the lightning light, light pulses (fireworks, blessings, banners, nova). A pulse may start
+     * in the same frame as the last one (they read as one flash) or SCREEN_FLASH_GAP after it; returns
+     * whether it may start now (and records it).
+     */
+    /** A light this large (world px) brightens enough of the screen to count as a flash. */
+    _isBigLight(radius) {
+        return radius >= BIG_FLASH_RADIUS || radius * this.viewZoom >= BIG_FLASH_SCREEN_PX;
+    }
+
+    _takePulse() {
+        const since = this._shakeTime - this._bigFlashAt;
+        if (since > -1e-9 && since < 1e-9) return true;
+        if (since < SCREEN_FLASH_GAP) return false; // also while a booked slot lies ahead (since < 0)
+        this._bigFlashAt = this._shakeTime;
+        return true;
+    }
+
+    /**
+     * Like _takePulse, for pulses that may wait: books the next free slot and returns the delay in seconds
+     * (0 = now), or -1 when the queue is longer than PULSE_BOOK_MAX.
+     */
+    _bookPulse() {
+        if (this._takePulse()) return 0;
+        const at = Math.max(this._bigFlashAt, this._shakeTime - SCREEN_FLASH_GAP) + SCREEN_FLASH_GAP;
+        const delay = at - this._shakeTime;
+        if (delay > PULSE_BOOK_MAX) return -1;
+        this._bigFlashAt = at;
+        return delay;
+    }
+
+    /**
+     * Fading light in the light map (FX_LIGHT slot). Large lights (_isBigLight) are pulses and
+     * follow the pulse pace: dropped when the pace is full, or, with `defer`, started at the next free slot
+     * (the slot's `b` holds the delay). Small lights flicker; big ones never do.
+     */
+    _lightPulse(x, y, dur, radius, r, g, b, defer = false) {
+        let delay = 0;
+        if (this._isBigLight(radius)) {
+            if (defer) {
+                delay = this._bookPulse();
+                if (delay < 0) return null;
+            } else if (!this._takePulse()) return null;
         }
-        capPush(this.flashes, { x: wx, y: wy, radius, color, rgb: parseHex(color) || [255, 210, 140], life, maxLife: life }, MAX_FLASHES);
+        return this._fxStart(FX_LIGHT, x, y, dur + delay, radius, delay, r, g, b);
     }
 
     // ------------------------------------------------------------------ emitters
@@ -763,23 +870,27 @@ export class ParticleSystem {
      * Dramatic multi-stage layered pixel explosion: fireball sprite(s), spark streaks, debris chunks of the
      * local ground that tumble, bounce and settle, rising embers, growing smoke puffs, a dust ring, heat
      * light and capped shockwaves; a scorch decal stays behind. Over water: a splash crown, droplets, steam
-     * and ripples instead.
+     * and ripples instead. light = false (a lightning strike inside the pulse gap) skips the heat light and
+     * the fireballs' light-map glow.
      */
-    spawnExplosion(wx, wy, scale = 1.0) {
+    spawnExplosion(wx, wy, scale = 1.0, light = true) {
         if (!this.isVisible(wx, wy, 52 * scale + CULL_MARGIN)) return;
         const S = this._seq;
         const water = this._isWaterAt(wx, wy);
 
         // 1. fireball core (sprite frames break up into smoke)
         const fb = scale < 0.85 ? S.fb24 : scale < 1.3 ? S.fb32 : S.fb48;
-        const core = this._spr(wx, wy - 2 * scale, 0, -10 * scale, fb, 6, A_LIFE, 0.42 + 0.12 * scale, '#ffb020', -6, F_GLOW | F_LIGHT);
+        // the heat light (flash + fireball glow) is one pulse: dropped inside the pulse gap when it is large
+        const lit = light && (!this._isBigLight(26 + 34 * scale) || this._takePulse());
+        const lightFl = lit ? F_LIGHT : 0;
+        const core = this._spr(wx, wy - 2 * scale, 0, -10 * scale, fb, 6, A_LIFE, 0.42 + 0.12 * scale, '#ffb020', -6, F_GLOW | lightFl);
         core.ph = 0;
         core.size = 6 * scale;
         const extra = this._n(Math.max(0, Math.round(scale * 2.5) - 1));
         for (let i = 0; i < extra; i++) {
             const a = Math.random() * Math.PI * 2;
             const d = (6 + Math.random() * 8) * scale;
-            const p = this._spr(wx + Math.cos(a) * d, wy + Math.sin(a) * d * 0.7 - 3, Math.cos(a) * 14, Math.sin(a) * 8 - 12, scale > 1.2 ? S.fb24 : S.fb16, 6, A_LIFE, 0.36 + Math.random() * 0.2, '#ff9f1c', -8, F_GLOW | F_LIGHT);
+            const p = this._spr(wx + Math.cos(a) * d, wy + Math.sin(a) * d * 0.7 - 3, Math.cos(a) * 14, Math.sin(a) * 8 - 12, scale > 1.2 ? S.fb24 : S.fb16, 6, A_LIFE, 0.36 + Math.random() * 0.2, '#ff9f1c', -8, F_GLOW | lightFl);
             p.ph = 0;
             p.size = 3 * scale;
         }
@@ -846,7 +957,7 @@ export class ParticleSystem {
         }
 
         // 7. heat light and capped shockwaves
-        this.spawnFlash(wx, wy, 26 + 34 * scale, '#ffc46b', 0.22 + 0.12 * scale);
+        if (lit) this.spawnFlash(wx, wy, 26 + 34 * scale, '#ffc46b', 0.22 + 0.12 * scale);
         capPush(this.shockwaves, { x: wx, y: wy, radius: 4, maxRadius: 52 * scale, color: 'rgba(255, 228, 140, 0.90)', life: 0.38, maxLife: 0.38, dust: false }, MAX_SHOCKWAVES);
         capPush(this.shockwaves, { x: wx, y: wy, radius: 2, maxRadius: 34 * scale, color: 'rgba(214, 196, 168, 0.75)', life: 0.5, maxLife: 0.5, dust: true }, MAX_SHOCKWAVES);
     }
@@ -933,6 +1044,9 @@ export class ParticleSystem {
      */
     spawnLightningBolt(wx, wy) {
         this.addShake(9, wx, wy);
+        // one pace decision for every light of this strike: a strike inside the gap of the last one still
+        // draws its bolt, sparks and scorch but adds no light (no flash, no light-map pulse)
+        const lit = this.isVisible(wx, wy, 160) && this._takePulse();
         if (!this._rectVisible(wx - 60 - CULL_MARGIN, wy - 190 - CULL_MARGIN, wx + 60 + CULL_MARGIN, wy + CULL_MARGIN)) return;
 
         const steps = 11;
@@ -948,7 +1062,7 @@ export class ParticleSystem {
             const ey = Math.min(wy - 4, sy + 22 + Math.random() * 34);
             branches.push(this._boltPath(sx, sy, ex, ey, 5, 10));
         }
-        const bolt = { main, branches, x: wx, y: wy, age: 0, life: 0.6, maxLife: 0.6 };
+        const bolt = { main, branches, x: wx, y: wy, age: 0, life: 0.6, maxLife: 0.6, lit };
         if (this.bolts.length >= MAX_BOLTS) {
             let k = 0;
             for (let i = 1; i < this.bolts.length; i++) if (this.bolts[i].life < this.bolts[k].life) k = i;
@@ -957,10 +1071,12 @@ export class ParticleSystem {
             this.bolts.push(bolt);
         }
 
-        this.spawnExplosion(wx, wy, 0.75);
-        this.spawnFlash(wx, wy, 78, '#bde0fe', 0.5);
-        this.spawnFlash(wx, wy - 120, 110, '#caf0f8', 0.18);
-        this.flashScreen('#e8f4ff', 0.32, 0.2, wx, wy);
+        this.spawnExplosion(wx, wy, 0.75, lit);
+        if (lit) {
+            this.spawnFlash(wx, wy, 78, '#bde0fe', 0.5);
+            this.spawnFlash(wx, wy - 120, 110, '#caf0f8', 0.18);
+            this.flashScreen('#e8f4ff', 0.32, 0.2, wx, wy);
+        }
         this.decals.add(this._seq.scorch32 + 2, wx, wy + 1, 40, 1, 32);
         this.decals.add(this._seq.scorch16 + 1, wx + (Math.random() - 0.5) * 10, wy + 4, 30, 0.9, 16);
         // ground scorch sparks
@@ -975,7 +1091,7 @@ export class ParticleSystem {
         const g = this._n(4);
         for (let i = 0; i < g; i++) this._glyphP(wx + (Math.random() - 0.5) * 14, wy - Math.random() * 10, (Math.random() - 0.5) * 20, -10 - Math.random() * 20, 'cyan', 'spark', 0.3, 0, 1);
         this._fxStart(FX_SMOKE, wx, wy, 1.6, 0.35);
-        this._fxStart(FX_LIGHT, wx, wy, 1.2, 60, 0, 190, 220, 255);
+        if (lit) this._lightPulse(wx, wy, 1.2, 60, 190, 220, 255);
     }
 
     /**
@@ -1029,7 +1145,7 @@ export class ParticleSystem {
                 this._debris(m.tx, m.ty - 4, Math.cos(a) * (60 + Math.random() * 60), -110 - Math.random() * 60, 'rock', false, 1.6, m.ty + Math.sin(a) * 22);
             }
             this._fxStart(FX_SMOKE, m.tx, m.ty, 6, 1);
-            this._fxStart(FX_LIGHT, m.tx, m.ty, 8, 46, 0, 255, 120, 40);
+            this._lightPulse(m.tx, m.ty, 8, 46, 255, 120, 40);
         }
         m.onImpact?.();
     }
@@ -1049,13 +1165,32 @@ export class ParticleSystem {
             onBeam,
         };
         if (this.ufos.length >= MAX_UFOS) {
-            // the oldest flies away at once (its callbacks simply stop, like a timed-out saucer)
+            // the oldest leaves the screen at once, but its remaining beams still land (its onBeam is gameplay:
+            // the VFX cap must not change what the power does), like an overflowing meteor
             let k = 0;
             for (let i = 1; i < this.ufos.length; i++) if (this.ufos[i].life < this.ufos[k].life) k = i;
+            const old = this.ufos[k];
             this.ufos[k] = u;
+            this._resolveUfo(old);
         } else {
             this.ufos.push(u);
         }
+    }
+
+    /**
+     * Fires every beam a saucer still had in its life, at the points its flight would have reached
+     * (same straight course and wobble as the update loop), without visuals.
+     */
+    _resolveUfo(u) {
+        if (!u.onBeam) return;
+        const life0 = u.life;
+        for (let t = u.beamTimer; t < life0; t += UFO_BEAM_EVERY) {
+            const tt = Math.max(0, t);
+            const x = u.x + u.vx * tt;
+            const y = u.y + u.vy * tt + 3.5 * (Math.cos(4 * (life0 - tt)) - Math.cos(4 * life0));
+            u.onBeam(x, y);
+        }
+        u.onBeam = null;
     }
 
     /** Arrival effect where a projectile lands. */
@@ -1144,9 +1279,10 @@ export class ParticleSystem {
             col.t = Math.min(col.t, 0.3);
             const li = this._fxNear(FX_LIGHT, wx, wy, radiusPx + 8);
             if (li) {
-                li.x = wx;
-                li.y = wy;
-                li.t = Math.min(li.t, 0.3);
+                // the light trails the brush (eased), so sweeping a drag tool back and forth does not pulse it
+                li.x += (wx - li.x) * 0.08;
+                li.y += (wy - li.y) * 0.08;
+                li.t = Math.min(li.t, li.b + 0.3);
             }
             return;
         }
@@ -1154,7 +1290,7 @@ export class ParticleSystem {
             kind === 'heal' ? 1 : kind === 'inspire' ? 2 : kind === 'peace' ? 3 : 0);
         f.c = radiusPx;
         const rgb = parseHex(GLYPH_TINTS[tint][1]);
-        this._fxStart(FX_LIGHT, wx, wy, 1.4, radiusPx * 1.6 + 20, 0, rgb[0], rgb[1], rgb[2]);
+        this._lightPulse(wx, wy, 1.4, radiusPx * 1.6 + 20, rgb[0], rgb[1], rgb[2], true);
         this.spawnFlash(wx, wy, Math.min(56, radiusPx + 20), GLYPH_TINTS[tint][1], 0.45);
         if (kind === 'crown' || kind === 'inspire') this.spawnPillar(wx, wy, '#ffe8a3', kind === 'crown' ? 16 : 12, 1.3);
         if (kind === 'crown') this._confetti(wx, wy - 10, 18);
@@ -1190,7 +1326,7 @@ export class ParticleSystem {
         this.spawnPillar(wx, wy, '#ffe8a3', 22, 1.6);
         this.decals.add(this._seq.circleGold, wx, wy + 2, 3, 1, 40);
         this.spawnRing(wx, wy, 70, '#ffd166', 0.9);
-        this._fxStart(FX_LIGHT, wx, wy, 2.6, 110, 0, 255, 214, 130);
+        this._lightPulse(wx, wy, 2.6, 110, 255, 214, 130, true);
     }
 
     /** Coronation / reform: a golden shaft, a crown of stars and confetti. */
@@ -1203,7 +1339,7 @@ export class ParticleSystem {
         if (!this.isVisible(wx, wy, 120)) return;
         this._fxStart(FX_BANNER, wx, wy, 1.8, 0);
         this.decals.add(this._seq.circleRed, wx, wy + 2, 2.6, 0.9, 40);
-        this._fxStart(FX_LIGHT, wx, wy, 1.8, 90, 0, 255, 70, 60);
+        this._lightPulse(wx, wy, 1.8, 90, 255, 70, 60, true);
     }
 
     /**
@@ -1254,7 +1390,7 @@ export class ParticleSystem {
         }
         this.spawnPillar(wx, wy, '#ffe8a3', 40, 1.2);
         this._fxStart(FX_NOVA, wx, wy, 6, radiusPx);
-        this._fxStart(FX_LIGHT, wx, wy, 7, 150, 0, 255, 150, 60);
+        this._lightPulse(wx, wy, 7, 150, 255, 150, 60, true);
         this._fxStart(FX_SMOKE, wx - radiusPx * 0.35, wy + 8, 7, 0.6);
         this._fxStart(FX_SMOKE, wx + radiusPx * 0.4, wy - 4, 7, 0.6);
     }
@@ -1661,7 +1797,7 @@ export class ParticleSystem {
                 this._glyphP(u.x + (Math.random() - 0.5) * 12, u.y + 30, 0, -70, 'cyan', 'star', 0.4, 0, 0);
             }
             if (u.beamTimer <= 0) {
-                u.beamTimer = 1.65;
+                u.beamTimer = UFO_BEAM_EVERY;
                 u.beamActive = 0.45;
                 if (this.isVisible(u.x, u.y)) {
                     this.spawnFlash(u.x, u.y + 30, 30, '#72efdd', 0.4);
@@ -1734,7 +1870,7 @@ export class ParticleSystem {
             this._glyphP(p.x, p.y, Math.cos(a) * s, Math.sin(a) * s, tint, i % 2 ? 'spark' : 'star', 1.0 + Math.random() * 0.4, 20, 1.4);
         }
         const rgb = hexRgb(GLYPH_TINTS[tint][1]);
-        this._fxStart(FX_LIGHT, p.x, p.y, 0.6, 70, 0, rgb[0], rgb[1], rgb[2]);
+        this._lightPulse(p.x, p.y, 0.6, 70, rgb[0], rgb[1], rgb[2]);
     }
 
     // ------------------------------------------------------------------ ambient emitters
@@ -1799,10 +1935,10 @@ export class ParticleSystem {
             // damaged buildings: smoke, and flames + embers when badly hit
             const D = this._damaged;
             for (let i = 0; i < this._damagedCount && budget > 0; i++) {
-                const hp = D[i * 4 + 2];
+                const hp = D[i * DSTR + 2];
                 if (Math.random() >= (hp < 0.3 ? 5 : 2) * dt) continue;
-                const x = D[i * 4] + (Math.random() - 0.5) * D[i * 4 + 3];
-                const y = D[i * 4 + 1];
+                const x = D[i * DSTR] + (Math.random() - 0.5) * D[i * DSTR + 3];
+                const y = D[i * DSTR + 1];
                 if (!this.isVisible(x, y, 8)) continue;
                 this._puffP(x, y, windX * 5, -12 - Math.random() * 8, hp < 0.3 ? 'charcoal' : 'smoke', 1, 4, 1.6 + Math.random() * 0.8, -3, 0.3);
                 if (hp < 0.3 && Math.random() < 0.5) this.emit(x, y, (Math.random() - 0.5) * 10, -22, 1, EMBER_COLORS[(Math.random() * 3) | 0], 1, -6, true, true);
@@ -2020,13 +2156,16 @@ export class ParticleSystem {
                         if (!this._seenRuin.has(id)) this._seenRuin.set(id, this._elapsed);
                     } else if (this._seenRuin.size) this._seenRuin.delete(id);
                 }
+                // y-sort depth of the building in the renderer's world pass (footprintSortY)
+                const depth = (b.y + getFootprint(b).h) * ts - ts * 0.5;
                 if (b.ruined) {
                     const since = id !== undefined ? this._elapsed - (this._seenRuin.get(id) ?? -99) : 99;
                     if (since < 25 && nd < MAX_DAMAGED) {
-                        D[nd * 4] = cx;
-                        D[nd * 4 + 1] = b.y * ts + 6;
-                        D[nd * 4 + 2] = 0.5;
-                        D[nd * 4 + 3] = fw * ts * 0.7;
+                        D[nd * DSTR] = cx;
+                        D[nd * DSTR + 1] = b.y * ts + 6;
+                        D[nd * DSTR + 2] = 0.5;
+                        D[nd * DSTR + 3] = fw * ts * 0.7;
+                        D[nd * DSTR + 4] = depth;
                         nd++;
                     }
                     continue;
@@ -2034,10 +2173,11 @@ export class ParticleSystem {
                 if (!b.constructed) continue;
                 const hpR = b.maxHp > 0 && typeof b.hp === 'number' ? b.hp / b.maxHp : 1;
                 if (hpR < 0.7 && nd < MAX_DAMAGED) {
-                    D[nd * 4] = cx;
-                    D[nd * 4 + 1] = b.y * ts + 4;
-                    D[nd * 4 + 2] = hpR;
-                    D[nd * 4 + 3] = fw * ts * 0.6;
+                    D[nd * DSTR] = cx;
+                    D[nd * DSTR + 1] = b.y * ts + 4;
+                    D[nd * DSTR + 2] = hpR;
+                    D[nd * DSTR + 3] = fw * ts * 0.6;
+                    D[nd * DSTR + 4] = depth;
                     nd++;
                 }
                 // lights
@@ -2233,54 +2373,82 @@ export class ParticleSystem {
         }
     }
 
-    /** Animated flame tongues over burning tiles (three per tile, size by remaining fuel). */
-    _drawFireTiles(ctx) {
+    /** True when the flame sprites can be drawn (atlas canvas built); otherwise the renderer keeps its own fire. */
+    get canDrawFlames() {
+        return !!(this.atlas && this.atlas.canvas);
+    }
+
+    /**
+     * Queues the flames of visible burning tiles and burning roofs into the renderer's y-sorted world pass
+     * (WorldPass.add with the drawer `kind`, which calls drawFlame), so a unit or building standing in front
+     * of a fire covers it. Tile flames sort near the tile's bottom edge (in front of what stands on the
+     * tile, behind the next row); roof flames just in front of their building. Returns the items queued.
+     */
+    collectFlames(pass, kind) {
+        if (!this.canDrawFlames) return 0;
         const w = this._world;
+        let n = 0;
+        if (w && w.burningTiles && w.burningTiles.size > 0) {
+            const ts = w.tileSize || 16;
+            const L = this.viewL - ts;
+            const R = this.viewR + ts;
+            const T = this.viewT - ts;
+            const B = this.viewB + 2 * ts;
+            for (const tile of w.burningTiles) {
+                const px = tile.x * ts;
+                const py = tile.y * ts;
+                if (px < L || px > R || py < T || py > B) continue;
+                pass.add(kind, py + ts * 0.9, null, px, py, Math.min(1, (tile.fireDuration ?? 40) / 30));
+                n++;
+            }
+        }
+        const D = this._damaged;
+        for (let i = 0; i < this._damagedCount; i++) {
+            if (D[i * DSTR + 2] >= 0.3) continue;
+            const x = D[i * DSTR];
+            const y = D[i * DSTR + 1];
+            if (!this.isVisible(x, y, 16)) continue;
+            pass.add(kind, D[i * DSTR + 4] + 0.01, null, x, y, -1 - i);
+            n++;
+        }
+        return n;
+    }
+
+    /**
+     * Draws one flame item of the world pass. a >= 0: the tongues of the burning tile whose top-left is
+     * (x, y), a = remaining fuel 0..1 (back-left medium, front-centre large or small when dying, front-right
+     * small); a < 0: roof flames of damaged building -a-1 at (x, y).
+     */
+    drawFlame(ctx, x, y, a) {
         const A = this.atlas;
-        if (!w || !w.burningTiles || w.burningTiles.size === 0 || !A.canvas) return;
-        const ts = w.tileSize || 16;
+        if (!A || !A.canvas) return;
         const fr = A.frames;
         const img = A.canvas;
         const S = this._seq;
-        const t = this._elapsed;
-        const L = this.viewL - ts;
-        const R = this.viewR + ts;
-        const T = this.viewT - ts;
-        const B = this.viewB + 2 * ts;
+        const base = Math.floor(this._elapsed * 12);
         ctx.globalAlpha = 1;
-        for (const tile of w.burningTiles) {
-            const px = tile.x * ts;
-            const py = tile.y * ts;
-            if (px < L || px > R || py < T || py > B) continue;
-            const h = hash1(tile.x * 131 + tile.y, 7);
-            const fuel = Math.min(1, (tile.fireDuration ?? 40) / 30);
-            const base = Math.floor(t * 12);
-            // back-left medium, front-centre large (small when dying), front-right small
-            const tongues = fuel > 0.4 ? 3 : 2;
-            for (let k = 0; k < tongues; k++) {
-                const seq = k === 1 ? (fuel > 0.4 ? S.flameL : S.flameM) : k === 0 ? S.flameM : S.flameS;
-                const f = (seq + ((base + ((h * 6) | 0) + k * 2) % 6)) * 4;
-                const fw = fr[f + 2];
-                const fh = fr[f + 3];
-                const ox = k === 0 ? 3.5 + h * 2 : k === 1 ? 6 + h * 2 : 10 + h;
-                const oy = k === 0 ? 10 : k === 1 ? 14 : 13;
-                ctx.drawImage(img, fr[f], fr[f + 1], fw, fh, snap(px + ox - fw * 0.25), snap(py + oy - fh * PX), fw * PX, fh * PX);
-            }
-        }
-        // flames on badly damaged buildings (roofs)
-        const D = this._damaged;
-        for (let i = 0; i < this._damagedCount; i++) {
-            if (D[i * 4 + 2] >= 0.3) continue;
-            const x = D[i * 4];
-            const y = D[i * 4 + 1];
-            if (!this.isVisible(x, y, 16)) continue;
+        if (a < 0) {
+            const i = -1 - a;
             for (let k = 0; k < 2; k++) {
                 const seq = k === 0 ? S.flameL : S.flameM;
-                const f = (seq + ((Math.floor(t * 12) + i * 3 + k * 2) % 6)) * 4;
+                const f = (seq + ((base + i * 3 + k * 2) % 6)) * 4;
                 const fw = fr[f + 2];
                 const fh = fr[f + 3];
                 ctx.drawImage(img, fr[f], fr[f + 1], fw, fh, snap(x + (k ? 5 : -3) - fw * 0.25), snap(y + 4 - fh * PX), fw * PX, fh * PX);
             }
+            return;
+        }
+        const ts = this._world?.tileSize || 16;
+        const h = hash1(Math.round(x / ts) * 131 + Math.round(y / ts), 7);
+        const tongues = a > 0.4 ? 3 : 2;
+        for (let k = 0; k < tongues; k++) {
+            const seq = k === 1 ? (a > 0.4 ? S.flameL : S.flameM) : k === 0 ? S.flameM : S.flameS;
+            const f = (seq + ((base + ((h * 6) | 0) + k * 2) % 6)) * 4;
+            const fw = fr[f + 2];
+            const fh = fr[f + 3];
+            const ox = k === 0 ? 3.5 + h * 2 : k === 1 ? 6 + h * 2 : 10 + h;
+            const oy = k === 0 ? 10 : k === 1 ? 14 : 13;
+            ctx.drawImage(img, fr[f], fr[f + 1], fw, fh, snap(x + ox - fw * 0.25), snap(y + oy - fh * PX), fw * PX, fh * PX);
         }
     }
 
@@ -2374,7 +2542,6 @@ export class ParticleSystem {
         ctx.globalAlpha = 1;
 
         // Flames over burning tiles and damaged roofs
-        this._drawFireTiles(ctx);
 
         // Pooled particles (batched: quantised alpha, state set only on change)
         if (this.activeCount > 0) this._drawParticles(ctx, false, 1);
@@ -2615,18 +2782,34 @@ export class ParticleSystem {
         for (let i = 0; i < this.flashes.length; i++) {
             const f = this.flashes[i];
             const k = Math.max(0, f.life / f.maxLife);
-            LM.add(f.x, f.y, f.radius * 1.5, f.rgb[0], f.rgb[1], f.rgb[2], k * 1.6);
+            LM.add(f.x, f.y, f.paced ? f.radius * 1.5 : f.radius, f.rgb[0], f.rgb[1], f.rgb[2], k * 1.6);
         }
+        // lightning: one light for all paced strikes (the brightest, not the sum), decaying smoothly
+        let boltI = 0;
+        let boltX = 0;
+        let boltY = 0;
         for (let i = 0; i < this.bolts.length; i++) {
             const b = this.bolts[i];
-            const a = this._boltAlpha(b);
-            LM.add(b.x, b.y - 40, 150, 190, 220, 255, a > 0 ? 1.8 : 0.5 * Math.max(0, b.life / b.maxLife));
+            if (!b.lit) continue;
+            const k = Math.max(0, b.life / b.maxLife);
+            const I = 1.8 * k * k;
+            if (I > boltI) {
+                boltI = I;
+                boltX = b.x;
+                boltY = b.y;
+            }
         }
+        if (boltI > 0.01) LM.add(boltX, boltY - 40, 150, 190, 220, 255, boltI);
         for (let i = 0; i < MAX_FX; i++) {
             const f = this.fx[i];
             if (!f.active) continue;
             const k = 1 - f.t / f.dur;
-            if (f.type === FX_LIGHT) LM.add(f.x, f.y, f.a, f.r, f.g, f.bl, k * (f.a > 100 ? 1.4 : 1) * this._flick(i));
+            if (f.type === FX_LIGHT) {
+                const tt = f.t - f.b; // b = start delay of a booked pulse
+                if (tt < 0) continue;
+                const kl = 1 - tt / Math.max(1e-3, f.dur - f.b);
+                LM.add(f.x, f.y, f.a, f.r, f.g, f.bl, this._isBigLight(f.a) ? kl * (f.a > 100 ? 1.4 : 1) : kl * this._flick(i));
+            }
             else if (f.type === FX_NOVA) LM.add(f.x, f.y - 40, 120, 255, 140, 60, k);
             else if (f.type === FX_SMOKE && f.a >= 1) LM.add(f.x, f.y, 34, 255, 110, 40, k * 0.9 * this._flick(i * 3));
         }
@@ -2718,7 +2901,8 @@ export class ParticleSystem {
         this.weather.renderFog(ctx, L, T, R, B);
         const amb = this.ambientLight(nightFactor);
         const active = nightFactor > 0.02 || this.weather.overcast > 0.05;
-        const m = 32; // covers the edges while the screen shakes
+        // margin: covers the edges while the screen shakes (shake is in screen px, the light map in world px)
+        const m = 32 + Math.ceil(Math.max(Math.abs(this.shakeX), Math.abs(this.shakeY), this.shakeIntensity) / this.viewZoom);
         this.lightMap.begin(L - m, T - m, R + m, B + m, amb, active, this.quality);
         if (!active) return false;
         this._collectLights(nightFactor);
