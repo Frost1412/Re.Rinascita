@@ -20,8 +20,14 @@ export default function register(test) {
         let S;
         try {
             const out = join(dir, 'soak.json');
-            execFileSync(process.execPath, [join(ROOT, 'tools/npcSoak.mjs'), '--seeds', '31', '--presets', 'continents,pangaea,desert',
-                '--years', '100', '--jobs', '3', '--out', out], { cwd: ROOT, timeout: 600000, stdio: ['ignore', 'ignore', 'ignore'] });
+            try {
+                execFileSync(process.execPath, [join(ROOT, 'tools/npcSoak.mjs'), '--seeds', '31', '--presets', 'continents,pangaea,desert',
+                    '--years', '100', '--jobs', '3', '--out', out], { cwd: ROOT, timeout: 600000, stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 16 << 20 });
+            } catch (err) {
+                // A crash in a soak world shows its stack, not just "Command failed".
+                const stderr = String(err.stderr ?? '').trim().split('\n').slice(-40).join('\n');
+                throw new Error(`tools/npcSoak.mjs failed (${err.status ?? err.signal ?? err.code}):\n${stderr || err.message}`);
+            }
             S = JSON.parse(readFileSync(out, 'utf8'));
         } finally {
             rmSync(dir, { recursive: true, force: true });

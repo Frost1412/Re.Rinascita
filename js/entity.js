@@ -67,7 +67,7 @@ export const CREATURE_GIVE_UP_SECONDS = 3;
 export const CREATURE_CHASE_MAX_SECONDS = 20;
 /** Seconds a given-up target stays blacklisted. */
 export const CREATURE_BLACKLIST_SECONDS = 10;
-/** A creature only takes on a faster non-prey creature this close (tiles beyond its reach). */
+/** A creature only takes on a faster non-prey creature that is not fighting anyone this close (tiles beyond its reach). */
 export const CHASE_FASTER_CONTACT = 2;
 /** Seconds a creature remembers who hit it (retaliation, threat assessment). */
 export const CREATURE_GRUDGE_SECONDS = 8;
@@ -114,6 +114,11 @@ export const FIGHT_ODDS_HYSTERESIS = 0.7;
  * hit-and-run pack is taken up from there (defend <-> idle flip-flop at T1).
  */
 export const BEAST_REGROUP_SECONDS = 3;
+/**
+ * A child safe inside a shelter stays while the beast lingers (adults leave after 30 s), but no longer
+ * than this: a beast that cannot get at it (across water, say) would otherwise keep it in for good.
+ */
+export const CHILD_SHELTER_MAX_SECONDS = 90;
 /** A unit on its way to a study / smithing session that makes no headway this long gives that site up. */
 export const SESSION_STALL_SECONDS = 6;
 /** Non-combatants only take on a monster when the help at hand is this many times its power. */
@@ -1371,8 +1376,11 @@ export class Entity {
             // ...and run from monsters to the nearest shelter.
             if (village) {
                 // Not a monster the child just gave up sheltering from (blocked route): no shelter loop.
+                // Nor a sea creature, which cannot follow a child standing on land.
                 const ignored = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
-                const danger = ai.findNearestEnemyFor(this, 6, false, (o) => !o.raceDef.isCivilized && o.id !== ignored);
+                const onLand = !ai.world.getTile(Math.floor(this.x), Math.floor(this.y))?.isWater();
+                const danger = ai.findNearestEnemyFor(this, 6, false, (o) =>
+                    !o.raceDef.isCivilized && o.id !== ignored && !(onLand && o.isAquatic()));
                 if (danger) {
                     if (!(this.state === EntityState.REST && this.memory.restReason === 'shelter')) this._callParents(ai);
                     this._enterRest('shelter');
@@ -3044,7 +3052,9 @@ export class Entity {
             let foe = this.memory.shelterFromId != null ? ai.getEntity(this.memory.shelterFromId) : null;
             if (!foe || !foe.isAlive() || dist(this.x, this.y, foe.x, foe.y) > 14) {
                 const ignored = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
-                const next = ai.findNearestEnemyFor(this, SHELTER_RECHECK_TILES, false, (o) => !o.raceDef.isCivilized && o.id !== ignored);
+                const onLand = !ai.world.getTile(Math.floor(this.x), Math.floor(this.y))?.isWater();
+                const next = ai.findNearestEnemyFor(this, SHELTER_RECHECK_TILES, false, (o) =>
+                    !o.raceDef.isCivilized && o.id !== ignored && !(onLand && o.isAquatic()));
                 // The spatial hash is built once per step: a creature removed since (despawned, gone
                 // off-map) can still turn up in it. Only a registered one counts.
                 if (next && ai.getEntity(next.id) === next) {
@@ -3080,8 +3090,9 @@ export class Entity {
             this.memory.shelterTravel = this.shelterTimer > 0 ? 0 : (this.memory.shelterTravel ?? 0) + dt;
             this.memory.shelterTotal = (this.memory.shelterTotal ?? 0) + dt;
             // ...or 30 s in all: a beast that lingers without attacking is ignored for a while (a child
-            // already inside stays there: it has no work to get back to).
-            const lingered = this.memory.shelterTotal > 30 && !(this.isChild() && this.shelterTimer > 0);
+            // already inside stays there, it has no work to get back to, up to CHILD_SHELTER_MAX_SECONDS).
+            const lingered = this.memory.shelterTotal > 30 &&
+                !(this.isChild() && this.shelterTimer > 0 && this.memory.shelterTotal <= CHILD_SHELTER_MAX_SECONDS);
             if ((this.memory.noProgress ?? 0) >= REST_STALL_SECONDS || this.memory.shelterTravel > 20 || lingered) {
                 this.memory.shelterTravel = 0;
                 this.memory.shelterTotal = 0;
@@ -4175,10 +4186,12 @@ export class Entity {
         if (other.sheltered) return false;
         const reach = this.getReachTo(other, ai);
         if (d < reach) return true;
-        // No hopeless chase of a faster creature that is not its prey and not after it (a bear seeing
-        // off a fox or a direwolf ran 20 s legs after quarry it could never catch): only up close.
+        // No hopeless chase of a faster creature that is not its prey and is not fighting anyone (a bear
+        // seeing off a fox or a direwolf ran 20 s legs after quarry it could never catch): only up close.
+        // One that is fighting (this creature, a villager, a sheep) stands its ground, so guardians,
+        // retaliators and defenders still go for it.
         if (!other.raceDef?.isCivilized && !(Array.isArray(this.raceDef.prey) && this.raceDef.prey.includes(other.race)) &&
-            other.combatTargetId !== this.id && d > reach + CHASE_FASTER_CONTACT &&
+            other.combatTargetId == null && d > reach + CHASE_FASTER_CONTACT &&
             other.getSpeed(ai) > this.getSpeed(ai) * 1.05) return false;
         const t = ai.world.getTile(Math.floor(other.x), Math.floor(other.y));
         if (!t) return false;

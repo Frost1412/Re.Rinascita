@@ -9,7 +9,7 @@ import { World } from '../js/world.js';
 import { AISystem } from '../js/simulationAI.js';
 import {
     Entity, EntityState, SOLDIER_RETREAT_HP, RETREAT_RECOVER_MARGIN, FIGHT_ODDS_HYSTERESIS, CHASE_FASTER_CONTACT,
-    BEAST_REGROUP_SECONDS,
+    BEAST_REGROUP_SECONDS, CHILD_SHELTER_MAX_SECONDS, SESSION_STALL_SECONDS,
 } from '../js/entity.js';
 import { RaceId } from '../js/race.js';
 import { Village } from '../js/village.js';
@@ -146,6 +146,68 @@ export default function register(test) {
         });
     });
 
+    test('NPC needs: the sick and the wounded go to the nearest hospital, not the first one built', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld(60);
+            const v = addVillage(ai, new Village('human', 30, 30, w), 3);
+            const farT = addBuilding(w, v, BuildingType.TEMPLE, 6, 6);
+            const farH = addBuilding(w, v, BuildingType.HOSPITAL, 8, 50);
+            const near = addBuilding(w, v, BuildingType.HOSPITAL, 44, 44);
+            const sick = citizen(ai, 'human', 47.5, 40.5, v);
+            sick.infected = true;
+            const hurt = citizen(ai, 'human', 40.5, 47.5, v);
+            hurt.hp = hurt.maxHp * 0.4;
+            hurt._enterRest('heal');
+            run(ai, [sick, hurt], 8, () => {
+                sick.infected = true;
+                hurt.hp = Math.min(hurt.hp, hurt.maxHp * 0.4);
+            });
+            assert.equal(sick.memory.restReason, 'quarantine');
+            assert.ok(distToBuilding(sick.x, sick.y, near) < 3, `quarantined at the near hospital (${distToBuilding(sick.x, sick.y, near).toFixed(1)} tiles off; temple ${distToBuilding(sick.x, sick.y, farT).toFixed(1)})`);
+            assert.ok(distToBuilding(hurt.x, hurt.y, near) < 3, `healing at the near hospital (${distToBuilding(hurt.x, hurt.y, near).toFixed(1)} tiles off; first hospital ${distToBuilding(hurt.x, hurt.y, farH).toFixed(1)})`);
+        });
+    });
+
+    test('NPC work: a study errand to a school it cannot reach is given up within SESSION_STALL_SECONDS and the site skipped', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld();
+            const v = addVillage(ai, new Village('human', 20, 20, w), 3);
+            // A library on an island: a 2-tile moat all round.
+            for (let y = 30; y <= 46; y++) {
+                for (let x = 30; x <= 46; x++) {
+                    if (x <= 31 || x >= 45 || y <= 31 || y >= 45) w.getTile(x, y).type = TileType.DEEP_WATER;
+                }
+            }
+            const lib = addBuilding(w, v, BuildingType.LIBRARY, 37, 37);
+            const e = citizen(ai, 'human', 29.5, 38.5, v);
+            const job = { kind: 'study', x: lib.x + 0.5, y: lib.y + 0.5, buildingId: lib.id };
+            e._startSession(0.25, ai, v, job);
+            let endedAt = null;
+            run(ai, [e], 16, (t) => {
+                if (endedAt == null && !e.memory.session) endedAt = t;
+            });
+            assert.ok(endedAt != null && endedAt <= SESSION_STALL_SECONDS + 4, `gave up (after ${endedAt} s; the 18 s cap is the old way out)`);
+            assert.ok(e.memory.skipTargets.has(`t:${Math.floor(job.x)},${Math.floor(job.y)}`), 'the site is skipped for a while');
+        });
+    });
+
+    test('NPC needs: the brain sees an empty pantry (noFood: nothing carried, nothing stored)', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld();
+            const v = addVillage(ai, new Village('human', 25, 25, w), 2);
+            const e = citizen(ai, 'human', 26.5, 26.5, v);
+            e.hunger = 80;
+            const seen = () => e._rlObserve(ai, v, 2, profileFor(2), null).ctx.noFood;
+            v.resources.food = 0;
+            assert.equal(seen(), true, 'empty pantry, empty hands');
+            e.inventory.meat = 2;
+            assert.equal(seen(), false, 'carries meat');
+            e.inventory.meat = 0;
+            v.resources.food = 5;
+            assert.equal(seen(), false, 'food in the pantry');
+        });
+    });
+
     test('NPC needs: the meal instinct starts at MEAL_HUNGER and turns to foraging when there is nothing to eat', () => {
         const at = (hunger, noFood) => canon(3, { hunger, noFood });
         assert.equal(computeBiologicalBias(at(MEAL_HUNGER - 1, false), MacroAction.REST_RECOVER), 0, 'no meal pull below the threshold');
@@ -261,6 +323,179 @@ export default function register(test) {
             assert.ok(e.isAlive(), 'alive');
             assert.ok(hid, `took shelter (${e.state}/${e.memory.restReason})`);
             assert.equal(e.memory.shelterId, near.id, 'in the near house');
+        });
+    });
+
+    test('NPC danger: a sheltered citizen keeps hiding from the next beast of the pack, and never from a creature already gone', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld();
+            const v = addVillage(ai, new Village('human', 25, 25, w), 1);
+            const house = addBuilding(w, v, BuildingType.HOUSE, 30, 25);
+            const e = citizen(ai, 'human', 31.5, 27.5, v);
+            const shelterFrom = (foe) => {
+                e.state = EntityState.REST;
+                e.memory.restReason = 'shelter';
+                e.memory.shelterFromId = foe.id;
+                e.shelterTimer = 5;
+            };
+            // The wolf it hid from is killed; another of the pack is 5 tiles off: it stays inside.
+            const a = creature(ai, RaceId.DIREWOLF, 36.5, 27.5);
+            const b = creature(ai, RaceId.DIREWOLF, 35.5, 30.5);
+            for (const x of [a, b]) x.frozenTimer = 1e9;
+            shelterFrom(a);
+            a.hp = 0;
+            a.dead = true;
+            run(ai, [e], 1);
+            assert.equal(e.memory.restReason, 'shelter', 'still sheltering');
+            assert.equal(e.state, EntityState.REST);
+            assert.equal(e.memory.shelterFromId, b.id, 'from the next wolf');
+            // A creature removed from the world after this step's spatial hash was built (despawned)
+            // is not adopted: with nothing else near, the citizen comes out.
+            ai._removeEntity(b);
+            const ghost = creature(ai, RaceId.DIREWOLF, 35.5, 29.5);
+            ai._rebuildSpatialHash();
+            ai._removeEntity(ghost);
+            e.update(0.25, ai);
+            assert.notEqual(e.memory.shelterFromId, ghost.id, 'a removed creature is not adopted');
+            assert.notEqual(e.state, EntityState.REST, 'came out');
+            // Out in the wilds (no shelter in reach it runs away from the beast instead): the same
+            // ghost must not break the step.
+            const far = citizen(ai, 'human', 45.5, 5.5, v);
+            const c = creature(ai, RaceId.DIREWOLF, 47.5, 9.5);
+            far.state = EntityState.REST;
+            far.memory.restReason = 'shelter';
+            far.memory.shelterFromId = c.id;
+            ai._removeEntity(c);
+            const ghost2 = creature(ai, RaceId.DIREWOLF, 44.5, 9.5);
+            ai._rebuildSpatialHash();
+            ai._removeEntity(ghost2);
+            assert.doesNotThrow(() => far.update(0.25, ai));
+            assert.notEqual(far.memory.shelterFromId, ghost2.id);
+            assert.ok(distToBuilding(far.x, far.y, house) > 10, 'the house is out of reach (setup)');
+        });
+    });
+
+    test('NPC danger: a wounded civilian keeps falling back until it has recovered RETREAT_RECOVER_MARGIN above its flee line', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld();
+            const v = addVillage(ai, new Village('human', 25, 25, w), 1);
+            addBuilding(w, v, BuildingType.HOUSE, 18, 25);
+            const e = citizen(ai, 'human', 30.5, 25.5, v);
+            // Armed neighbours at its side: the wolf is a fight worth taking for a healthy civilian.
+            const guards = [0, 1, 2, 3].map((i) => {
+                const s = citizen(ai, 'human', 30.5, 24.5 + i * 0.5, v, 'soldier');
+                s.unitClass = 'infantry';
+                return s;
+            });
+            const wolf = creature(ai, RaceId.WOLF, 33.5, 25.5);
+            wolf.frozenTimer = 1e9;
+            const flee = profileFor(1).fleeHp;
+            const stage = () => {
+                // The wolf keeps 2.5 tiles off, in sight, not attacking; the soldiers stay beside the civilian.
+                wolf.x = Math.min(48, e.x + 2.5);
+                wolf.y = e.y;
+                guards.forEach((s, i) => {
+                    s.x = e.x - 0.5;
+                    s.y = e.y - 0.75 + i * 0.5;
+                });
+            };
+            e.hp = e.maxHp * (flee - 0.05);
+            run(ai, [e], 0.5, stage);
+            assert.equal(e.state, EntityState.REST, `below its flee line it falls back (${e.state})`);
+            // Back above the line but short of the margin: it does not turn on the wolf.
+            let fought = false;
+            run(ai, [e], 3, () => {
+                stage();
+                e.hp = e.maxHp * (flee + RETREAT_RECOVER_MARGIN * 0.5);
+                if (e.state === EntityState.DEFEND) fought = true;
+            });
+            assert.equal(fought, false, 'kept falling back');
+            // Past the margin it joins the fight.
+            run(ai, [e], 2, () => {
+                stage();
+                e.hp = e.maxHp * Math.min(0.95, flee + RETREAT_RECOVER_MARGIN + 0.05);
+                if (e.state === EntityState.DEFEND) fought = true;
+            });
+            assert.ok(fought, 'recovered: it stands with the soldiers');
+        });
+    });
+
+    test('NPC danger: children hide from beasts that can reach them, not from a sea creature or a beast they gave up on', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld();
+            // Deep water from x = 34 (a coast), and a 2-tile channel at x = 20–21 west of town.
+            for (let y = 0; y < 50; y++) {
+                for (let x = 34; x < 50; x++) w.getTile(x, y).type = TileType.DEEP_WATER;
+                for (const x of [20, 21]) w.getTile(x, y).type = TileType.DEEP_WATER;
+            }
+            const v = addVillage(ai, new Village('human', 26, 25, w), 1);
+            addBuilding(w, v, BuildingType.HOUSE, 28, 22);
+            const kid = (x, y) => {
+                const c = citizen(ai, 'human', x, y, v);
+                c.age = c.maxAge * 0.05;
+                assert.ok(c.isChild());
+                return c;
+            };
+            const hiding = (c) => c.state === EntityState.REST && c.memory.restReason === 'shelter';
+            // A reef shark off the coast cannot follow a child on the beach.
+            const c1 = kid(31.5, 23.5);
+            const shark = creature(ai, RaceId.REEF_SHARK, 35.5, 23.5);
+            shark.frozenTimer = 1e9;
+            let hid = false;
+            run(ai, [c1], 3, () => {
+                shark.x = 35.5;
+                shark.y = 23.5;
+                c1.age = c1.maxAge * 0.05;
+                if (hiding(c1)) hid = true;
+            });
+            assert.equal(hid, false, 'no hiding from a sea creature');
+            ai._removeEntity(shark);
+            // A wolf the child just gave up hiding from (blocked route) does not start the loop again.
+            const c2 = kid(27.5, 27.5);
+            const wolf = creature(ai, RaceId.WOLF, 27.5, 31.5);
+            wolf.frozenTimer = 1e9;
+            c2.memory.ignoreThreatId = wolf.id;
+            c2.memory.ignoreThreatTimer = 10;
+            hid = false;
+            run(ai, [c2], 2, () => {
+                c2.age = c2.maxAge * 0.05;
+                if (hiding(c2)) hid = true;
+            });
+            assert.equal(hid, false, 'the ignored wolf is ignored');
+            // Once the timer runs out it hides from that wolf like from any other.
+            c2.memory.ignoreThreatTimer = 0;
+            c2.memory.ignoreThreatId = null;
+            run(ai, [c2], 1, () => { c2.age = c2.maxAge * 0.05; });
+            assert.ok(hiding(c2), 'hides once the timer is over');
+            ai._removeEntity(wolf);
+        });
+    });
+
+    test('NPC danger: a child safe inside stays while the beast lingers, and comes out after CHILD_SHELTER_MAX_SECONDS', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld();
+            // The beast waits across a 2-tile channel it cannot cross.
+            for (let y = 0; y < 50; y++) for (const x of [28, 29]) w.getTile(x, y).type = TileType.DEEP_WATER;
+            const v = addVillage(ai, new Village('human', 20, 20, w), 1);
+            addBuilding(w, v, BuildingType.HOUSE, 24, 20);
+            const c = citizen(ai, 'human', 26.5, 21.5, v);
+            c.age = c.maxAge * 0.05;
+            const wolf = creature(ai, RaceId.WOLF, 31.5, 21.5);
+            wolf.frozenTimer = 1e9;
+            let firstIn = null;
+            let out = null;
+            run(ai, [c], CHILD_SHELTER_MAX_SECONDS + 10, (t) => {
+                wolf.x = 31.5;
+                wolf.y = 21.5;
+                c.age = c.maxAge * 0.05;
+                c.hunger = 0;
+                const inside = c.state === EntityState.REST && c.memory.restReason === 'shelter';
+                if (inside && firstIn == null) firstIn = t;
+                if (!inside && firstIn != null && out == null) out = t;
+            });
+            assert.ok(firstIn != null && firstIn < 2, 'hides at once');
+            assert.ok(out == null || out - firstIn > 45, `stays in well past an adult's 30 s (out after ${out == null ? '—' : (out - firstIn).toFixed(1)} s)`);
+            assert.ok(out != null && out - firstIn <= CHILD_SHELTER_MAX_SECONDS + 2, `but not for good (out after ${out == null ? 'never' : (out - firstIn).toFixed(1)} s)`);
         });
     });
 
@@ -422,6 +657,38 @@ export default function register(test) {
             assert.ok(fox.getSpeed(ai) > bear.getSpeed(ai), 'the fox is faster');
             assert.equal(bear._canPursue(ai, fox, d(bear, fox)), false, 'no hopeless chase of a faster non-prey creature');
             assert.equal(bear._canPursue(ai, fox, bear.getReachTo(fox, ai) * 0.5), true, 'in reach it still strikes');
+        });
+    });
+
+    test('NPC creatures: slow guardians and bears still go for a faster beast that is mauling a villager', () => {
+        withRandom(() => {
+            for (const g of [RaceId.ENT, RaceId.GOLEM, RaceId.BEAR, RaceId.WISP]) {
+                for (const beast of [RaceId.WOLF, RaceId.DIREWOLF]) {
+                    const { w, ai } = flatWorld();
+                    const v = addVillage(ai, new Village('human', 10, 10, w), 1);
+                    const victim = citizen(ai, 'human', 30.5, 30.5, v);
+                    const mauler = creature(ai, beast, 31.5, 30.5);
+                    const guard = creature(ai, g, 36.5, 30.5);
+                    const hold = () => {
+                        mauler.x = 31.5;
+                        mauler.y = 30.5;
+                        mauler.state = EntityState.DEFEND;
+                        mauler.combatTargetId = victim.id;
+                        mauler.target = { kind: 'entity', entityId: victim.id, x: victim.x, y: victim.y };
+                        victim.hp = victim.maxHp;
+                    };
+                    hold();
+                    ai._rebuildSpatialHash();
+                    assert.ok(mauler.getSpeed(ai) > guard.getSpeed(ai) * 1.05 || g === RaceId.WISP, `${beast} outruns the ${g} (setup)`);
+                    let engaged = false;
+                    run(ai, [guard], 3, () => {
+                        hold();
+                        if (guard.combatTargetId === mauler.id) engaged = true;
+                    });
+                    assert.ok(engaged, `the ${g} goes for the ${beast} 5 tiles off`);
+                    assert.ok(d(guard, mauler) < 3, `and closes in (${d(guard, mauler).toFixed(1)} tiles)`);
+                }
+            }
         });
     });
 
