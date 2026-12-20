@@ -17,7 +17,7 @@ import { COMBAT_CLASS_DEFS, CombatClass, computeMilitaryPowerBonuses, DEFENSIVE_
 import { simRandom, nextSimId } from './simContext.js';
 import {
     MacroAction, profileFor, encodeState, bucketHp, bucketHunger, selectAction, bestAllowedScore, tdUpdate, rewardTotal,
-    createEntityBrain, INTENT_JOB_KINDS, defianceChance, RL_FREE_WILL_ERA, buildFeatureVec12, LOYALTY_DEFAULT,
+    createEntityBrain, INTENT_JOB_KINDS, defianceChance, RL_FREE_WILL_ERA, buildFeatureVec12, LOYALTY_DEFAULT, MEAL_HUNGER,
 } from './rlBrain.js';
 import { MindMethods, createMind, GOAL_DONE_REWARD, GOAL_STEP_REWARD, PROFESSION_JOB_KINDS } from './mind.js';
 import { mlpWeightsFor, predictMlpPrior } from './rlMlp.js';
@@ -67,6 +67,8 @@ export const CREATURE_GIVE_UP_SECONDS = 3;
 export const CREATURE_CHASE_MAX_SECONDS = 20;
 /** Seconds a given-up target stays blacklisted. */
 export const CREATURE_BLACKLIST_SECONDS = 10;
+/** A creature only takes on a faster non-prey creature this close (tiles beyond its reach). */
+export const CHASE_FASTER_CONTACT = 2;
 /** Seconds a creature remembers who hit it (retaliation, threat assessment). */
 export const CREATURE_GRUDGE_SECONDS = 8;
 /** Seconds a creature avoids wandering back toward the spot it last fled from (within CREATURE_FEAR_RADIUS). */
@@ -100,6 +102,12 @@ export const SOLDIER_EAT_HUNGER = 88;
  * and let it burn them down (more fire deaths); kept as a tuning knob.
  */
 export const BOSS_THREAT_MULT = 1.0;
+/** A soldier off the assault falls back to heal below this hp ratio. */
+export const SOLDIER_RETREAT_HP = 0.28;
+/** A retreating / fleeing unit turns back only once this much hp ratio above the threshold that sent it. */
+export const RETREAT_RECOVER_MARGIN = 0.3;
+/** A unit already fighting a monster keeps at it while the odds stay above this share of the engage odds. */
+export const FIGHT_ODDS_HYSTERESIS = 0.7;
 /** Non-combatants only take on a monster when the help at hand is this many times its power. */
 export const CIVILIAN_FIGHT_ODDS = 1.25;
 /** Soldiers / militia engage a monster without the village's backing when local power reaches this share of it. */
@@ -108,6 +116,10 @@ export const SOLDIER_FIGHT_ODDS = 0.6;
 const SHELTER_SECONDS = 1.6;
 /** Farther than this from any shelter, a citizen fleeing a monster runs away in the open instead. */
 const SHELTER_MAX_TILES = 24;
+/** Before leaving a shelter, a unit checks this far around it for another monster to keep hiding from. */
+const SHELTER_RECHECK_TILES = 7;
+/** A shelter counts as won when this unit gets there at least this many seconds before the monster. */
+const SHELTER_LEAD_SECONDS = 0.5;
 /** Healthy citizens keep at least this gap (tiles) from infected ones (plague spreads within 1.8). */
 export const PLAGUE_DISTANCE = 2.4;
 /** Knowledge-site research multipliers. */
@@ -997,6 +1009,11 @@ export class Entity {
         if (this.state !== EntityState.REST && this.memory) this.memory.restReason = null;
     }
 
+    /** True when this citizen carries something to eat (harvested food or a hunter's meat). */
+    _carriesFood() {
+        return this.inventory.food > 0 || (this.inventory.meat || 0) > 0;
+    }
+
     /**
      * Enters REST for `reason`; an ongoing sleep is not downgraded (its exit condition is the strictest),
      * except that critical hunger wakes a sleeper to go and eat.
@@ -1065,6 +1082,7 @@ export class Entity {
                 intrinsic: (rl.intrinsic = this._rlIntrinsic()),
             }, era);
             tdUpdate(rl.personalQ, village.rlCulture, rl.lastState, rl.lastAction, r, bestAllowedScore(ctx), rl.lastScore, prof, village.rlTransferRate?.(ai.world?.tickCount ?? 0) ?? 0.25);
+            rl.lastReward = r; // read by the soak/trainer tools; not saved
         }
         rl.goalDone = false;
         rl.goalAdvanced = false;
@@ -1169,6 +1187,7 @@ export class Entity {
             atShelter: dist(this.x, this.y, village.centerX + 0.5, village.centerY + 0.5) < 3,
             canSkirmish: tower || this.unitClass === CombatClass.ARCHER,
             villagePop: village.population ?? 0,
+            noFood: !this._carriesFood() && !(village.resources.food > 0),
             personality: this.personality,
             qCult: village.rlCulture?.qTable ?? null,
             cultureShare: this.rl.cultureShare,
@@ -1215,8 +1234,8 @@ export class Entity {
         const hpR = this.maxHp > 0 ? this.hp / this.maxHp : 0;
         switch (a) {
             case MacroAction.REST_RECOVER: {
-                const canEat = this.inventory.food > 0 || village.resources.food > 0;
-                if (this.hunger > 35 && canEat) {
+                const canEat = this._carriesFood() || village.resources.food > 0;
+                if (this.hunger >= MEAL_HUNGER && canEat) {
                     this._enterRest('eat');
                     this.memory.intent = 'eat';
                     this.memory.intentReason = 'Taking a meal break';
@@ -1336,7 +1355,9 @@ export class Entity {
         if (this.isChild()) {
             // ...and run from monsters to the nearest shelter.
             if (village) {
-                const danger = ai.findNearestEnemyFor(this, 6, false, (o) => !o.raceDef.isCivilized);
+                // Not a monster the child just gave up sheltering from (blocked route): no shelter loop.
+                const ignored = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
+                const danger = ai.findNearestEnemyFor(this, 6, false, (o) => !o.raceDef.isCivilized && o.id !== ignored);
                 if (danger) {
                     if (!(this.state === EntityState.REST && this.memory.restReason === 'shelter')) this._callParents(ai);
                     this._enterRest('shelter');
@@ -1348,7 +1369,7 @@ export class Entity {
                 }
             }
             // ...but a hungry child still goes home to eat like everyone else.
-            const childCanEat = this.inventory.food > 0 || (village && village.resources.food > 0);
+            const childCanEat = this._carriesFood() || (village && village.resources.food > 0);
             if (this.hunger > 70 && childCanEat) {
                 this._enterRest('eat');
                 this.memory.intent = 'eat';
@@ -1423,7 +1444,7 @@ export class Entity {
             if (this.memory) this.memory.fatigue = Math.min(45, this.memory.fatigue ?? 0);
         }
 
-        const canEatNow = this.inventory.food > 0 || (village && village.resources.food > 0);
+        const canEatNow = this._carriesFood() || (village && village.resources.food > 0);
         // A starving soldier off the front line (not mid-assault) eats before picking a new fight.
         const starving = this.hunger >= SOLDIER_EAT_HUNGER && canEatNow && !inActiveAssault && village;
         const era = village?.techLevel ?? 1;
@@ -1431,7 +1452,14 @@ export class Entity {
         // revo_v29: how early a civilian breaks off depends on the era (T1 holds on too long).
         const fleeRatio = pDef?.noFlee ? 0 : (pDef?.fleeHpRatio ?? (!isCombatant ? cog.fleeHp : 0));
         let seenThreat = null;
-        if (fleeRatio > 0 && this.hp < this.maxHp * fleeRatio && village) {
+        // Retreat hysteresis: a unit fleeing or falling back to heal keeps going until it has regained
+        // RETREAT_RECOVER_MARGIN above the threshold that sent it, instead of turning back into the
+        // fight at the first hit point regained (the old flee <-> defend flip-flop).
+        const restReason = this.state === EntityState.REST ? this.memory.restReason : null;
+        const retreating = (restReason === 'flee' || restReason === 'heal') && !inActiveAssault && Boolean(village);
+        const recoverRatio = Math.min(0.95, Math.max(fleeRatio, isCombatant ? SOLDIER_RETREAT_HP : 0) + RETREAT_RECOVER_MARGIN);
+        const recovering = retreating && this.hp < this.maxHp * recoverRatio;
+        if (fleeRatio > 0 && (this.hp < this.maxHp * fleeRatio || (recovering && restReason === 'flee')) && village) {
             this._enterRest('flee');
         } else if (this.state === EntityState.REST && this.memory.restReason === 'shelter' && village) {
             // Sheltering from a monster: stay inside until it is gone (see _stateRest).
@@ -1475,6 +1503,8 @@ export class Entity {
                 }
             }
             if (threat && starving && threatD > 3) threat = null;
+            // A wounded unit on its way to heal only strikes back at a foe already on it.
+            if (threat && recovering && threatD > this.getReachTo(threat, ai) + 0.8) threat = null;
             if (threat && !hasHuntTarget && (!hasBuildingTarget || (threatD < 3.2 && this.unitClass !== CombatClass.SIEGE))) {
                 this.state = EntityState.DEFEND;
                 this.target = { kind: 'entity', entityId: threat.id, x: threat.x, y: threat.y };
@@ -1485,7 +1515,7 @@ export class Entity {
         }
 
         // Wounded soldier tactical retreat to Hospital ONLY when not mid-assault (preserves army cohesion!)
-        if (this.role === 'soldier' && !pDef?.noFlee && !inActiveAssault && this.hp < this.maxHp * 0.28 && village) {
+        if (this.role === 'soldier' && !pDef?.noFlee && !inActiveAssault && this.hp < this.maxHp * SOLDIER_RETREAT_HP && village) {
             this._enterRest('heal');
             this.memory.intent = 'heal';
             this.memory.intentReason = 'Retreating to heal';
@@ -1512,7 +1542,7 @@ export class Entity {
         const personalDusk = 0.65 + (this.id % 5) * 0.06;
         const isOffShift = !isCombatant || (!village?.isAtWar() && this.id % 2 === 0);
         // Critically hungry citizens eat before turning in (the eat branch below takes over).
-        const mustEatFirst = this.hunger >= CRITICAL_HUNGER && (this.inventory.food > 0 || (village && village.resources.food > 0));
+        const mustEatFirst = this.hunger >= CRITICAL_HUNGER && canEatNow;
         const sheltering = this.state === EntityState.REST && this.memory.restReason === 'shelter';
         if (this.state !== EntityState.DEFEND && village && isOffShift && !mustEatFirst && !sheltering && ((nightFactor > personalDusk && (this.memory?.fatigue ?? 0) > 48) || (this.memory?.fatigue ?? 0) > 86)) {
             this.state = EntityState.REST;
@@ -1645,17 +1675,32 @@ export class Entity {
         }
         const threatPow = ai.monsterThreatPower(m);
         const onMe = m.combatTargetId === this.id && dist(this.x, this.y, m.x, m.y) <= m.getReachTo(this, ai) + 0.8;
+        // Hysteresis: one already fighting this beast holds on while the odds stay above
+        // FIGHT_ODDS_HYSTERESIS of what it takes to engage it (allies stepping in and out of range
+        // made the verdict flip between fight and hold / flee every few updates).
+        // Engaged: fighting this beast or one of its pack (same race, close to it).
+        const cur = this.state === EntityState.DEFEND && this.target?.kind === 'entity' ? ai.getEntity(this.target.entityId) : null;
+        const engaged = Boolean(cur && cur.isAlive() && (cur.id === m.id || (cur.race === m.race && dist(cur.x, cur.y, m.x, m.y) <= 6)));
+        const keep = engaged ? FIGHT_ODDS_HYSTERESIS : 1;
         if (isCombatant) {
             if (pDef?.noFlee || onMe || village.monsterEngageIds?.has(m.id)) return 'fight';
-            return this._localAllyPower(ai, m, 9) >= threatPow * SOLDIER_FIGHT_ODDS ? 'fight' : 'hold';
+            return this._localAllyPower(ai, m, 9) >= threatPow * SOLDIER_FIGHT_ODDS * keep ? 'fight' : 'hold';
         }
         // revo_v29: a T1 civilian may underrate the beast (see _perceivedThreatPower).
         const seenPow = this._perceivedThreatPower(ai, village, m);
         if (pDef?.noFlee && seenPow <= this._combatPower() * 2) return 'fight';
-        return this._localAllyPower(ai, m, 8) >= seenPow * CIVILIAN_FIGHT_ODDS ? 'fight' : 'flee';
+        return this._localAllyPower(ai, m, 8) >= seenPow * CIVILIAN_FIGHT_ODDS * keep ? 'fight' : 'flee';
     }
 
-    /** Shelter (house, keep, temple, barracks, hall) far from the monster being fled and close to this unit. */
+    /**
+     * Shelter (house, keep, temple, barracks, hall) from the monster being fled. From a boss (a lair
+     * monster: dragons and the like burn or smash what they stand by) the one farthest from it and
+     * close to this unit, never within 4 tiles of it. From any other beast the one this unit reaches
+     * first: the nearest it wins the race to, else the one it loses by the least; once inside (the
+     * shelter timer runs) it stays put, however close the beast prowls, since nothing reaches it
+     * there. (Shunning every shelter a wolf came within 4 tiles of sent children past the hall they
+     * stood by toward farther houses, and the pack caught them on the way.)
+     */
     _pickShelter(ai, village) {
         const foe = this.memory.shelterFromId != null ? ai.getEntity(this.memory.shelterFromId) : null;
         const ok = (b) => b.constructed && !b.ruined &&
@@ -1667,15 +1712,34 @@ export class Entity {
             return ai.world.burningTiles.size > 0 && ai.dangerAt(c.x, c.y, false, false) > 0;
         };
         const cached = this.memory.shelterId != null ? village.buildings.find((b) => b.id === this.memory.shelterId) : null;
-        if (cached && ok(cached) && !burning(cached) && (!foe || distToBuilding(foe.x, foe.y, cached) > 4)) return cached;
         let best = null;
         let bestScore = -Infinity;
+        if (foe && raceBehavior(foe.race).lairRadius > 0) {
+            if (cached && ok(cached) && !burning(cached) && distToBuilding(foe.x, foe.y, cached) > 4) return cached;
+            for (const b of village.buildings) {
+                if (!ok(b) || burning(b)) continue;
+                const c = buildingCenter(b);
+                const dFoe = dist(c.x, c.y, foe.x, foe.y);
+                if (dFoe < 4) continue;
+                const score = dFoe - 0.6 * dist(c.x, c.y, this.x, this.y);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = b;
+                }
+            }
+            this.memory.shelterId = best ? best.id : null;
+            return best;
+        }
+        const mySpeed = Math.max(0.2, this.getSpeed(ai));
+        const foeSpeed = foe ? Math.max(0.2, foe.getSpeed(ai)) : 1;
+        /** Seconds this unit arrives ahead of the foe (Infinity with no foe). */
+        const lead = (b) => (foe ? distToBuilding(foe.x, foe.y, b) / foeSpeed - distToBuilding(this.x, this.y, b) / mySpeed : Infinity);
+        if (cached && ok(cached) && !burning(cached) && (this.shelterTimer > 0 || lead(cached) > SHELTER_LEAD_SECONDS)) return cached;
         for (const b of village.buildings) {
             if (!ok(b) || burning(b)) continue;
-            const c = buildingCenter(b);
-            const dFoe = foe ? dist(c.x, c.y, foe.x, foe.y) : 0;
-            if (foe && dFoe < 4) continue;
-            const score = dFoe - 0.6 * dist(c.x, c.y, this.x, this.y);
+            const l = lead(b);
+            // Any shelter won by a safe margin beats every lost race; among them the nearest wins.
+            const score = l > SHELTER_LEAD_SECONDS ? 1e6 - distToBuilding(this.x, this.y, b) : l;
             if (score > bestScore) {
                 bestScore = score;
                 best = b;
@@ -2899,9 +2963,10 @@ export class Entity {
 
     _stateRest(dt, ai, village) {
         const reason = this.memory?.restReason ?? null;
-        // Snack from carried food only when actually hungry; resting continues afterwards.
-        if (this.inventory.food > 0 && this.hunger > 40) {
-            this.inventory.food--;
+        // Snack from carried food (a hunter's meat included) only when actually hungry; resting continues afterwards.
+        if (this._carriesFood() && this.hunger > 40) {
+            if (this.inventory.food > 0) this.inventory.food--;
+            else this.inventory.meat--;
             this.hunger = Math.max(0, this.hunger - 45);
             this.hp = Math.min(this.maxHp, this.hp + 16);
             if (reason === 'eat' && this.hunger < 25 && this.hp >= this.maxHp * 0.85) {
@@ -2918,9 +2983,19 @@ export class Entity {
             return;
         }
 
-        // Sheltering from a monster: leave once it is dead or well away.
+        // Sheltering from a monster: leave once it is dead or well away — unless another monster of the
+        // threat is still close (a pack member): then shelter from that one instead of stepping out
+        // into it and running back in (the shelter <-> idle ping-pong).
         if (reason === 'shelter') {
-            const foe = this.memory.shelterFromId != null ? ai.getEntity(this.memory.shelterFromId) : null;
+            let foe = this.memory.shelterFromId != null ? ai.getEntity(this.memory.shelterFromId) : null;
+            if (!foe || !foe.isAlive() || dist(this.x, this.y, foe.x, foe.y) > 14) {
+                const ignored = this.memory.ignoreThreatTimer > 0 ? this.memory.ignoreThreatId : null;
+                const next = ai.findNearestEnemyFor(this, SHELTER_RECHECK_TILES, false, (o) => !o.raceDef.isCivilized && o.id !== ignored);
+                if (next) {
+                    this.memory.shelterFromId = next.id;
+                    foe = next;
+                }
+            }
             if (!foe || !foe.isAlive() || dist(this.x, this.y, foe.x, foe.y) > 14) {
                 this.memory.shelterFromId = null;
                 this.memory.shelterId = null;
@@ -2948,8 +3023,10 @@ export class Entity {
             // ignore this monster for a while.
             this.memory.shelterTravel = this.shelterTimer > 0 ? 0 : (this.memory.shelterTravel ?? 0) + dt;
             this.memory.shelterTotal = (this.memory.shelterTotal ?? 0) + dt;
-            // ...or 30 s in all: a beast that lingers without attacking is ignored for a while.
-            if ((this.memory.noProgress ?? 0) >= REST_STALL_SECONDS || this.memory.shelterTravel > 20 || this.memory.shelterTotal > 30) {
+            // ...or 30 s in all: a beast that lingers without attacking is ignored for a while (a child
+            // already inside stays there: it has no work to get back to).
+            const lingered = this.memory.shelterTotal > 30 && !(this.isChild() && this.shelterTimer > 0);
+            if ((this.memory.noProgress ?? 0) >= REST_STALL_SECONDS || this.memory.shelterTravel > 20 || lingered) {
                 this.memory.shelterTravel = 0;
                 this.memory.shelterTotal = 0;
                 this.memory.ignoreThreatId = this.memory.shelterFromId;
@@ -4012,7 +4089,13 @@ export class Entity {
         if (this._isSkippedTarget(`e:${other.id}`)) return false;
         // People sheltering inside a building are out of reach.
         if (other.sheltered) return false;
-        if (d < this.getReachTo(other, ai)) return true;
+        const reach = this.getReachTo(other, ai);
+        if (d < reach) return true;
+        // No hopeless chase of a faster creature that is not its prey and not after it (a bear seeing
+        // off a fox or a direwolf ran 20 s legs after quarry it could never catch): only up close.
+        if (!other.raceDef?.isCivilized && !(Array.isArray(this.raceDef.prey) && this.raceDef.prey.includes(other.race)) &&
+            other.combatTargetId !== this.id && d > reach + CHASE_FASTER_CONTACT &&
+            other.getSpeed(ai) > this.getSpeed(ai) * 1.05) return false;
         const t = ai.world.getTile(Math.floor(other.x), Math.floor(other.y));
         if (!t) return false;
         // Predators leave people inside a village territory alone, except a pack prowling that village.
