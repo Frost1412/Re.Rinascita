@@ -3288,6 +3288,8 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./terrainBake.mjs')).default(test);
 (await import('./vfxUpgrade.mjs')).default(test);
 (await import('./audioUpgrade.mjs')).default(test);
+(await import('./npcBehavior.mjs')).default(test);
+(await import('./npcBehaviorSoak.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

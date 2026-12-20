@@ -118,6 +118,8 @@ const SHELTER_SECONDS = 1.6;
 const SHELTER_MAX_TILES = 24;
 /** Before leaving a shelter, a unit checks this far around it for another monster to keep hiding from. */
 const SHELTER_RECHECK_TILES = 7;
+/** A hungry citizen eats at home rather than at the nearest tavern when home is this many tiles closer. */
+const MEAL_HOME_MARGIN = 6;
 /** A shelter counts as won when this unit gets there at least this many seconds before the monster. */
 const SHELTER_LEAD_SECONDS = 0.5;
 /** Healthy citizens keep at least this gap (tiles) from infected ones (plague spreads within 1.8). */
@@ -3050,28 +3052,26 @@ export class Entity {
                     ? raw : (this._nearestWalkable(ai, raw.x, raw.y, 3) || raw);
             }
         } else if (reason === 'quarantine') {
-            dest = village.buildings.find((b) =>
-                b.constructed && !b.ruined &&
-                (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY || b.type === BuildingType.TEMPLE)
-            ) || null;
+            dest = this._nearestBuilding(village, (b) =>
+                b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY || b.type === BuildingType.TEMPLE);
             if (!dest) spot = this._quarantineSpot(ai, village);
         } else if (this.hp < this.maxHp * 0.65) {
-            dest = village.buildings.find((b) =>
-                b.constructed && !b.ruined &&
+            dest = this._nearestBuilding(village, (b) =>
                 (b.type === BuildingType.HOSPITAL || b.type === BuildingType.APOTHECARY || b.type === BuildingType.HEALING_SANCTUARY) &&
-                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
-            );
+                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3));
         }
+        const home = !dest && !spot && this.homeBuildingId !== null
+            ? village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined) : null;
         if (!dest && this.hunger > 55) {
-            dest = village.buildings.find((b) =>
-                b.constructed && !b.ruined &&
+            // The nearest tavern / bakery / granary, not the first one built (a meal is served from the
+            // village pantry wherever it is eaten: walking across a grown city to the oldest tavern
+            // left citizens starving on the way). Home instead when it is much closer.
+            const hall = this._nearestBuilding(village, (b) =>
                 (b.type === BuildingType.TAVERN || b.type === BuildingType.BAKERY || b.type === BuildingType.GRANARY) &&
-                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3)
-            );
+                !this._isSpotCrowded(ai, buildingCenter(b).x, buildingCenter(b).y, 3));
+            if (hall && !(home && distToBuilding(this.x, this.y, home) + MEAL_HOME_MARGIN < distToBuilding(this.x, this.y, hall))) dest = hall;
         }
-        if (!dest && !spot && this.homeBuildingId !== null) {
-            dest = village.buildings.find((b) => b.id === this.homeBuildingId && b.constructed && !b.ruined);
-        }
+        if (!dest && !spot && home) dest = home;
         // No usable house/tavern/hospital: rest beside the Town Hall. The point is measured against the
         // spot a person can actually stand on (footprints are blocked), and always lies on the map.
         if (!dest && !spot) dest = village.buildings.find((b) => b.type === BuildingType.TOWN_HALL && !b.ruined) || null;
@@ -3120,6 +3120,21 @@ export class Entity {
         } else {
             this._moveToward(dt, ai, hx, hy);
         }
+    }
+
+    /** Nearest constructed, standing building of `village` that passes `pred` (null if none). */
+    _nearestBuilding(village, pred) {
+        let best = null;
+        let bestD = Infinity;
+        for (const b of village.buildings) {
+            if (!b.constructed || b.ruined || !pred(b)) continue;
+            const d = distToBuilding(this.x, this.y, b);
+            if (d < bestD) {
+                bestD = d;
+                best = b;
+            }
+        }
+        return best;
     }
 
     /** Walkable, on-map stand point for resting at `dest` (or around the village centre without one). */
