@@ -19,7 +19,7 @@
 import { SYNTH_SR, INSTRUMENTS, renderGen } from './musicSynth.js';
 import {
     Composer, SceneSelector, SCENES, LAYER_MIX, planStinger, STINGER_EVENTS, PULSE_EVENTS, GLOBAL_STINGERS,
-    STINGER_PRIORITY, STINGER_KINDS, arrange, sceneFamily,
+    STINGER_PRIORITY, STINGER_KINDS, arrangeCandidates, sceneFamily,
 } from './musicComposer.js';
 
 const TICK_MS = 25;
@@ -30,9 +30,11 @@ const SLICE_MS = 3.5; // longest render slice per idle callback
 export const LOUD_TARGET = 0.2;
 const MAX_VOICES = 72;
 const URGENT = new Set(['battle', 'cataclysm', 'title']);
-const STINGER_GAP = 14; // s between any two stingers (a stronger one may cut in)
-const STINGER_SAME_GAP = 40; // s between two of one kind
+const STINGER_GAP = 45; // s between any two stingers (a stronger one may cut in): big moments stay rare
+const STINGER_SAME_GAP = 90; // s between two of one kind
 const PULSE_HALF_LIFE = 30; // s
+const ARM_WAIT_BARS = 3; // a calm scene change waits at most this many extra bars for its samples
+const AUDIBLE = 0.02; // music bus gain below this counts as muted
 
 /** Attack of a note: the instrument's, shortened for short notes (string ostinati, staccato). */
 export const noteAttack = (attack, durSec) => Math.min(attack, Math.max(0.005, durSec * 0.35));
@@ -69,7 +71,7 @@ export class SampleBank {
         for (const root of def.roots) {
             for (let rr = 0; rr < (def.rr ?? 1); rr++) {
                 const k = `${id}:${root}:${rr}`;
-                if (this.ready.has(k)) continue;
+                if (this.ready.has(k) || this.job?.key === k) continue;
                 const p = this.queued.get(k);
                 if (p === undefined || prio < p) this.queued.set(k, prio + (rr ? 0.5 : 0));
             }
@@ -196,7 +198,11 @@ export class MusicDirector {
         this.armed = null; // next { scene, composer, deck } waiting for the bar line
         this.nextBarTime = 0;
         this.lastBar = null;
-        this._upcoming = []; // deck notes not started yet (an urgent cut cancels them)
+        this._live = []; // deck notes still sounding or scheduled: { src, g, t0, end, deck }
+        this._stingerVoices = []; // notes of the stinger now playing (a stronger one cuts them)
+        this._stingerEnd = 0; // audio time the current stinger ends
+        this._armWait = 0;
+        this._prefetchKeys = new Set();
         this.voiceEnds = [];
         this.waitUntil = 0;
         this.state = { era: 1, race: 'wild' };
@@ -209,7 +215,6 @@ export class MusicDirector {
         this._idleHandle = null;
         this._duckTimer = 0;
         this._sfxLevel = 0;
-        this._prefetched = new Set();
         this.log = [];
     }
 
@@ -425,21 +430,28 @@ export class MusicDirector {
         this._kickIdle();
     }
 
-    /** Background prefetch: the likely next palettes (urgent scenes, stingers) for the current era. */
-    _prefetch() {
-        const { era, race } = this._context();
+    /**
+     * Background prefetch for an era / race: every instrument a song or scene of that palette may
+     * pick (arrangeCandidates), then the stinger instruments. Runs again whenever the palette in use
+     * or the game's palette changes (title -> game, a new era in view, another race).
+     */
+    _prefetch(era, race) {
         const key = `${era}:${race}`;
-        if (this._prefetched.has(key)) return;
-        this._prefetched.add(key);
-        const r = () => 0.5;
-        for (const scene of ['battle', 'tension', 'night', 'day']) {
-            const a = arrange(scene, era, race, r);
-            for (const id of [a.pad, a.bass, a.lead, a.arp, a.kit.low, a.kit.mid, a.kit.high]) if (id) this.bank.request(id, 4);
-        }
+        if (this._prefetchKeys.has(key)) return;
+        this._prefetchKeys.add(key);
+        const { core, extra } = arrangeCandidates(era, race);
+        for (const id of core) this.bank.request(id, 4);
         for (const kind of STINGER_KINDS) {
-            for (const ev of planStinger(kind, { era }, r).events) this.bank.request(ev.inst, 5);
+            for (const ev of planStinger(kind, { era }, () => 0.5).events) this.bank.request(ev.inst, 4.5);
         }
+        for (const id of extra) this.bank.request(id, 5);
         this._kickIdle();
+    }
+
+    /** True when a composer's core instruments (pad, bass, lead) are rendered. */
+    _ready(composer) {
+        const a = composer.song.arr;
+        return this.bank.has(a.pad) && this.bank.has(a.bass) && this.bank.has(a.lead);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -471,10 +483,26 @@ export class MusicDirector {
         const pulse = PULSE_EVENTS[entry.textKey];
         const kind = STINGER_EVENTS[entry.textKey];
         if (!pulse && !kind) return false;
-        const near = isNear(entry, view);
-        if (pulse && near) for (const [k, v] of Object.entries(pulse)) this.pulses[k] = Math.min(1, this.pulses[k] + v);
+        const near = this._eventNear(entry, view);
+        // a pulse is how strongly one event calls for its scene: frequent small events (weddings,
+        // successions: years pass in seconds) must not stack up into a scene of their own
+        if (pulse && near) for (const [k, v] of Object.entries(pulse)) this.pulses[k] = Math.max(this.pulses[k], v);
         if (kind && (near || GLOBAL_STINGERS.includes(kind))) return this.stinger(kind);
         return false;
+    }
+
+    /**
+     * Is a world event in or near the view? Placed events go by their tile. Many are logged without
+     * one (festivals, marriages, coups, successions, peace and war between realms): those count when
+     * their text names a village or realm near the view (MusicStateTracker.nearNames), or by the
+     * "(x,y)" tile a god power writes. Anything else unplaced is not near.
+     */
+    _eventNear(entry, view) {
+        if (Number.isFinite(entry.x) && Number.isFinite(entry.y)) return isNear(entry.x, entry.y, view);
+        const text = typeof entry.payload === 'string' ? entry.payload : '';
+        const at = /^\((-?\d+),\s*(-?\d+)\)$/.exec(text);
+        if (at) return isNear(Number(at[1]), Number(at[2]), view);
+        return mentionsAny(text, this.state.nearNames);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -491,7 +519,6 @@ export class MusicDirector {
             const a = this.active.composer.song.arr;
             if (!(this.bank.has(a.pad) && this.bank.has(a.bass)) && now() < this.waitUntil) return;
             this.nextBarTime = t + 0.1;
-            this._prefetch();
         }
         // woken late (tab hidden, main thread stalled): skip ahead instead of a burst
         if (this.nextBarTime < t - 0.25) this.nextBarTime = t + 0.08;
@@ -525,11 +552,12 @@ export class MusicDirector {
     _planBar(t) {
         const want = this.selector.scene;
         const nowT = this.engine.ctx.currentTime;
-        if (this._upcoming.length) this._upcoming = this._upcoming.filter((u) => u.t0 >= nowT);
+        if (this._live.length) this._live = this._live.filter((u) => u.end > nowT);
         let fillOpts = null;
         if (this.armed && this.armed.scene !== want && URGENT.has(want)) this.armed = null; // overtaken
         if (this.armed) {
-            this._swapTo(this.armed, t, 3);
+            // the old scene plays on (a bar at a time) until the new band is rendered, then swaps
+            if (this._ready(this.armed.composer) || ++this._armWait > ARM_WAIT_BARS) this._swapTo(this.armed, t, 3);
         } else if (want !== this.active.scene) {
             const comp = this._newComposer(want, this.active.composer.key ? { ...this.active.composer.key } : null);
             const next = { scene: want, composer: comp, deck: this.decks[this.decks[0] === this.active.deck ? 1 : 0] };
@@ -541,6 +569,7 @@ export class MusicDirector {
             } else {
                 // one more bar of the old scene, with a fill and a tempo glide toward the new one
                 this.armed = next;
+                this._armWait = 0;
                 fillOpts = { fill: true, bpm: Math.round((this.active.composer.bpm + comp.bpm) / 2) };
             }
         }
@@ -548,6 +577,9 @@ export class MusicDirector {
         const comp = act.composer;
         const ctxv = this._context(act.scene);
         comp.setContext({ era: ctxv.era, race: ctxv.race });
+        this._prefetch(ctxv.era, ctxv.race);
+        const game = this._ctxOverride ?? this.state;
+        this._prefetch(game.era ?? 1, game.race ?? 'wild');
         const { bias, cap } = this._intensityFromState();
         comp.setIntensity(bias, cap, this._intensityOverride);
         const songBefore = comp.song;
@@ -565,19 +597,23 @@ export class MusicDirector {
 
     /** Cancels the notes of `deck` that would start at or after `t` (sustained notes just fade). */
     _cancelFrom(deck, t) {
-        for (const u of this._upcoming) {
-            if (u.deck !== deck || u.t0 < t - 0.002) continue;
-            try {
-                u.src.stop(0);
-            } catch {
-                // already stopped
-            }
+        for (const u of this._live) if (u.deck === deck && u.t0 >= t - 0.002) stopVoice(u, 0);
+    }
+
+    /** Silences every note of `deck` from `t` on: unstarted ones never play, sounding ones fade fast. */
+    _silenceDeck(deck, t) {
+        for (const u of this._live) {
+            if (u.deck !== deck) continue;
+            if (u.t0 >= t - 0.002) stopVoice(u, 0);
+            else fadeVoice(u, t);
         }
     }
 
     _swapTo(next, t, fadeSec) {
         const old = this.active;
         this.armed = null;
+        // the deck coming in may still carry a scene that was fading out (two quick cuts): drop it
+        if (!old || old.deck !== next.deck) this._silenceDeck(next.deck, t);
         if (old && old.deck !== next.deck) this._fadeDeck(old.deck, 0, t, fadeSec);
         this._fadeDeck(next.deck, 1, t, fadeSec * 0.8);
         this.active = next;
@@ -605,20 +641,23 @@ export class MusicDirector {
         a.length = w;
     }
 
-    /** One note: a pitched sample through an envelope into its layer bus. */
+    /**
+     * One note: a pitched sample through an envelope into its layer bus (or `dest`). Returns the
+     * voice { src, g, t0, end, deck } or null when it could not play.
+     */
     _note(ev, barT, beatSec, deck, dest = null) {
         const def = INSTRUMENTS[ev.inst];
-        if (!def) return;
+        if (!def) return null;
         const rr = def.rr ? Math.floor(Math.random() * def.rr) : 0;
         const smp = this.bank.get(ev.inst, ev.midi, rr);
         if (!smp) {
             this.bank.request(ev.inst, 1);
             this._kickIdle();
-            return;
+            return null;
         }
         const layer = ev.layer;
         const low = layer === 'pad2' || layer === 'drone' || layer === 'counter' || layer === 'fx';
-        if (this.voiceEnds.length >= MAX_VOICES - (low ? 16 : 0)) return;
+        if (this.voiceEnds.length >= MAX_VOICES - (low ? 16 : 0)) return null;
         const ctx = this.engine.ctx;
         const mix = LAYER_MIX[layer] ?? LAYER_MIX.lead;
         const out = dest ?? deck.layers[layer] ?? deck.layers.lead;
@@ -669,7 +708,8 @@ export class MusicDirector {
         last.connect(out);
         src.start(t0);
         src.stop(end + 0.02);
-        if (deck) this._upcoming.push({ src, t0, deck });
+        const voice = { src, g, t0, end, deck };
+        if (deck) this._live.push(voice);
         src.onended = () => {
             try {
                 last.disconnect();
@@ -679,6 +719,7 @@ export class MusicDirector {
             }
         };
         this.voiceEnds.push(end);
+        return voice;
     }
 
     /** A reverse-cymbal swell into the bar line where a scene changes (when the era has one). */
@@ -729,12 +770,18 @@ export class MusicDirector {
             if (sec - (this._lastKind.get(kind) ?? -Infinity) < STINGER_SAME_GAP) return false;
         }
         if (!ctx || ctx.state !== 'running' || !this.nodes || !this.timer || this.engine.bgmMuted) return false;
+        // music slider at zero: an unheard stinger must not take the moment from the SFX
+        if ((this.engine.busGains?.().music ?? 1) < AUDIBLE) return false;
         if (!opts.force && (this.active?.scene === 'title' || this.state.title)) return false; // the world behind the title
         const key = this.active?.composer?.key ?? null;
         const era = this._context().era ?? 3;
         const plan = planStinger(kind, { key, era }, Math.random);
+        // its tune must be ready: else the score would duck for a phrase with no melody in it
         for (const ev of plan.events) this.bank.request(ev.inst, 0.5);
         this._kickIdle();
+        if (!this.bank.has(stingerLead(plan))) return false;
+        // one tune per moment: a fanfare SFX already sounding for it keeps it (AudioEngine arbiter)
+        if (this.engine.claimTuneForStinger && !this.engine.claimTuneForStinger()) return false;
         // land on the next beat of the score when it is close, else right away
         let t = ctx.currentTime + 0.06;
         if (this.lastBar) {
@@ -746,6 +793,8 @@ export class MusicDirector {
         const beatSec = 60 / plan.bpm;
         const dur = plan.beats * beatSec;
         const n = this.nodes;
+        // a stronger stinger cuts the one still sounding
+        if (this._stingerEnd > ctx.currentTime) for (const v of this._stingerVoices) fadeVoice(v, ctx.currentTime);
         const tDuck = Math.max(ctx.currentTime, t - 0.15);
         for (const p of [n.stDuck.gain, n.wetDuck.gain]) {
             if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(tDuck);
@@ -753,7 +802,12 @@ export class MusicDirector {
             p.setTargetAtTime(0.28, tDuck, 0.08);
             p.setTargetAtTime(1, t + dur * 0.85, 0.9);
         }
-        for (const ev of plan.events) this._note(ev, t, beatSec, null, n.stinger);
+        this._stingerVoices = [];
+        for (const ev of plan.events) {
+            const v = this._note(ev, t, beatSec, null, n.stinger);
+            if (v) this._stingerVoices.push(v);
+        }
+        this._stingerEnd = t + dur;
         this._lastStinger = { t: sec, kind, prio };
         this._lastKind.set(kind, sec);
         this._log(`stinger ${kind}`);
@@ -806,13 +860,66 @@ export class MusicDirector {
     }
 }
 
-/** True when a world event (tile coords) is in or near the listener view; events without a place count. */
-function isNear(entry, view) {
-    if (!view || !Number.isFinite(entry.x) || !Number.isFinite(entry.y)) return true;
+/** True when tile (tx, ty) is in or near the listener view (no view yet: near). */
+function isNear(tx, ty, view) {
+    if (!view) return true;
     const ts = view.tileSize ?? 16;
-    const dx = Math.abs((entry.x + 0.5) * ts - view.x);
-    const dy = Math.abs((entry.y + 0.5) * ts - view.y);
+    const dx = Math.abs((tx + 0.5) * ts - view.x);
+    const dy = Math.abs((ty + 0.5) * ts - view.y);
     return dx <= view.halfW * 1.6 && dy <= view.halfH * 1.6;
+}
+
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/** True when `text` names one of `names` as a whole word (village / realm names in an event text). */
+function mentionsAny(text, names) {
+    if (!text || !names) return false;
+    for (const name of names) {
+        if (!name || name.length < 2) continue;
+        let i = text.indexOf(name);
+        while (i >= 0) {
+            const before = i > 0 ? text[i - 1] : '';
+            const after = text[i + name.length] ?? '';
+            if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
+            i = text.indexOf(name, i + 1);
+        }
+    }
+    return false;
+}
+
+/** The instrument carrying a stinger's tune: its most used pitched, non-drum instrument. */
+function stingerLead(plan) {
+    const count = new Map();
+    for (const ev of plan.events) {
+        const def = INSTRUMENTS[ev.inst];
+        if (!def || def.kind !== 'pitched' || def.family === 'drum') continue;
+        count.set(ev.inst, (count.get(ev.inst) ?? 0) + 1);
+    }
+    let best = plan.events[0]?.inst ?? null;
+    let n = 0;
+    for (const [id, c] of count) if (c > n) [best, n] = [id, c];
+    return best;
+}
+
+/** Stops a voice at audio time `t` (0: now; a voice not started yet never sounds). */
+function stopVoice(v, t) {
+    try {
+        v.src.stop(t);
+    } catch {
+        // already stopped
+    }
+}
+
+/** Fades a sounding voice out over ~40 ms from `t`, then stops it. */
+function fadeVoice(v, t) {
+    const p = v.g.gain;
+    if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t);
+    else {
+        p.cancelScheduledValues(t);
+        p.setValueAtTime(p.value, t);
+    }
+    p.linearRampToValueAtTime(0, t + 0.04);
+    stopVoice(v, t + 0.06);
 }
 
 export { sceneFamily };

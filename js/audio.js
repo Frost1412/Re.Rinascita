@@ -84,8 +84,21 @@ export class VoiceBudget {
  * every logEvent site), so nothing plays twice. global: heard everywhere, unpanned; floor: minimum
  * gain when off-screen.
  */
-/** Cues that are themselves a melody: skipped when the music already played a stinger for the event. */
-export const MUSICAL_CUES = new Set(['playEraAscension', 'playTechUp', 'playCoronation', 'playPeaceTreaty']);
+/**
+ * SFX that are tunes in a fixed key (SFX_ROUTE keys). One of these and a music stinger (a phrase in the
+ * score's key) at the same moment would clash, so the AudioEngine tune arbiter lets only one play:
+ * - a stinger first: a fanfare within TUNE_WINDOW_MS is skipped;
+ * - a fanfare first, a stinger within TUNE_TAKEOVER_MS (the same call stack: the sim plays the
+ *   fanfare and logs the event in one go, before the fanfare has made a sound): the fanfare is
+ *   stopped and the stinger plays, since it is in key with the music and ducks it;
+ * - a fanfare first, a stinger later in the window: the fanfare is already heard, the stinger is
+ *   skipped (cutting a sound the player has started to hear would be worse than either).
+ * A fanfare or stinger that cannot be heard (its bus at zero) never takes the moment.
+ */
+export const FANFARE_SFX = new Set(['era', 'techUp', 'coronation', 'peace', 'funeral', 'village', 'warhorn']);
+export const TUNE_WINDOW_MS = 300;
+export const TUNE_TAKEOVER_MS = 40;
+const AUDIBLE_BUS = 0.02;
 
 export const EVENT_CUES = Object.freeze({
     'event.age': { cue: 'playEraAscension', global: true },
@@ -153,6 +166,7 @@ export class AudioEngine {
         this.ambience = new AmbienceBeds(this);
 
         this._lastPlay = new Map();
+        this._tune = { at: -Infinity, by: null, src: null, voice: null }; // last tune (FANFARE_SFX)
         this._pos = null;
         this._posBuf = { x: 0, y: 0, opts: null, t: 0 };
         this._voice = null;
@@ -394,12 +408,10 @@ export class AudioEngine {
 
     /** Plays the cue of a world event (World.logEvent hook). Returns true when a cue was attempted. */
     onWorldEvent(entry) {
-        const stung = this.music.onWorldEvent(entry, this.view); // score: scene pulses + stingers (music bus)
+        this.music.onWorldEvent(entry, this.view); // score: scene pulses + stingers (music bus)
         const c = entry ? EVENT_CUES[entry.textKey] : null;
         if (!c || typeof this[c.cue] !== 'function') return false;
-        // A fanfare-like cue and a music stinger for the same moment would play two tunes at once:
-        // when the score took the moment, it carries it alone.
-        if (stung && MUSICAL_CUES.has(c.cue)) return true;
+        // a fanfare cue right after a stinger for this moment is dropped by the tune arbiter (_sfx)
         if (!c.global && Number.isFinite(entry.x) && Number.isFinite(entry.y)) {
             this.atTile(entry.x, entry.y, c.floor ? { floor: c.floor } : null);
         } else if (!c.global) {
@@ -476,6 +488,11 @@ export class AudioEngine {
             return false;
         }
         const info = SFX_CUES[id];
+        const fanfare = FANFARE_SFX.has(route);
+        if (fanfare && this._tune.by === 'stinger' && nowMs() - this._tune.at < TUNE_WINDOW_MS) {
+            this._pos = null; // the score's stinger carries this moment
+            return false;
+        }
         if (!this._canPlay(route, r.gap, r, info.dur)) return false;
         const buf = this.sfx.pick(id);
         if (!buf) {
@@ -489,6 +506,28 @@ export class AudioEngine {
         this._voice.gain.value *= info.mix * gain; // buffers are normalised hot; mix sets the in-game level
         src.connect(this._voice);
         src.start(this.ctx.currentTime);
+        if (fanfare && this.busGains().sfx >= AUDIBLE_BUS) this._tune = { at: nowMs(), by: 'sfx', src, voice: this._voice };
+        return true;
+    }
+
+    /**
+     * Tune arbiter (see FANFARE_SFX), asked by the music director right before a stinger plays.
+     * Returns false when a fanfare already heard owns this moment; stops a fanfare started in the
+     * same breath (not audible yet) and returns true otherwise, recording the stinger.
+     */
+    claimTuneForStinger() {
+        const t = nowMs();
+        const last = this._tune;
+        if (last.by === 'sfx' && t - last.at < TUNE_WINDOW_MS) {
+            if (t - last.at > TUNE_TAKEOVER_MS) return false;
+            try {
+                last.src.stop();
+                last.voice.disconnect();
+            } catch {
+                // already ended
+            }
+        }
+        this._tune = { at: t, by: 'stinger', src: null, voice: null };
         return true;
     }
 

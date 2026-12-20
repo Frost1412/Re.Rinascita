@@ -1,6 +1,7 @@
 // Adaptive score (js/musicComposer.js, js/musicSynth.js, js/musicState.js, js/audioMusic.js):
 // planning for every scene x era x race, key / mode, progressions, phrase structure, voice leading,
-// determinism, scene hysteresis, stingers, instrument renders and the game-state sampler.
+// determinism, scene hysteresis, stingers, instrument renders, the game-state sampler, and the director
+// driven through a fake AudioContext (scene changes, stingers, the SFX / stinger tune arbiter).
 // Registered from runTests.mjs.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -12,7 +13,7 @@ import {
 import { INSTRUMENTS, renderSync, sampleKeys, SYNTH_SR } from '../js/musicSynth.js';
 import { MusicStateTracker, dawnFactor } from '../js/musicState.js';
 import { MusicDirector } from '../js/audioMusic.js';
-import { AudioEngine } from '../js/audio.js';
+import { AudioEngine, TUNE_TAKEOVER_MS } from '../js/audio.js';
 import { World } from '../js/world.js';
 import { TileType } from '../js/config.js';
 
@@ -20,6 +21,77 @@ import { TileType } from '../js/config.js';
 function lcg(seed = 7) {
     let s = seed >>> 0;
     return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+}
+
+/** A Web Audio stand-in with a hand-driven clock: enough for MusicDirector and AudioEngine._sfx. */
+function fakeAudioContext() {
+    const ctx = { currentTime: 0, sampleRate: 48000, state: 'running', destination: { connect() {} }, sources: [] };
+    const param = (v) => ({
+        value: v,
+        events: [],
+        setValueAtTime(x, t) { this.events.push(['set', x, t]); },
+        linearRampToValueAtTime(x, t) { this.events.push(['ramp', x, t]); },
+        exponentialRampToValueAtTime(x, t) { this.events.push(['exp', x, t]); },
+        setTargetAtTime(x, t, c) { this.events.push(['target', x, t, c]); },
+        cancelScheduledValues(t) { this.events.push(['cancel', t]); },
+        cancelAndHoldAtTime(t) { this.events.push(['hold', t]); },
+    });
+    const node = (extra = {}) => ({ connect: (n) => n, disconnect() {}, ...extra });
+    Object.assign(ctx, {
+        createGain: () => node({ gain: param(1) }),
+        createStereoPanner: () => node({ pan: param(0) }),
+        createDelay: () => node({ delayTime: param(0) }),
+        createConvolver: () => node({ buffer: null }),
+        createDynamicsCompressor: () => node({ threshold: param(0), knee: param(0), ratio: param(1), attack: param(0), release: param(0) }),
+        createAnalyser: () => node({ fftSize: 512, getFloatTimeDomainData(a) { a.fill(0); } }),
+        createBuffer: (ch, length, sampleRate) => {
+            const data = Array.from({ length: ch }, () => new Float32Array(length));
+            return { numberOfChannels: ch, length, sampleRate, duration: length / sampleRate, getChannelData: (c) => data[c], copyToChannel: (src, c) => data[c].set(src) };
+        },
+        createBufferSource: () => {
+            const src = node({
+                buffer: null, playbackRate: param(1), loop: false, loopStart: 0, loopEnd: 0, startAt: null, stopAt: Infinity, onended: null,
+                start(t = ctx.currentTime) { this.startAt = t; },
+                stop(t = ctx.currentTime) { this.stopAt = t; }, // the last call wins, as in Web Audio
+            });
+            ctx.sources.push(src);
+            return src;
+        },
+    });
+    return ctx;
+}
+
+/** An AudioEngine on the fake context; its director is driven by the test (no timers). */
+function fakeEngine() {
+    const a = new AudioEngine();
+    const ctx = fakeAudioContext();
+    a.ctx = ctx;
+    a.muted = false;
+    a.bgmMuted = false;
+    for (const k of ['masterGain', 'sfxBus', 'ambBus', 'musicBus', 'reverbSend']) a[k] = ctx.createGain();
+    a.sfx.ctx = ctx;
+    a.sfx.mode = 'idle';
+    a.sfx.ready = () => true;
+    a.sfx.pick = () => ctx.createBuffer(1, 32, 32000);
+    const d = a.music;
+    d._kickIdle = () => {}; // samples render when the test pumps the bank
+    return { a, ctx, d };
+}
+
+/** Renders queued samples until `cond()` (or everything when it never holds). */
+function renderUntil(d, cond = () => false) {
+    const t0 = Date.now();
+    while (!cond() && d.bank.pending > 0 && Date.now() - t0 < 60000) d.bank.pump(50);
+}
+
+/** Advances the audio clock by `sec`, ticking the scheduler every 25 ms; `each` runs after each tick. */
+function advance(ctx, d, sec, each = null) {
+    for (let t = 0; t < sec - 1e-9; t += 0.025) {
+        ctx.currentTime += 0.025;
+        d._tick();
+        if (each && each() === true) return true;
+    }
+    return false;
 }
 
 const PITCHED_LAYERS = new Set(['pad', 'pad2', 'drone', 'bass', 'arp', 'lead', 'counter']);
@@ -452,9 +524,14 @@ export default function register(test) {
         assert.doesNotThrow(() => d.update(0.25, { night: 1, era: 3, race: 'human' }));
         for (let i = 0; i < 100; i++) d.update(0.25, { night: 1, era: 3, race: 'human' });
         assert.equal(d.selector.scene, 'night');
-        assert.equal(d.onWorldEvent({ textKey: 'event.festival', x: 1, y: 1 }, { x: 24, y: 24, halfW: 200, halfH: 120, tileSize: 16 }), false);
-        assert.ok(d.pulses.festival > 0.5, 'a festival nearby pulses the festival signal');
-        assert.equal(d.onWorldEvent({ textKey: 'event.festival', x: 400, y: 400 }, { x: 24, y: 24, halfW: 200, halfH: 120, tileSize: 16 }), false);
+        // placed events by their tile (market day), unplaced ones by the names in their text
+        const view = { x: 24, y: 24, halfW: 200, halfH: 120, tileSize: 16 };
+        assert.equal(d.onWorldEvent({ textKey: 'event.marketDay', payload: 'Ashby', x: 1, y: 1 }, view), false);
+        assert.ok(d.pulses.festival > 0.3, 'a market day in view pulses the festival signal');
+        d.pulses.festival = 0;
+        d.onWorldEvent({ textKey: 'event.marketDay', payload: 'Ashby', x: 400, y: 400 }, view);
+        d.onWorldEvent({ textKey: 'event.festival', payload: 'Ashby (summer)', x: null, y: null }, view);
+        assert.equal(d.pulses.festival, 0, 'far, or unplaced and naming no town in view');
         assert.equal(d.stinger('era'), false, 'no context: nothing plays');
         assert.equal(d.stinger('bogus'), false);
         assert.doesNotThrow(() => d.start());
@@ -470,5 +547,210 @@ export default function register(test) {
         assert.equal(a.musicStinger('war'), false);
         assert.doesNotThrow(() => a.onWorldEvent({ textKey: 'event.stateFuneral', x: 0, y: 0 }));
         assert.ok(a.music.pulses.mourning > 0);
+    });
+
+    test('Music events without a tile: near only when they name a town or realm in view, or by a power\'s (x,y)', () => {
+        const d = new MusicDirector({ ctx: null, musicBus: null, bgmMuted: false });
+        const stung = [];
+        d.stinger = (k) => stung.push(k) && false;
+        d.update(0.1, { era: 3, race: 'human', nearNames: new Set(['Moonglade', 'Kingdom of Ash']) });
+        const view = { x: 100, y: 100, halfW: 300, halfH: 200, tileSize: 16 };
+        const ev = (textKey, payload) => d.onWorldEvent({ textKey, payload, x: null, y: null }, view);
+        // payload formats as logged by simulationAI.js / village.js / godPowers.js
+        ev('event.festival', 'Grimmaw (autumn)');
+        ev('event.festival', 'Moongladeville (spring)');
+        ev('event.succession', 'Grimmaw: Torus (5.1)');
+        assert.equal(d.pulses.festival, 0, 'a festival elsewhere (or a longer name) is not near');
+        assert.deepEqual(stung, [], 'nor does a far succession call a stinger');
+        ev('event.marriage', 'Zanok ♥ Koris (Moonglade)');
+        assert.ok(d.pulses.festival > 0 && d.pulses.festival < 0.1, 'a wedding in view only tints the festival signal');
+        for (let i = 0; i < 30; i++) ev('event.marriage', 'Zanok ♥ Koris (Moonglade)');
+        assert.ok(d.pulses.festival < 0.1, 'pulses do not add up: thirty weddings are not a festival');
+        ev('event.festival', 'Moonglade (autumn)');
+        assert.ok(d.pulses.festival >= 0.6, 'a festival in a town in view starts the festival scene');
+        ev('event.succession', 'Moonglade: Halra (6.2)');
+        assert.deepEqual(stung, ['coronation']);
+        ev('event.peace', 'Kingdom of Ash ↔ Kingdom of Oak');
+        assert.deepEqual(stung, ['coronation', 'peace'], 'peace between realms, one of them in view');
+        ev('event.nuke', '(90,90)');
+        assert.equal(d.pulses.cataclysm, 0, 'a nuke far away (tile in its text) is not near');
+        ev('event.nuke', '(8,7)');
+        assert.equal(d.pulses.cataclysm, 1);
+        assert.deepEqual(stung, ['coronation', 'peace', 'disaster', 'disaster'], 'disasters are heard everywhere');
+        ev('event.war', 'All Realms');
+        assert.equal(stung.length, 4, 'an unplaced event naming nothing in view is not near');
+        assert.ok(!('event.rulerDied' in STINGER_EVENTS), 'a minor ruler\'s death has no stinger (rulers change every few minutes)');
+    });
+
+    test('Music state: near names, and only mythic bosses (not ambient sea serpents) mean cataclysm', () => {
+        const w = new World(60, 30, 16);
+        for (let y = 0; y < 30; y++) for (let x = 0; x < 60; x++) w.getTile(x, y).type = TileType.DEEP_WATER;
+        const tr = new MusicStateTracker();
+        const view = { left: 0, top: 0, right: 320, bottom: 320 };
+        const town = (name, kingdomName, x, y) => ({ name, kingdomName, race: 'human', centerX: x, centerY: y, techLevel: 2, population: 9, isAtWar: () => false, stability: 70, resources: { food: 99 } });
+        const ai = { villages: [town('Moonglade', 'Kingdom of Ash', 5, 5), town('Farhold', 'Kingdom of Oak', 58, 28)], entities: [] };
+        const beast = (race) => ({ race, x: 8, y: 8, raceDef: { isCivilized: false }, isAlive: () => true, attackCooldown: 0 });
+        ai.entities = [beast('sea_serpent'), beast('sea_serpent'), beast('reef_shark')];
+        let s = tr.update(w, ai, view, { elapsed: 1 });
+        assert.deepEqual([...s.nearNames].sort(), ['Kingdom of Ash', 'Moonglade']);
+        assert.equal(s.cataclysm, 0, 'ambient ocean fauna is not a cataclysm');
+        ai.entities.push(beast('kraken'));
+        assert.equal(tr.update(w, ai, view, { elapsed: 2 }).cataclysm, 0.8);
+        ai.villages.length = 0;
+        assert.equal(tr.update(w, ai, view, { elapsed: 3 }).nearNames.size, 0, 'names are refreshed every sample');
+    });
+
+    test('Music director on a fake AudioContext: bars, calm change with fill bar, urgent cut on the beat, quick double cut', () => {
+        const { ctx, d } = fakeEngine();
+        const state = { era: 3, race: 'human' };
+        d.forceScene('day');
+        d.update(0.1, state);
+        d.start();
+        clearInterval(d.timer);
+        d.timer = 1; // the test drives the scheduler
+        renderUntil(d, () => d._ready(d.active.composer));
+        advance(ctx, d, 4);
+        assert.equal(d.active.scene, 'day');
+        const playing = ctx.sources.filter((s) => s.startAt !== null && s.stopAt > s.startAt).length;
+        assert.ok(playing >= 4, `notes scheduled: ${playing}`);
+        assert.ok(d.lastBar && d.nextBarTime > ctx.currentTime, 'the next bar is planned ahead');
+
+        // calm change: one fill bar of the old scene (tempo glide), then the swap on a bar line
+        d.forceScene('night');
+        d.update(0.1, state);
+        let armedSeen = false;
+        const swapped = advance(ctx, d, 30, () => {
+            if (d.armed) {
+                armedSeen = true;
+                renderUntil(d, () => d._ready(d.armed.composer));
+            }
+            return d.active.scene === 'night';
+        });
+        assert.ok(swapped && armedSeen, 'night armed, then swapped in');
+        assert.ok(Math.abs(d.lastBar.t - ctx.currentTime) < 0.35, 'the swap is planned on a bar line just ahead');
+        const nightDeck = d.active.deck;
+        renderUntil(d, () => d._ready(d.active.composer));
+        advance(ctx, d, 3);
+        const beat = d.lastBar.beatSec;
+        const nightVoices = d._live.filter((v) => v.deck === nightDeck);
+        assert.ok(nightVoices.length > 0);
+
+        // urgent change: battle cuts in on the next beat; night notes after the cut never sound
+        d.forceScene('battle');
+        d.update(0.1, state);
+        const asked = ctx.currentTime;
+        advance(ctx, d, 6, () => d.active.scene === 'battle');
+        const cut = d.lastBar.t;
+        assert.equal(d.active.scene, 'battle');
+        assert.ok(cut - asked <= beat + 0.4, `cut ${(cut - asked).toFixed(2)} s after the request (beat ${beat.toFixed(2)} s)`);
+        for (const v of nightVoices) if (v.t0 >= cut + 0.002) assert.ok(v.src.stopAt <= v.t0, 'a cancelled night note never starts');
+
+        // a second urgent cut within a second reuses the night deck: its old notes must not come back up
+        advance(ctx, d, 0.5);
+        d.forceScene('cataclysm');
+        d.update(0.1, state);
+        advance(ctx, d, 4, () => d.active.scene === 'cataclysm');
+        assert.equal(d.active.scene, 'cataclysm');
+        assert.equal(d.active.deck, nightDeck, 'decks alternate');
+        const cut2 = d.lastBar.t;
+        for (const v of nightVoices) assert.ok(v.src.stopAt <= Math.max(v.t0, cut2 + 0.1), 'every night voice is stopped by the second cut');
+        d.stop();
+    });
+
+    test('Music stingers on a fake AudioContext: ready gate, muted music, stronger cuts weaker, tune arbiter both ways', () => {
+        const { a, ctx, d } = fakeEngine();
+        d.forceScene('day');
+        d.update(0.1, { era: 3, race: 'human' });
+        d.start();
+        clearInterval(d.timer);
+        d.timer = 1;
+        renderUntil(d, () => d._ready(d.active.composer));
+        advance(ctx, d, 1);
+        const reset = () => {
+            d._lastStinger = { t: -Infinity, kind: null, prio: 0 };
+            d._lastKind.clear();
+            a._tune = { at: -Infinity, by: null, src: null, voice: null };
+            a._lastPlay.clear();
+        };
+        // the tune must be rendered: no silent, score-ducking stinger
+        const has = d.bank.has.bind(d.bank);
+        d.bank.has = () => false;
+        assert.equal(d.stinger('war'), false, 'not rendered yet: no stinger');
+        d.bank.has = has;
+        assert.ok(d.bank.pending > 0, 'its instruments are queued');
+        renderUntil(d);
+        assert.equal(d.stinger('war'), true);
+        const duck = d.nodes.stDuck.gain.events.find((e) => e[0] === 'target' && e[1] === 0.28);
+        assert.ok(duck, 'the score ducks under the stinger');
+
+        // a stronger stinger cuts the one still sounding
+        reset();
+        assert.equal(d.stinger('era'), true);
+        const eraVoices = [...d._stingerVoices];
+        assert.ok(eraVoices.length > 3);
+        advance(ctx, d, 1);
+        assert.equal(d.stinger('founded'), false, 'a weaker one waits');
+        assert.equal(d.stinger('age'), true, 'a stronger one cuts in');
+        const at = ctx.currentTime;
+        for (const v of eraVoices) assert.ok(v.src.stopAt <= Math.max(v.t0, at + 0.1), 'the era stinger is faded out');
+
+        // arbiter, stinger first: the fanfare SFX of the same moment is dropped
+        reset();
+        assert.equal(d.stinger('peace'), true);
+        assert.equal(a._sfx('peace'), false, 'no fixed-key fanfare over the stinger');
+        assert.equal(a._sfx('coins'), true, 'plain SFX are untouched');
+
+        // fanfare first, in the same breath (the sim plays it, then logs the event): the stinger takes over
+        reset();
+        assert.equal(a._sfx('peace'), true);
+        const fanfare = ctx.sources[ctx.sources.length - 1];
+        const peace = { textKey: 'event.peaceWhite', payload: 'Kingdom of Ash ↔ Kingdom of Oak', x: null, y: null };
+        a.onWorldEvent(peace);
+        assert.equal(a._tune.by, 'sfx', 'realms far away: no stinger, the fanfare stays');
+        d.update(0.1, { era: 3, race: 'human', nearNames: new Set(['Kingdom of Oak']) });
+        a.onWorldEvent(peace);
+        assert.equal(a._tune.by, 'stinger');
+        assert.ok(fanfare.stopAt <= fanfare.startAt, 'the unheard fanfare is stopped before it sounds');
+
+        // fanfare already heard: the stinger is skipped and the fanfare plays on
+        reset();
+        assert.equal(a._sfx('village'), true);
+        const heard = ctx.sources[ctx.sources.length - 1];
+        a._tune.at -= TUNE_TAKEOVER_MS + 60;
+        assert.equal(d.stinger('founded'), false);
+        assert.equal(heard.stopAt, Infinity);
+
+        // silent buses never take the moment: SFX at zero lets the stinger play...
+        reset();
+        a.setVolume('sfx', 0);
+        assert.equal(a._sfx('peace'), true);
+        assert.equal(d.stinger('peace'), true);
+        a.setVolume('sfx', 1);
+        // ...and music at zero (not muted) plays no stinger, so the fanfare carries the moment
+        reset();
+        a.setVolume('music', 0);
+        assert.equal(d.stinger('peace'), false);
+        assert.equal(a._sfx('peace'), true);
+        a.setVolume('music', 0.8);
+        d.stop();
+    });
+
+    test('Music director prefetches the game\'s palette behind the title theme, and again for a new era', () => {
+        const { ctx, d } = fakeEngine();
+        d.forceScene('title');
+        d.update(0.1, { era: 2, race: 'orc' });
+        d.start();
+        clearInterval(d.timer);
+        d.timer = 1;
+        renderUntil(d, () => d._ready(d.active.composer));
+        advance(ctx, d, 1);
+        const fetched = (id) => d.bank.has(id) || [...d.bank.queued.keys()].some((k) => k.startsWith(`${id}:`));
+        assert.deepEqual({ ...d._context() }, { era: 4, race: 'human' }, 'the title plays its own palette');
+        assert.ok(fetched('taiko') && !fetched('synthLead'), 'T2 orc (the game behind the title) is fetched, T6 not yet');
+        d.update(0.1, { era: 6, race: 'elf' });
+        advance(ctx, d, 4);
+        assert.equal(d.active.scene, 'title');
+        assert.ok(fetched('synthLead'), 'a new era in the game is fetched while the title still plays');
+        d.stop();
     });
 }

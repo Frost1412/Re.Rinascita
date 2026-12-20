@@ -530,6 +530,35 @@ export function arrange(scene, era, race, rng = Math.random, prev = null) {
     return out;
 }
 
+/**
+ * Every instrument arrange() may pick for an era and race, in any scene: `core` (lead, arp, bass, pad
+ * and the main kit) and `extra` (counter, second pad, drone, percussion, crash, timpani). Used to
+ * render a palette ahead of time so a new song or scene never opens on missing samples.
+ */
+export function arrangeCandidates(era, race) {
+    const e = clamp(Math.round(era) || 1, 1, 6);
+    const pal = ERA_PALETTES[e];
+    const fl = RACE_FLAVORS[race] ?? RACE_FLAVORS.wild;
+    const core = new Set();
+    const extra = new Set();
+    const add = (set, list) => {
+        for (const i of list ?? []) if (i && INSTRUMENTS[i] && eraAllows(e, i)) set.add(i);
+    };
+    for (const role of ['lead', 'arp', 'bass', 'pad', 'counter', 'pad2', 'drone']) {
+        const set = ['lead', 'arp', 'bass', 'pad'].includes(role) ? core : extra;
+        add(set, pal[role]);
+        add(set, fl.prefer?.[role]);
+        for (const sc of Object.values(SCENES)) add(set, sc.color?.[role]);
+    }
+    const kit = { ...pal.kit };
+    for (const [role, inst] of Object.entries(fl.kit ?? {})) if (eraAllows(e, inst)) kit[role] = inst;
+    // battle / cataclysm (urgent, no fill bar to render in) swap the low drum to taiko up to T4
+    add(core, [kit.low, kit.mid, kit.high, e <= 4 ? 'taiko' : null]);
+    add(extra, [kit.perc, kit.crash, kit.timp, 'swell', 'taiko', eraAllows(e, 'timpani') ? 'timpani' : null]);
+    for (const i of core) extra.delete(i);
+    return { core: [...core], extra: [...extra] };
+}
+
 // =============================================================================================
 // Composer
 // =============================================================================================
@@ -1420,24 +1449,28 @@ export const STINGER_EVENTS = Object.freeze({
     'event.village': 'founded',
     'event.homeland': 'founded',
     'event.colonize': 'founded',
-    'event.rulerDied': 'funeral',
-    'event.stateFuneral': 'funeral',
+    'event.stateFuneral': 'funeral', // a great ruler only: lesser rulers die every few minutes
 });
 
 /** Stinger kinds heard from anywhere (the rest only when the event is in or near the view). */
 export const GLOBAL_STINGERS = Object.freeze(['age', 'disaster']);
 
-/** World events that push a scene signal (a pulse that decays): { signal: amount }. */
+/**
+ * World events that raise a scene signal to at least `amount` (then it decays, half-life 30 s; pulses
+ * do not add up). Scenes start at 0.6: a festival, a state funeral, a disaster in view starts one;
+ * routine life (weddings every few seconds in a big town, successions, a minor ruler's death) never
+ * does on its own.
+ */
 export const PULSE_EVENTS = Object.freeze({
-    'event.festival': { festival: 0.55 },
+    'event.festival': { festival: 0.75 },
     'event.marketDay': { festival: 0.4 },
-    'event.marriage': { festival: 0.2 },
+    'event.marriage': { festival: 0.04 },
     'event.groveSinging': { festival: 0.3 },
     'event.goldenRuler': { festival: 0.5 },
-    'event.succession': { festival: 0.3 },
+    'event.succession': { festival: 0.15 },
     'event.peace': { festival: 0.35 },
-    'event.rulerDied': { mourning: 0.5 },
-    'event.stateFuneral': { mourning: 0.8 },
+    'event.rulerDied': { mourning: 0.25 },
+    'event.stateFuneral': { mourning: 0.7 },
     'event.exodus': { mourning: 0.3 },
     'event.ruin': { mourning: 0.3 },
     'event.nuke': { cataclysm: 1 },

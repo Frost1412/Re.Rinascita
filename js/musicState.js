@@ -11,7 +11,9 @@
  *   battle                    fighters trading blows in the view
  *   mourning                  plague in the view, famine, a sharp fall of the population
  *   festival                  0 here (world events pulse it in the director)
- *   cataclysm                 a cataclysmic power just used, giants / lava / wildfire in the view
+ *   cataclysm                 a cataclysmic power just used, a mythic boss / lava / wildfire in the view
+ *   nearNames                 names of the villages and realms near the view (a Set): the director
+ *                             places world events logged without a tile by the names in their text
  *
  * Reads the simulation only; never writes to it, never draws random numbers.
  */
@@ -19,7 +21,11 @@
 import { TileType } from './config.js';
 
 const WATER = new Set([TileType.DEEP_WATER, TileType.SHALLOW_WATER]);
-const GIANTS = new Set(['crabzilla', 'dragon', 'kraken', 'hydra', 'frostwyrm', 'sea_serpent']);
+/**
+ * Mythic bosses: only the player brings these (Myths & Terrors, the Crabzilla power). Sea serpents and
+ * reef sharks are not here: the sim keeps a few alive as ambient ocean fauna.
+ */
+const GIANTS = new Set(['crabzilla', 'dragon', 'kraken', 'hydra', 'frostwyrm']);
 const GRID_X = 8;
 const GRID_Y = 5;
 const SET_SCAN_CAP = 400;
@@ -43,6 +49,7 @@ export class MusicStateTracker {
         this.state = {
             title: false, paused: false, night: 0, dawn: 0, winter: 0, water: 0,
             era: 1, race: 'wild', war: 0, battle: 0, mourning: 0, festival: 0, cataclysm: 0,
+            nearNames: new Set(),
         };
         this._pop = []; // [seconds, civilised population] history (deaths)
     }
@@ -90,6 +97,8 @@ export class MusicStateTracker {
         const padY = (bounds.bottom - bounds.top) * 0.5;
         const near = (px, py) => px >= bounds.left - padX && px <= bounds.right + padX && py >= bounds.top - padY && py <= bounds.bottom + padY;
         const villages = ai?.villages ?? [];
+        const names = s.nearNames;
+        names.clear();
         const raceW = {};
         const raceAll = {};
         let eraW = 0;
@@ -107,6 +116,8 @@ export class MusicStateTracker {
             const war = typeof v.isAtWar === 'function' ? v.isAtWar() : false;
             if (war) atWar++;
             if (!near((v.centerX + 0.5) * ts, (v.centerY + 0.5) * ts)) continue;
+            if (v.name) names.add(v.name);
+            if (v.kingdomName) names.add(v.kingdomName);
             raceW[v.race] = (raceW[v.race] ?? 0) + pop;
             eraSum += lvl * pop;
             eraW += pop;
