@@ -9,6 +9,7 @@ import { World } from '../js/world.js';
 import { AISystem } from '../js/simulationAI.js';
 import {
     Entity, EntityState, SOLDIER_RETREAT_HP, RETREAT_RECOVER_MARGIN, FIGHT_ODDS_HYSTERESIS, CHASE_FASTER_CONTACT,
+    BEAST_REGROUP_SECONDS,
 } from '../js/entity.js';
 import { RaceId } from '../js/race.js';
 import { Village } from '../js/village.js';
@@ -313,6 +314,60 @@ export default function register(test) {
                 if (hurt.state === EntityState.DEFEND) back = true;
             });
             assert.ok(back, 'recovered past the margin, it rejoins the fight');
+        });
+    });
+
+    test('NPC danger: soldiers who lose their beast regroup toward the core and take up the next one without standing down', () => {
+        withRandom(() => {
+            const { w, ai } = flatWorld();
+            const v = addVillage(ai, new Village('human', 25, 25, w), 3);
+            const soldiers = [citizen(ai, 'human', 30, 27, v, 'soldier'), citizen(ai, 'human', 31, 27, v, 'soldier'), citizen(ai, 'human', 30, 28, v, 'soldier')];
+            for (const s of soldiers) s.unitClass = 'infantry';
+            const worker = citizen(ai, 'human', 31, 28, v, 'worker');
+            const wolf = creature(ai, RaceId.DIREWOLF, 33.5, 28.5);
+            wolf.frozenTimer = 1e9;
+            ai._rebuildSpatialHash();
+            ai._updateWarfareCampaigns(1);
+            run(ai, soldiers, 2);
+            const s = soldiers.find((x) => x.state === EntityState.DEFEND && x.target?.entityId === wolf.id);
+            assert.ok(s, 'a soldier engages the direwolf');
+            // The wolf is gone (killed or vanished): the soldier stays on guard, falling back to the core.
+            wolf.hp = 0;
+            wolf.dead = true;
+            const states = [];
+            run(ai, [s], 1, () => { states.push(s.state); });
+            assert.equal(s.state, EntityState.DEFEND);
+            assert.equal(s.target?.kind, 'regroup');
+            // The next wolf of the pack is taken up from the regroup, never through idle.
+            const wolf2 = creature(ai, RaceId.DIREWOLF, s.x + 2.5, s.y + 0.5);
+            wolf2.frozenTimer = 1e9;
+            run(ai, [s], 1, () => { states.push(s.state); });
+            assert.equal(s.target?.entityId, wolf2.id, 'engages the next beast');
+            assert.ok(states.every((x) => x === EntityState.DEFEND), `no stand-down in between (${[...new Set(states)].join(',')})`);
+            // Nothing left: it falls back toward the core and stands down after BEAST_REGROUP_SECONDS.
+            wolf2.hp = 0;
+            wolf2.dead = true;
+            const core = { x: v.centerX + 0.5, y: v.centerY + 0.5 };
+            const from = d(s, core);
+            let idleAt = null;
+            run(ai, [s], BEAST_REGROUP_SECONDS + 1.5, (t) => {
+                if (idleAt == null && s.state === EntityState.IDLE) idleAt = t;
+            });
+            assert.ok(idleAt != null && idleAt >= BEAST_REGROUP_SECONDS - 0.5, `stands down after the regroup (${idleAt})`);
+            assert.ok(d(s, core) < from, 'fell back toward the core');
+            // A civilian who fought a beast just goes back to its day.
+            worker.state = EntityState.DEFEND;
+            worker.target = { kind: 'entity', entityId: wolf.id, beast: true };
+            run(ai, [worker], 0.5);
+            assert.notEqual(worker.target?.kind, 'regroup');
+            // A prowler heading back to the wild at dawn, after nobody, is let go.
+            const leaving = creature(ai, RaceId.DIREWOLF, s.x + 4, s.y);
+            leaving.frozenTimer = 1e9;
+            leaving.prowlLeaving = true;
+            s.state = EntityState.IDLE;
+            s.target = null;
+            run(ai, [s], 1);
+            assert.notEqual(s.target?.entityId, leaving.id, 'a leaving prowler is not chased');
         });
     });
 
