@@ -20,7 +20,7 @@
  * - The context is suspended while the tab is hidden.
  */
 
-import { MusicDirector } from './audioMusic.js?v=1.1';
+import { MusicDirector } from './audioMusic.js?v=2.0';
 import { AmbienceBeds, sampleView, bedTargets } from './audioAmbience.js?v=1.1';
 import { SFX_CUES } from './sfxBank.js';
 import { SfxCache } from './sfxCache.js';
