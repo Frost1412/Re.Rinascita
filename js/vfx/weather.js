@@ -259,7 +259,7 @@ export class Weather {
         // local rain cells (powers): dense, regardless of the front
         for (const c of this.cells) {
             if (!c.active) continue;
-            const k = Math.max(1, Math.round(c.r * c.r * 0.0016 * q * Math.min(1, c.life * 2)));
+            const k = Math.max(1, Math.round(c.r * c.r * 0.0036 * q * Math.min(1, c.life * 2)));
             for (let i = 0; i < k; i++) {
                 const a = Math.random() * 6.283;
                 const rr = Math.sqrt(Math.random()) * c.r;
@@ -374,7 +374,7 @@ export class Weather {
             if (!s) continue;
             const w = c.r * 3.2;
             const h = c.r * 1.6;
-            ctx.globalAlpha = Math.min(1, c.life) * (c.acid ? 0.3 : 0.26);
+            ctx.globalAlpha = Math.min(1, c.life) * (c.acid ? 0.36 : 0.32);
             ctx.drawImage(s, snap(c.x - w / 2), snap(c.y - h / 2), w, h);
         }
         ctx.globalAlpha = 1;
@@ -404,37 +404,49 @@ export class Weather {
     render(ctx, atlas, l, t, r, b) {
         const d = this.drops;
         if (this.n > 0) {
-            // rain: slanted 3-segment streaks
-            let last = -1;
-            for (let i = 0; i < this.n; i++) {
-                const o = i * DSTRIDE;
-                const kind = d[o + 5];
-                const x = d[o];
-                const y = d[o + 1];
-                if (x < l - 4 || x > r + 4 || y < t - 12 || y > b + 4) continue;
-                if (kind === DROP_SNOW) continue;
-                if (kind !== last) {
-                    ctx.fillStyle = kind === DROP_ACID ? 'rgba(170, 240, 110, 0.85)' : 'rgba(205, 225, 255, 0.62)';
-                    last = kind;
+            // rain: slanted streaks, a blue-grey tail (reads on light ground) and a bright head
+            for (let pass = 0; pass < 2; pass++) {
+                let last = -1;
+                for (let i = 0; i < this.n; i++) {
+                    const o = i * DSTRIDE;
+                    const kind = d[o + 5];
+                    const x = d[o];
+                    const y = d[o + 1];
+                    if (x < l - 4 || x > r + 4 || y < t - 12 || y > b + 4) continue;
+                    if (kind === DROP_SNOW) continue;
+                    if (kind !== last) {
+                        ctx.fillStyle = pass === 0
+                            ? (kind === DROP_ACID ? 'rgba(96, 170, 60, 0.8)' : 'rgba(120, 156, 210, 0.72)')
+                            : (kind === DROP_ACID ? 'rgba(214, 255, 150, 0.95)' : 'rgba(236, 246, 255, 0.9)');
+                        last = kind;
+                    }
+                    const sx = d[o + 2] / d[o + 3]; // slope: dx per unit of fall
+                    if (pass === 0) {
+                        ctx.fillRect(snap(x - sx * 2.5), snap(y - 4.5), 0.5, 2.5);
+                        ctx.fillRect(snap(x - sx * 5), snap(y - 7), 0.5, 2.5);
+                    } else {
+                        ctx.fillRect(snap(x), snap(y - 2), 0.5, 2);
+                    }
                 }
-                const sx = d[o + 2] / d[o + 3]; // slope: dx per unit of fall
-                ctx.fillRect(snap(x), snap(y - 2), 0.5, 2);
-                ctx.fillRect(snap(x - sx * 2.5), snap(y - 4.5), 0.5, 2);
-                ctx.fillRect(snap(x - sx * 5), snap(y - 7), 0.5, 2);
             }
-            // snow: white flakes of three sizes
-            ctx.fillStyle = '#ffffff';
-            for (let i = 0; i < this.n; i++) {
-                const o = i * DSTRIDE;
-                if (d[o + 5] !== DROP_SNOW) continue;
-                const x = d[o];
-                const y = d[o + 1];
-                if (x < l - 2 || x > r + 2 || y < t - 2 || y > b + 2) continue;
-                const s = (d[o + 6] * 10) % 3 < 1 ? 1 : (d[o + 6] * 10) % 3 < 2 ? 0.5 : 1.5;
-                ctx.globalAlpha = s === 1.5 ? 0.9 : 1;
-                ctx.fillRect(snap(x), snap(y), s, s);
+            // snow: flakes of three sizes with a cool shadow pixel (reads on snow and pale stone)
+            for (let pass = 0; pass < 2; pass++) {
+                ctx.fillStyle = pass === 0 ? 'rgba(70, 92, 128, 0.55)' : '#ffffff';
+                for (let i = 0; i < this.n; i++) {
+                    const o = i * DSTRIDE;
+                    if (d[o + 5] !== DROP_SNOW) continue;
+                    const x = d[o];
+                    const y = d[o + 1];
+                    if (x < l - 2 || x > r + 2 || y < t - 2 || y > b + 2) continue;
+                    const v = (d[o + 6] * 10) % 3;
+                    const s = v < 1 ? 1 : v < 2 ? 1.5 : 2;
+                    if (pass === 0) ctx.fillRect(snap(x) + 0.5, snap(y) + 0.5, s, s);
+                    else if (s === 2) {
+                        ctx.fillRect(snap(x) + 0.5, snap(y), 1, 2);
+                        ctx.fillRect(snap(x), snap(y) + 0.5, 2, 1);
+                    } else ctx.fillRect(snap(x), snap(y), s, s);
+                }
             }
-            ctx.globalAlpha = 1;
         }
         if (this.nLeaves > 0 && atlas && atlas.canvas) {
             const fr = atlas.frames;

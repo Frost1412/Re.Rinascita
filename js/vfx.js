@@ -1213,12 +1213,12 @@ export class ParticleSystem {
     spawnQuake(wx, wy, radiusPx = 40) {
         if (!this.isVisible(wx, wy, radiusPx + CULL_MARGIN)) return;
         const S = this._seq;
-        this.decals.add(S.cracks + ((Math.random() * 4) | 0), wx, wy, 24, 1, 64);
-        const k = Math.min(4, 1 + Math.floor(radiusPx / 40));
+        this.decals.add(S.cracks + ((Math.random() * 4) | 0), wx, wy, 24, 1, 112);
+        const k = Math.min(4, 1 + Math.floor(radiusPx / 30));
         for (let i = 0; i < k; i++) {
-            const a = Math.random() * Math.PI * 2;
-            const d = radiusPx * (0.4 + Math.random() * 0.5);
-            this.decals.add(S.cracks + ((Math.random() * 4) | 0), wx + Math.cos(a) * d, wy + Math.sin(a) * d * 0.8, 20, 0.85, 64);
+            const a = (i / k) * Math.PI * 2 + Math.random() * 0.8;
+            const d = radiusPx * (0.55 + Math.random() * 0.4);
+            this.decals.add(S.cracks + ((Math.random() * 4) | 0), wx + Math.cos(a) * d, wy + Math.sin(a) * d * 0.8, 20, 0.9, 112);
         }
         capPush(this.shockwaves, { x: wx, y: wy, radius: 2, maxRadius: radiusPx * 1.3, color: 'rgba(196, 170, 130, 0.85)', life: 0.8, maxLife: 0.8, dust: true }, MAX_SHOCKWAVES);
         this._fxStart(FX_QUAKE, wx, wy, 1.4, radiusPx);
@@ -1380,7 +1380,7 @@ export class ParticleSystem {
                 }
                 case FX_NOVA: {
                     // stem (first second), then a spreading, rising cap
-                    const rate = 0.03 / this.quality;
+                    const rate = 0.02 / this.quality;
                     while (f.acc >= rate) {
                         f.acc -= rate;
                         const capY = f.y - 30 - Math.min(1, f.t / 1.4) * 70 - f.t * 4;
@@ -1389,9 +1389,11 @@ export class ParticleSystem {
                             this._puffP(f.x + (Math.random() - 0.5) * 12, f.y - h * (f.y - capY), (Math.random() - 0.5) * 6, -30 - Math.random() * 10, h > 0.6 ? 'charcoal' : 'smoke', 2, 4, 1.2 + Math.random() * 0.5, 0, 0.6);
                         }
                         if (f.t > 0.4 && f.t < 4.5) {
+                            // the cap: a compact rolling cloud, dark underside, light top
                             const a = Math.random() * Math.PI * 2;
-                            const r = 10 + Math.random() * (22 + f.t * 10);
-                            this._puffP(f.x + Math.cos(a) * r, capY + Math.sin(a) * r * 0.35, Math.cos(a) * 14, -6 + Math.sin(a) * 4, Math.random() < 0.35 ? 'charcoal' : 'smoke', 3, 6, 1.6 + Math.random() * 1.0, -1, 0.5);
+                            const r = Math.sqrt(Math.random()) * (16 + f.t * 6);
+                            const under = Math.sin(a) > 0.2;
+                            this._puffP(f.x + Math.cos(a) * r, capY + Math.sin(a) * r * 0.45, Math.cos(a) * 6, -4 + Math.sin(a) * 2, under ? 'charcoal' : 'smoke', 4, 6, 1.6 + Math.random() * 1.0, -1, 0.6);
                             if (Math.random() < 0.35) {
                                 const p = this._spr(f.x + Math.cos(a) * r * 0.6, capY + 6, Math.cos(a) * 10, -4, this._seq.fb16, 6, A_LIFE, 0.5, '#ff9f1c', 0, F_GLOW | F_LIGHT);
                                 p.ph = 2;
@@ -1402,14 +1404,14 @@ export class ParticleSystem {
                     break;
                 }
                 case FX_QUAKE: {
-                    const rate = 0.035 / this.quality;
+                    const rate = 0.022 / this.quality;
                     while (f.acc >= rate) {
                         f.acc -= rate;
                         const a = Math.random() * Math.PI * 2;
                         const r = Math.random() * f.a;
                         const x = f.x + Math.cos(a) * r;
                         const y = f.y + Math.sin(a) * r * 0.8;
-                        this._puffP(x, y, (Math.random() - 0.5) * 18, -10 - Math.random() * 14, 'dust', 1, 4, 0.9 + Math.random() * 0.5, -3, 1.4);
+                        this._puffP(x, y, (Math.random() - 0.5) * 18, -10 - Math.random() * 14, 'dust', 2, 5, 1.0 + Math.random() * 0.5, -3, 1.4);
                         if (Math.random() < 0.4) this._debris(x, y, (Math.random() - 0.5) * 40, -60 - Math.random() * 50, 'rock', Math.random() < 0.6, 0.9, y + 2);
                     }
                     break;
@@ -1428,7 +1430,7 @@ export class ParticleSystem {
                     break;
                 }
                 case FX_FIREWORKS: {
-                    const rate = 0.32 / this.quality;
+                    const rate = 0.24 / this.quality;
                     while (f.acc >= rate) {
                         f.acc -= rate;
                         const r = this._spr(f.x + (Math.random() - 0.5) * 40, f.y - 6, (Math.random() - 0.5) * 20, -130 - Math.random() * 40, this._seq.rocket, 2, A_LOOP, 0.55 + Math.random() * 0.2, '#ffd166', 60, F_GLOW | F_LIGHT);
@@ -1715,11 +1717,21 @@ export class ParticleSystem {
     _rocketBurst(p) {
         if (!this.isVisible(p.x, p.y, 20)) return;
         const tint = GLYPH_TINT_IDS[(p.splat - 100) % GLYPH_TINT_IDS.length];
-        const n = this._n(14);
+        const col = GLYPH_TINTS[tint][1];
+        // a sphere of glowing streaks with twinkling stars at the tips, then a soft light
+        const n = this._n(16);
         for (let i = 0; i < n; i++) {
-            const a = (i / Math.max(1, n)) * Math.PI * 2;
-            const s = 40 + Math.random() * 20;
-            this._glyphP(p.x, p.y, Math.cos(a) * s, Math.sin(a) * s, tint, i % 3 === 0 ? 'spark' : 'star', 0.8 + Math.random() * 0.4, 30, 1.4);
+            const a = (i / Math.max(1, n)) * Math.PI * 2 + Math.random() * 0.2;
+            const s = 55 + Math.random() * 25;
+            const q = this.emit(p.x, p.y, Math.cos(a) * s, Math.sin(a) * s, 1.5, i % 4 === 0 ? '#ffffff' : col, 0.9 + Math.random() * 0.4, 26, true, true);
+            q.fl |= F_STREAK;
+            q.drag = 1.6;
+        }
+        const g = this._n(8);
+        for (let i = 0; i < g; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const s = 20 + Math.random() * 30;
+            this._glyphP(p.x, p.y, Math.cos(a) * s, Math.sin(a) * s, tint, i % 2 ? 'spark' : 'star', 1.0 + Math.random() * 0.4, 20, 1.4);
         }
         const rgb = hexRgb(GLYPH_TINTS[tint][1]);
         this._fxStart(FX_LIGHT, p.x, p.y, 0.6, 70, 0, rgb[0], rgb[1], rgb[2]);
@@ -2644,7 +2656,7 @@ export class ParticleSystem {
             const many = w.burningTiles.size > 90;
             for (const tile of w.burningTiles) {
                 if (many && ((tile.x + tile.y) & 1)) continue;
-                LM.add((tile.x + 0.5) * ts, (tile.y + 0.4) * ts, many ? 44 : 36, 255, 140, 50, 0.95 * flick(tile.x * 7 + tile.y));
+                LM.add((tile.x + 0.5) * ts, (tile.y + 0.4) * ts, many ? 44 : 36, 255, 130, 45, (many ? 0.7 : 0.6) * flick(tile.x * 7 + tile.y));
             }
         }
         if (w && w.lavaTiles && w.lavaTiles.size > 0) {
@@ -2787,7 +2799,7 @@ export class ParticleSystem {
             const sprite = this._lightSprite('#ff8a2a');
             if (sprite) {
                 const ts = w.tileSize || 16;
-                ctx.globalAlpha = (0.1 + 0.35 * night) * dim;
+                ctx.globalAlpha = (0.08 + 0.17 * night) * dim;
                 for (const tile of w.burningTiles) {
                     const x = (tile.x + 0.5) * ts;
                     const y = (tile.y + 0.3) * ts;

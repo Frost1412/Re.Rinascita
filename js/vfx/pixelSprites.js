@@ -124,7 +124,7 @@ export const PUFF_TONES = Object.freeze({
     charcoal: ['#76707a', '#4f4a55', '#302c35', 0.92],
     smoke: ['#b3afb4', '#8c8890', '#64606a', 0.86],
     steam: ['#ffffff', '#e8eff5', '#c5d0da', 0.8],
-    dust: ['#eadbb8', '#c9ad84', '#9c8160', 0.86],
+    dust: ['#dcc49a', '#a88a62', '#6e5640', 0.9],
     miasma: ['#c9a3e0', '#8e5ea8', '#55804a', 0.78],
     holy: ['#fffbe6', '#ffe8a3', '#e8bf5a', 0.72],
     acid: ['#e2f7b5', '#a3dd6a', '#5f9e3c', 0.76],
@@ -608,8 +608,10 @@ export function paintCracks(size, variant) {
             y += Math.sin(ang) * 0.85;
             const ix = Math.round(x);
             const iy = Math.round(y);
-            img.set(ix, iy, '#150e0a', 0.88);
-            if (img.alpha(ix + 1, iy + 1) === 0) img.set(ix + 1, iy + 1, '#a89577', 0.5);
+            img.set(ix, iy, '#150e0a', 0.9);
+            // the trunk is a 2px chasm near the epicentre, thinning out
+            if (depth === 0 && i < len * 0.55) img.set(ix, iy + 1, '#2b1d14', 0.9);
+            if (img.alpha(ix + 1, iy + 2) === 0) img.set(ix + 1, iy + 2, '#d8c8a8', 0.55);
             if (depth < 2 && rnd() < 0.08) walk(x, y, ang + (rnd() < 0.5 ? -1 : 1) * (0.7 + rnd() * 0.6), Math.round(len * 0.45), depth + 1);
         }
     };
@@ -707,7 +709,7 @@ export function buildVfxAtlas() {
     for (const s of [16, 24, 32, 48, 64]) add(`scorch${s}`, [paintScorch(s, 0), paintScorch(s, 1), paintScorch(s, 2, true)]);
     for (const s of [32, 48, 64, 96]) add(`crater${s}`, [paintCrater(s, false), paintCrater(s, true)]);
     for (const t of SPLAT_IDS) add(`splat:${t}`, [paintSplat(10, 0, SPLAT_TINTS[t]), paintSplat(14, 1, SPLAT_TINTS[t]), paintSplat(18, 2, SPLAT_TINTS[t])]);
-    add('cracks', frames(4, (f) => paintCracks(64, f)));
+    add('cracks', frames(4, (f) => paintCracks(112, f)));
     add('claw', paintClaw());
     add('circle:gold', paintCircle(40, GLYPH_TINTS.gold));
     add('circle:cyan', paintCircle(40, GLYPH_TINTS.cyan));
