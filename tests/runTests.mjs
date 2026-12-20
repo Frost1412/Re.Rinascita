@@ -3287,6 +3287,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./terrainPainter.mjs')).default(test);
 (await import('./terrainBake.mjs')).default(test);
 (await import('./vfxUpgrade.mjs')).default(test);
+(await import('./vfxOverhaul.mjs')).default(test);
 (await import('./audioUpgrade.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
