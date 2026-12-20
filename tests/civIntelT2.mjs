@@ -229,6 +229,8 @@ export default function register(test) {
             const { w, ai } = flatWorld(50);
             const v = addVillage(ai, new Village('human', 25, 25, w), 3);
             const e = citizen(ai, 'human', 25, 27, v);
+            // Badly hurt when it chooses: a telling state (a choice made in a quiet one teaches nothing).
+            e.hp = e.maxHp * 0.25;
             ai._rebuildSpatialHash();
             withRandom(() => {
                 e.rl.evalTimer = 0;
