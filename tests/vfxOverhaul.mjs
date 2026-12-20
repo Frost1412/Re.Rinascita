@@ -9,6 +9,9 @@ import { DecalLayer } from '../js/vfx/decals.js';
 import { LightMap } from '../js/vfx/lightMap.js';
 import { Weather, MAX_DROPS, DROP_SNOW, DROP_RAIN } from '../js/vfx/weather.js';
 import { setSimRandomOverride } from '../js/simContext.js';
+import { World } from '../js/world.js';
+import { AISystem } from '../js/simulationAI.js';
+import { GodPowers } from '../js/godPowers.js';
 
 const VIEW = [0, 0, 640, 360];
 
@@ -390,6 +393,44 @@ export default (test) => {
         drain(vfx, 6);
     });
 
+    test('VFX attached or not, the simulation evolves identically (same seed, powers, world events)', () => {
+        globalThis.performance ??= { now: () => Date.now() };
+        const run = (withVfx) => {
+            const w = new World(60, 60, 16);
+            w.generate('continents', 4242);
+            const ai = new AISystem(w, null);
+            ai.seedStarterWorld();
+            let vfx = null;
+            if (withVfx) {
+                vfx = new ParticleSystem();
+                vfx.setView(0, 0, 960, 960);
+                ai.vfx = vfx;
+                w.onEvent = (entry) => vfx.onWorldEvent(entry, 16);
+            }
+            const gp = new GodPowers(w, ai, vfx || new Proxy({}, { get: () => () => {} }), null);
+            for (let i = 0; i < 1200; i++) {
+                w.step();
+                ai.step(0.05);
+                if (vfx) {
+                    vfx.update(0.05);
+                    vfx.updateAmbient(0.05, w, ai, (i % 400) / 400, i * 0.05);
+                }
+                const power = { 300: 'war', 500: 'earthquake', 700: 'tnt', 900: 'heal', 1000: 'lightning' }[i];
+                if (power) {
+                    gp._lastTriggerAt.clear();
+                    gp.apply(power, 30, 30, 5);
+                }
+            }
+            return JSON.stringify({
+                n: ai.entities.length,
+                v: ai.villages.map((v) => [v.id, v.population, v.techLevel, v.buildings.length]),
+                e: ai.entities.map((e) => [e.id, e.x, e.y, e.hp, e.state]),
+                t: [w.tickCount, w.events.length, w.burningTiles.size],
+            });
+        };
+        assert.equal(run(true), run(false));
+    });
+
     test('VFX never draws on the simulation RNG and never writes sim state', () => {
         setSimRandomOverride(() => {
             throw new Error('VFX used simRandom');
@@ -404,6 +445,14 @@ export default (test) => {
             vfx.spawnQuake(150, 150, 50);
             vfx.spawnDeath(120, 120, 'orc', true, true, true);
             vfx.spawnBlessing(200, 100, 30, 'peace');
+            vfx.spawnEraUp(160, 140);
+            vfx.spawnCoronation(180, 160);
+            vfx.spawnWarDeclared(200, 180);
+            vfx.spawnRainDrops(220, 120, 40, true);
+            vfx.spawnPlagueSpores(240, 140, 30);
+            vfx.updateAmbient(0.1, world, ai, 0.6, 30);
+            vfx.onWorldEvent({ textKey: 'event.tech', x: 10, y: 8 }, 16);
+            vfx.onWorldEvent({ textKey: 'event.festival', payload: 'Testvale (spring)' }, 16);
             vfx.spawnMeteor(300, 200, () => {});
             vfx.spawnUfo(300, 100, () => {});
             vfx.spawnProjectile(10, 10, 200, 200, 'cannon');

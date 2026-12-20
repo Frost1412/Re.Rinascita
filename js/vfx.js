@@ -2610,9 +2610,8 @@ export class ParticleSystem {
         const night = clamp01(nightFactor);
         const w = this._world;
         const ts = w?.tileSize || 16;
-        const t = this._elapsed;
-        const flick = (seed) => (this.reducedMotion ? 1 : 0.86 + 0.14 * valueNoise(t * 9 + seed, 5));
-        // big transient lights first (they matter most)
+        // big transient lights first (they matter most), then buildings, fires, lava, glowing particles:
+        // when the cap is reached the many small particle lights are the ones dropped
         for (let i = 0; i < this.flashes.length; i++) {
             const f = this.flashes[i];
             const k = Math.max(0, f.life / f.maxLife);
@@ -2627,9 +2626,9 @@ export class ParticleSystem {
             const f = this.fx[i];
             if (!f.active) continue;
             const k = 1 - f.t / f.dur;
-            if (f.type === FX_LIGHT) LM.add(f.x, f.y, f.a, f.r, f.g, f.bl, k * (f.a > 100 ? 1.4 : 1) * flick(i));
+            if (f.type === FX_LIGHT) LM.add(f.x, f.y, f.a, f.r, f.g, f.bl, k * (f.a > 100 ? 1.4 : 1) * this._flick(i));
             else if (f.type === FX_NOVA) LM.add(f.x, f.y - 40, 120, 255, 140, 60, k);
-            else if (f.type === FX_SMOKE && f.a >= 1) LM.add(f.x, f.y, 34, 255, 110, 40, k * 0.9 * flick(i * 3));
+            else if (f.type === FX_SMOKE && f.a >= 1) LM.add(f.x, f.y, 34, 255, 110, 40, k * 0.9 * this._flick(i * 3));
         }
         for (let i = 0; i < this.meteors.length; i++) {
             const m = this.meteors[i];
@@ -2651,12 +2650,23 @@ export class ParticleSystem {
             const prog = 1 - Math.max(0, p.life / p.maxLife);
             LM.add(p.x1 + (p.x2 - p.x1) * prog, p.y1 + (p.y2 - p.y1) * prog, 16, p.kind === 'plasma' ? 114 : 255, p.kind === 'plasma' ? 239 : 150, p.kind === 'plasma' ? 221 : 60, 0.8);
         }
+        // buildings at night: windows, campfires, forges, reactors
+        if (night > 0.05) {
+            const BL = this._bldLights;
+            for (let i = 0; i < this._bldLightCount; i++) {
+                const o = i * 6;
+                const spec = this._bldLightKinds[i];
+                const f = BL[o + 5] ? this._flick(i * 13) : 1;
+                if (spec) LM.add(BL[o], BL[o + 1], BL[o + 2], spec[1], spec[2], spec[3], BL[o + 4] * night * f);
+                else LM.add(BL[o], BL[o + 1], BL[o + 2], WINDOW_LIGHT[0], WINDOW_LIGHT[1], WINDOW_LIGHT[2], BL[o + 4] * night);
+            }
+        }
         // burning tiles and lava (stride when there are many on screen)
         if (w && w.burningTiles && w.burningTiles.size > 0) {
             const many = w.burningTiles.size > 90;
             for (const tile of w.burningTiles) {
                 if (many && ((tile.x + tile.y) & 1)) continue;
-                LM.add((tile.x + 0.5) * ts, (tile.y + 0.4) * ts, many ? 44 : 36, 255, 130, 45, (many ? 0.7 : 0.6) * flick(tile.x * 7 + tile.y));
+                LM.add((tile.x + 0.5) * ts, (tile.y + 0.4) * ts, many ? 44 : 36, 255, 130, 45, (many ? 0.7 : 0.6) * this._flick(tile.x * 7 + tile.y));
             }
         }
         if (w && w.lavaTiles && w.lavaTiles.size > 0) {
@@ -2678,17 +2688,11 @@ export class ParticleSystem {
                 LM.add(p.x, p.y, big ? p.size * 6 : 12, c[0], c[1], c[2], (big ? 1.2 : 0.55) * k);
             }
         }
-        // buildings at night: windows, campfires, forges, reactors
-        if (night > 0.05) {
-            const BL = this._bldLights;
-            for (let i = 0; i < this._bldLightCount; i++) {
-                const o = i * 6;
-                const spec = this._bldLightKinds[i];
-                const f = BL[o + 5] ? flick(i * 13) : 1;
-                if (spec) LM.add(BL[o], BL[o + 1], BL[o + 2], spec[1], spec[2], spec[3], BL[o + 4] * night * f);
-                else LM.add(BL[o], BL[o + 1], BL[o + 2], WINDOW_LIGHT[0], WINDOW_LIGHT[1], WINDOW_LIGHT[2], BL[o + 4] * night);
-            }
-        }
+    }
+
+    /** Light flicker factor (1 under reduced motion). */
+    _flick(seed) {
+        return this.reducedMotion ? 1 : 0.86 + 0.14 * valueNoise(this._elapsed * 9 + seed, 5);
     }
 
     _rgbOf(color) {
