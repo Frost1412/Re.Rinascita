@@ -1079,7 +1079,7 @@ export class AISystem {
                     const ts = this.world.tileSize;
                     const wx = e.x * ts;
                     const wy = e.y * ts;
-                    this.vfx.spawnDeath?.(wx, wy, e.race, e.role === 'leader', !!e.raceDef.isCivilized, !!this.world.laws.bloodEffects);
+                    this.vfx.spawnDeath?.(wx, wy, e.race, e.role === 'leader', !!e.raceDef?.isCivilized, !!this.world.laws.bloodEffects);
                     if (this.world.laws.bloodEffects) {
                         const bc =
                             e.race === RaceId.ORC ? '#7a1c24' :

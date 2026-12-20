@@ -2052,7 +2052,7 @@ export class ParticleSystem {
                         BL[nl * 6 + 5] = spec[5];
                         this._bldLightKinds[nl] = spec;
                         nl++;
-                    } else if (!NO_WINDOWS.has(b.type) && v.race !== 'elf' || (v.race === 'elf' && !NO_WINDOWS.has(b.type) && b.type !== 'farm')) {
+                    } else if (!NO_WINDOWS.has(b.type) && (v.race !== 'elf' || b.type !== 'farm')) {
                         BL[nl * 6] = cx;
                         BL[nl * 6 + 1] = cy + 2;
                         BL[nl * 6 + 2] = 14 + fw * 9;
