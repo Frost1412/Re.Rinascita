@@ -2235,11 +2235,15 @@ function canonicalSave(snap) {
     const bOrd = new Map();
     s.villages.forEach((v) => v.buildings.forEach((b) => bOrd.set(b.id, `b${bOrd.size}`)));
     const eOrd = new Map(s.entities.map((e, i) => [e.id, `e${i}`]));
+    const sOrd = new Map((s.vessels || []).map((sv, i) => [sv.id, `s${i}`]));
+    const cOrd = new Map((s.campaigns || []).map((c, i) => [c.id, `c${i}`]));
     const live = new Set(s.villages.map((v) => vOrd.get(v.kingdomId) ?? vOrd.get(v.id)));
     const V = (id) => vOrd.get(id) ?? null;
     const K = (id) => (live.has(V(id)) ? V(id) : null);
     const E = (id) => eOrd.get(id) ?? null;
     const B = (id) => bOrd.get(id) ?? null;
+    const S = (id) => sOrd.get(id) ?? null;
+    const C = (id) => cOrd.get(id) ?? null;
     for (const v of s.villages) {
         v.id = V(v.id);
         v.kingdomId = V(v.kingdomId) ?? v.id;
@@ -2262,6 +2266,7 @@ function canonicalSave(snap) {
         e.homeBuildingId = B(e.homeBuildingId);
         e.workBuildingId = B(e.workBuildingId);
         e.corralId = B(e.corralId);
+        if (e.campaignId != null) e.campaignId = C(e.campaignId);
         // civ-intel T6 mind: bonds name entities, an avenge goal names a kingdom.
         if (e.affinity) e.affinity = e.affinity.map(([id, a]) => [E(id), a]);
         if (e.goal?.target != null) e.goal.target = K(e.goal.target);
@@ -2271,7 +2276,16 @@ function canonicalSave(snap) {
         sv.villageId = V(sv.villageId);
         sv.targetVillageId = V(sv.targetVillageId);
         sv.passengers = sv.passengers.map(E);
+        if (sv.campaignId != null) sv.campaignId = C(sv.campaignId);
     });
+    for (const c of s.campaigns || []) {
+        c.id = C(c.id);
+        c.villageId = V(c.villageId);
+        c.targetVillageId = V(c.targetVillageId);
+        c.commanderId = E(c.commanderId);
+        c.memberIds = c.memberIds.map(E);
+        c.vesselId = S(c.vesselId);
+    }
     return s;
 }
 
@@ -3288,6 +3302,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./terrainBake.mjs')).default(test);
 (await import('./vfxUpgrade.mjs')).default(test);
 (await import('./audioUpgrade.mjs')).default(test);
+(await import('./handoffFixes.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

@@ -77,6 +77,7 @@ export class CinematicBackdrop {
         this._swapTimer = setTimeout(() => {
             this.engine.world.generate(preset, seed);
             this.engine.ai.seedStarterWorld();
+            this.engine._resetRuntimeState?.();
             this._prewarm(320);
             this._setShot(this._makeShot('overview', { flyover: true }));
             this._fadeCover(false);

@@ -194,7 +194,8 @@ export class ParticleSystem {
         this.bolts = []; // Active lightning bolt visuals (branching, with afterglow)
         this.shockwaves = []; // Expanding pixel rings
         this.meteors = []; // Falling meteor projectiles with onImpact callback
-        this.ufos = []; // Roaming flying UFO saucers with tractor beams
+        this.ufos = []; // Roaming flying UFO saucers with tractor beams (standalone VFX callers)
+        this._simUfos = []; // Read-only view of simulation-owned UFOs synced from AISystem
         this.projectiles = []; // Turret/Watchtower stones, cannonballs, arrows & plasma bolts
         this.pillars = [];     // Divine vertical light beams (ascension, coronation, phoenix, nova)
         this.texts = [];       // Floating outlined damage/gold/era popups
@@ -206,7 +207,11 @@ export class ParticleSystem {
         this.viewT = -Infinity;
         this.viewR = Infinity;
         this.viewB = Infinity;
+        this._viewW = 0;
+        this._viewH = 0;
+        this._viewZoom = 1;
         this._hasView = false;
+        this.avoidRects = null; // Optional world-px rects (village labels) floating text shifts clear of
 
         // Adaptive quality: emission counts scale by this (0.5..1)
         this.quality = 1;
@@ -218,7 +223,8 @@ export class ParticleSystem {
         this.shakeX = 0;
         this.shakeY = 0;
         this._shakeTime = Math.random() * 100;
-        this._bigFlashAt = -Infinity;
+        this._flashBurstAt = -Infinity; // Shared pacing clock for screen flashes and large screen-area glows
+        this.flashMode = 'full'; // 'full' | 'reduced' | 'off'
 
         // Full-screen flash overlay drawn by the renderer after the world
         this.screenFlash = { color: '#ffffff', alpha: 0, decay: 0 };
@@ -243,15 +249,78 @@ export class ParticleSystem {
         return { length: this.activeCount };
     }
 
+    /** Clears all active transient VFX, shakes, flashes, and cached ambient iterators on world swap. */
+    reset() {
+        for (let i = 0; i < this.maxParticles; i++) this.pool[i].active = false;
+        this.activeCount = 0;
+        this._cursor = 0;
+        this.bolts.length = 0;
+        this.shockwaves.length = 0;
+        this.meteors.length = 0;
+        this.ufos.length = 0;
+        this._simUfos.length = 0;
+        this.projectiles.length = 0;
+        this.pillars.length = 0;
+        this.texts.length = 0;
+        this.slashes.length = 0;
+        this.flashes.length = 0;
+        this._projCursor = 0;
+        this.trauma = 0;
+        this.shakeIntensity = 0;
+        this.shakeX = 0;
+        this.shakeY = 0;
+        this._flashBurstAt = -Infinity;
+        this.screenFlash = { color: '#ffffff', alpha: 0, decay: 0, startedAt: -Infinity };
+        this._iters.burn = null;
+        this._iters.lava = null;
+        this._iterSets.burn = null;
+        this._iterSets.lava = null;
+        this._houseCount = 0;
+        this._houseTimer = 0;
+        this.ambientEmitted = 0;
+    }
+
+    /** Mirrors simulation-owned UFOs (AISystem.ufos) for cosmetic rendering without driving sim state. */
+    syncUfos(simUfos) {
+        this._simUfos = Array.isArray(simUfos) ? simUfos : [];
+    }
+
     // ------------------------------------------------------------------ view, quality, motion
 
-    /** Sets the visible world-pixel bounds used for spawn and render culling (call once per frame). */
-    setView(left, top, right, bottom) {
+    /** Sets the visible world-pixel bounds (and optional screen px size for area-based flash pacing). */
+    setView(left, top, right, bottom, viewW = 0, viewH = 0) {
         this.viewL = left;
         this.viewT = top;
         this.viewR = right;
         this.viewB = bottom;
+        this._viewW = viewW;
+        this._viewH = viewH;
+        this._viewZoom = viewW > 0 && right > left ? viewW / (right - left) : 1;
         this._hasView = true;
+    }
+
+    /** Sets user flash intensity preference: 'full' | 'reduced' | 'off'. */
+    setFlashMode(mode) {
+        if (mode === 'full' || mode === 'reduced' || mode === 'off') this.flashMode = mode;
+        if (this.flashMode === 'off') this.screenFlash.alpha = 0;
+    }
+
+    /** True when a world-space flash radius covers a large share of the viewport (or exceeds 60px headless). */
+    _isBigFlash(radius) {
+        if (this._viewW > 0 && this._viewH > 0) {
+            const sr = radius * this._viewZoom;
+            const areaFrac = (Math.PI * sr * sr) / Math.max(1, this._viewW * this._viewH);
+            return areaFrac >= 0.08;
+        }
+        return radius >= BIG_FLASH_RADIUS;
+    }
+
+    /** Shared WCAG 2.3.1 pacing gate: coalesces same-frame bursts, blocks new starts within SCREEN_FLASH_GAP. */
+    _allowFlashBurst() {
+        const since = this._shakeTime - this._flashBurstAt;
+        if (since > 1e-9 && since < SCREEN_FLASH_GAP) return false;
+        this._flashBurstAt = this._shakeTime;
+        return true;
     }
 
     /** True when (wx, wy) lies inside the view grown by `margin` world px. */
@@ -339,14 +408,15 @@ export class ParticleSystem {
      * a new flash, so re-triggering a flash that is still fading cannot make it pulse faster.
      */
     flashScreen(color = '#ffffff', alpha = 0.4, life = 0.25, wx, wy) {
+        if (this.flashMode === 'off') return;
         let a = alpha;
         if (wx !== undefined && wy !== undefined) a *= this._proximity(wx, wy);
-        if (this.reducedMotion) a *= 0.3;
+        if (this.reducedMotion || this.flashMode === 'reduced') a *= 0.3;
         a = Math.min(SCREEN_FLASH_MAX, a);
         if (a <= 0.01) return;
         const f = this.screenFlash;
         if (a <= f.alpha) return; // the overlay is already this bright
-        if (this._shakeTime - (f.startedAt ?? -Infinity) < SCREEN_FLASH_GAP) return;
+        if (!this._allowFlashBurst()) return;
         f.startedAt = this._shakeTime;
         f.color = color;
         f.alpha = a;
@@ -354,17 +424,13 @@ export class ParticleSystem {
     }
 
     /**
-     * Additive radial light (hex colour) at a world point; stronger at night. Large lights (radius >= 60,
-     * lightning, meteor, nuke) share the screen-flash pace: lights asked in the same frame count as one
-     * flash, a later one waits SCREEN_FLASH_GAP.
+     * Additive radial light (hex colour) at a world point; stronger at night. Large lights (projected
+     * screen area >= 8%, or radius >= 60 world px headless) share the single flash-pacing clock with
+     * flashScreen so alternating sources never exceed the WCAG flash budget.
      */
     spawnFlash(wx, wy, radius = 48, color = '#ffd28a', life = 0.3) {
         if (!this.isVisible(wx, wy, radius + CULL_MARGIN)) return;
-        if (radius >= BIG_FLASH_RADIUS) {
-            const since = this._shakeTime - this._bigFlashAt;
-            if (since > 1e-9 && since < SCREEN_FLASH_GAP) return;
-            this._bigFlashAt = this._shakeTime;
-        }
+        if (this._isBigFlash(radius) && !this._allowFlashBurst()) return;
         capPush(this.flashes, { x: wx, y: wy, radius, color, life, maxLife: life }, MAX_FLASHES);
     }
 
@@ -1184,9 +1250,8 @@ export class ParticleSystem {
         ctx.globalAlpha = 1;
 
         // Hovering metallic UFO saucers with cyan plasma beam
-        for (let i = 0; i < this.ufos.length; i++) {
-            const u = this.ufos[i];
-            if (!this.isVisible(u.x, u.y, 40)) continue;
+        const drawUfo = (u) => {
+            if (!this.isVisible(u.x, u.y, 40)) return;
             const x = snap(u.x);
             const y = snap(u.y);
             ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
@@ -1209,7 +1274,9 @@ export class ParticleSystem {
             ctx.fillRect(x - 10, y + 1, 3, 2);
             ctx.fillRect(x - 1, y + 1, 3, 2);
             ctx.fillRect(x + 8, y + 1, 3, 2);
-        }
+        };
+        for (let i = 0; i < this.ufos.length; i++) drawUfo(this.ufos[i]);
+        for (let i = 0; i < this._simUfos.length; i++) drawUfo(this._simUfos[i]);
 
         // Turret & Watchtower projectiles (pixel stones, cannonballs, arrows, plasma beams)
         for (let i = 0; i < this.projectiles.length; i++) {
@@ -1264,8 +1331,9 @@ export class ParticleSystem {
         }
         ctx.globalAlpha = 1;
 
-        // Crisp floating outlined popups (-24, +2g, T2!, LV UP!)
+        // Crisp floating outlined popups (-24, +2g, T2!, LV UP!) — nudged clear of village labels
         if (this.texts.length > 0) {
+            const avoid = this.avoidRects;
             ctx.font = '700 10px "Be Vietnam Pro", ui-sans-serif, sans-serif';
             ctx.textAlign = 'center';
             ctx.lineJoin = 'round';
@@ -1275,7 +1343,15 @@ export class ParticleSystem {
                 const t = this.texts[i];
                 if (!this.isVisible(t.x, t.y, 32)) continue;
                 const x = snap(t.x);
-                const y = snap(t.y);
+                let y = snap(t.y);
+                if (avoid && avoid.length > 0) {
+                    for (let j = 0; j < avoid.length; j++) {
+                        const r = avoid[j];
+                        if (x >= r.x0 - 14 && x <= r.x1 + 14 && y >= r.y0 && y <= r.y1 + 10) {
+                            y = snap(r.y0 - 3);
+                        }
+                    }
+                }
                 ctx.globalAlpha = Math.max(0, Math.min(1, (t.life / t.maxLife) * 1.4));
                 ctx.strokeText(t.text, x, y);
                 ctx.fillStyle = t.color;
@@ -1290,7 +1366,7 @@ export class ParticleSystem {
     _boltAlpha(b) {
         if (b.age < 0.05) return 0.45; // leader
         if (b.age < 0.24) {
-            if (this.reducedMotion) return 0.8; // steady strike: no flicker under reduced motion
+            if (this.reducedMotion || this.flashMode !== 'full') return 0.8; // steady strike: no flicker
             return (Math.floor(b.age * 40) & 1) === 0 ? 1 : 0.55; // flickering strike
         }
         return 0;
@@ -1337,12 +1413,12 @@ export class ParticleSystem {
      */
     renderGlow(ctx, nightFactor = this.nightFactor) {
         const hasWork = this.flashes.length > 0 || this.activeCount > 0 || this.bolts.length > 0 || this.meteors.length > 0
-            || this.pillars.length > 0 || this.ufos.length > 0 || this.projectiles.length > 0;
+            || this.pillars.length > 0 || this.ufos.length > 0 || this._simUfos.length > 0 || this.projectiles.length > 0;
         if (!hasWork) return;
         const night = Math.max(0, Math.min(1, nightFactor || 0));
         const prevOp = ctx.globalCompositeOperation;
         ctx.globalCompositeOperation = 'lighter';
-        const dim = this.reducedMotion ? 0.6 : 1;
+        const dim = this.flashMode === 'off' ? 0.25 : (this.reducedMotion || this.flashMode === 'reduced' ? 0.6 : 1);
 
         // Radial light flashes (cached banded sprites)
         const flashGain = (0.5 + 0.7 * night) * dim;
@@ -1402,13 +1478,14 @@ export class ParticleSystem {
         }
 
         // UFO beams
-        for (let i = 0; i < this.ufos.length; i++) {
-            const u = this.ufos[i];
-            if (u.beamActive <= 0 || !this.isVisible(u.x, u.y, 40)) continue;
+        const drawUfoBeam = (u) => {
+            if (u.beamActive <= 0 || !this.isVisible(u.x, u.y, 40)) return;
             ctx.globalAlpha = (u.beamActive / 0.45) * (0.35 + 0.35 * night);
             ctx.fillStyle = '#72efdd';
             ctx.fillRect(snap(u.x) - 6, snap(u.y) + 4, 12, 30);
-        }
+        };
+        for (let i = 0; i < this.ufos.length; i++) drawUfoBeam(this.ufos[i]);
+        for (let i = 0; i < this._simUfos.length; i++) drawUfoBeam(this._simUfos[i]);
 
         // Pillar cores
         for (let i = 0; i < this.pillars.length; i++) {

@@ -332,13 +332,45 @@ export function mountTitleScreen(opts) {
     // ------------------------------------------------------------ input
     $('actTitle').addEventListener('click', () => { if (act === 'title') goTo('menu'); });
 
+    const setHudInert = (inert) => {
+        document.body.classList.toggle('is-title-active', inert);
+        for (const el of document.body.children) {
+            if (el === root || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+            if (inert) el.setAttribute('inert', '');
+            else el.removeAttribute('inert');
+        }
+    };
+
+    const titleFocusables = () => {
+        const scope = [root.querySelector('.tp-topbar'), $(ACTS[act].el)].filter(Boolean);
+        const list = [];
+        for (const s of scope) {
+            for (const el of s.querySelectorAll('button:not([disabled]), [tabindex]:not([tabindex="-1"])')) {
+                if (el.offsetParent !== null && !el.classList.contains('is-hidden')) list.push(el);
+            }
+        }
+        return list;
+    };
+
     const onKeyDown = (e) => {
         if (!active || transitioning) return;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
         const k = e.key;
+        if (k === 'Tab') {
+            const list = titleFocusables();
+            if (list.length > 0) {
+                e.preventDefault();
+                const idx = list.indexOf(document.activeElement);
+                const next = e.shiftKey
+                    ? (idx <= 0 ? list.length - 1 : idx - 1)
+                    : (idx < 0 || idx === list.length - 1 ? 0 : idx + 1);
+                list[next].focus();
+            }
+            return;
+        }
         if (act === 'title') {
-            if (k === 'Tab' || k === 'Shift') return;
+            if (k === 'Shift') return;
             e.preventDefault();
             goTo('menu');
         } else if (act === 'menu') {
@@ -361,6 +393,7 @@ export function mountTitleScreen(opts) {
     function exit() {
         if (!active) return;
         active = false;
+        setHudInert(false);
         clearTimeout(swapTimer);
         backdrop.detach();
         removeEventListener('keydown', onKeyDown);
@@ -376,6 +409,7 @@ export function mountTitleScreen(opts) {
 
     // ------------------------------------------------------------ boot
     root.classList.add('is-booting');
+    setHudInert(true);
     refreshTexts();
     setWorld(0);
     clearTimeout(swapTimer); // keep the starter world until Act III is opened

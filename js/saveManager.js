@@ -10,7 +10,7 @@
 import { TileType, WORLD_PRESETS } from './config.js';
 import { RACES, WORLD_AGES } from './race.js';
 import { MAX_TECH_TIER } from './techTree.js';
-import { CombatClass, OFFENSIVE_TACTICS, TACTIC_MEMORY } from './warfare.js';
+import { ArmyGroup, CombatClass, OFFENSIVE_TACTICS, RAID_TACTIC, TACTIC_MEMORY } from './warfare.js';
 import { Village, treatyKey, treatyKingdoms } from './village.js';
 import { Building, BUILDING_DEFS, BuildingType, getFootprint, syncBuildingTiles } from './building.js';
 import { Entity, EntityState } from './entity.js';
@@ -307,6 +307,10 @@ export class SaveManager {
 
         const types = new Array(w.width * w.height);
         const elev = new Array(w.width * w.height);
+        const temp = new Array(w.width * w.height);
+        const moist = new Array(w.width * w.height);
+        const veg = new Array(w.width * w.height);
+        const burning = [];
         const resources = [];
         const amounts = [];
         const blood = [];
@@ -319,6 +323,10 @@ export class SaveManager {
                 const t = w.tiles[y][x];
                 types[idx] = TYPE_TO_IDX.get(t.type) ?? 0;
                 elev[idx] = Math.round(t.elevation * 100);
+                temp[idx] = Math.round((t.temperature ?? 0.5) * 100);
+                moist[idx] = Math.round((t.moisture ?? 0.5) * 100);
+                veg[idx] = Math.round((t.vegetation ?? 0) * 100);
+                if (t.isBurning && t.fireDuration > 0) burning.push([idx, Math.round(t.fireDuration)]);
                 if (t.resource) resources.push([idx, t.resource, t.resourceAmount ?? DEFAULT_RESOURCE_AMOUNT]);
                 else if (isFiniteNum(t.resourceAmount) && t.resourceAmount !== DEFAULT_RESOURCE_AMOUNT) amounts.push([idx, t.resourceAmount]);
                 if (t.blood > 0) blood.push([idx, t.blood]);
@@ -334,6 +342,8 @@ export class SaveManager {
         const liveBuildingIds = new Set();
         for (const v of ai.villages) for (const b of v.buildings) liveBuildingIds.add(b.id);
         const liveEntityIds = new Set(ai.entities.map((e) => e.id));
+        const liveCampaignIds = new Set(ai.campaigns ? ai.campaigns.keys() : []);
+        const liveVesselIds = new Set((ai.vessels || []).filter((s) => liveVillageIds.has(s.villageId)).map((s) => s.id));
         const bRef = (id) => (id != null && liveBuildingIds.has(id) ? id : null);
 
         const villages = ai.villages.map((v) => ({
@@ -373,11 +383,13 @@ export class SaveManager {
             captureProgress: v.captureProgress ?? 0,
             capturingKingdomId: v.capturingKingdomId ?? null,
             activeDefense: v.activeDefense ?? null,
+            activeTactic: v.activeTactic ?? null,
             lastTacticId: v.lastTacticId ?? null,
             tacticHistory: Array.isArray(v.tacticHistory) ? v.tacticHistory.slice(-TACTIC_MEMORY) : [],
             tacticRecord: v.tacticRecord ? JSON.parse(JSON.stringify(v.tacticRecord)) : {},
             raidCooldownLeft: Math.max(0, (v.raidCooldownUntil ?? 0) - ai.aiTick),
             caravanRaidedLeft: Math.max(0, (v.caravanRaidedUntil ?? 0) - ai.aiTick),
+            confederatedCooldownLeft: Math.max(0, (v.confederatedUntil ?? 0) - ai.aiTick),
             festivalSeason: v.festivalSeason ?? -1,
             treeDebt: v.treeDebt || 0,
             timers: {
@@ -467,6 +479,8 @@ export class SaveManager {
             isBannerBearer: Boolean(e.isBannerBearer),
             unitClass: e.unitClass ?? null,
             isMilitia: Boolean(e.isMilitia),
+            campaignId: e.campaignId != null && liveCampaignIds.has(e.campaignId) ? e.campaignId : null,
+            formationSlot: e.formationSlot ?? 0,
             occupierKingdomId: e.occupierKingdomId ?? null,
             armor: e.armor ?? 0,
             variant: e.variant ?? 0,
@@ -477,6 +491,7 @@ export class SaveManager {
             // Only REST is resumable without a target; every other activity restarts from IDLE.
             resting: e.state === EntityState.REST,
             restReason: e.state === EntityState.REST ? (e.memory?.restReason ?? null) : null,
+            stateTimer: round2(Math.max(0, e.stateTimer ?? 0)),
             fatigue: round2(e.memory?.fatigue),
             morale: round2(e.memory?.morale ?? 70),
             ...(e.rl ? { rl: { v: RL_BLOCK_VERSION, q: packSparseInt16(e.rl.personalQ), share: e.rl.cultureShare, lastSource: e.rl.lastSource } } : {}),
@@ -509,12 +524,50 @@ export class SaveManager {
             bombardTimer: round2(s.bombardTimer),
             targetResource: s.targetResource ?? null,
             targetLand: s.targetLand ? { x: s.targetLand.x, y: s.targetLand.y } : null,
+            campaignId: s.campaignId != null && liveCampaignIds.has(s.campaignId) ? s.campaignId : null,
             cargo: { ...s.cargo },
         }));
+
+        const campaigns = Array.from(ai.campaigns ?? [], ([, c]) => ({
+            id: c.id,
+            villageId: c.villageId,
+            targetVillageId: c.targetVillageId,
+            tacticId: c.tacticId,
+            isNaval: Boolean(c.isNaval),
+            isRaid: Boolean(c.isRaid),
+            phase: c.phase,
+            phaseName: c.phaseName ?? c.phase,
+            phaseTime: round2(c.phaseTime ?? 0),
+            timer: round2(c.timer ?? 0),
+            stageX: round2(c.stageX),
+            stageY: round2(c.stageY),
+            anchorX: round2(c.anchorX),
+            anchorY: round2(c.anchorY),
+            marchAngle: round2(c.marchAngle ?? 0),
+            commanderId: c.commanderId != null && liveEntityIds.has(c.commanderId) ? c.commanderId : null,
+            memberIds: Array.isArray(c.memberIds) ? c.memberIds.filter((id) => liveEntityIds.has(id)) : [],
+            vesselId: c.vesselId != null && liveVesselIds.has(c.vesselId) ? c.vesselId : null,
+            ...(c.loot ? { loot: { ...c.loot } } : {}),
+            ...(c.lootCap != null ? { lootCap: c.lootCap } : {}),
+        })).filter((c) => liveVillageIds.has(c.villageId) && liveVillageIds.has(c.targetVillageId));
 
         return {
             version: SAVE_VERSION,
             savedAt: new Date().toISOString(),
+            aiTick: ai.aiTick ?? 0,
+            aiTimers: {
+                founding: round2(ai.foundingTimer ?? 0),
+                diplomacy: round2(ai.diplomacyTimer ?? 0),
+                family: round2(ai.familyTimer ?? 0),
+                colonize: round2(ai.colonizeTimer ?? 0),
+                warfare: round2(ai.warfareTimer ?? 0),
+            },
+            dangerZones: (ai.dangerZones || []).map((z) => ({ x: round2(z.x), y: round2(z.y), r: round2(z.r), t: round2(z.t) })),
+            ufos: (ai.ufos || []).map((u) => ({
+                x: round2(u.x), y: round2(u.y), vx: round2(u.vx), vy: round2(u.vy),
+                life: round2(u.life), maxLife: round2(u.maxLife),
+                beamTimer: round2(u.beamTimer), beamActive: round2(u.beamActive),
+            })),
             world: {
                 width: w.width,
                 height: w.height,
@@ -522,6 +575,7 @@ export class SaveManager {
                 preset: w.preset,
                 tickCount: w.tickCount,
                 rngState: w.rng ? w.rng.state >>> 0 : undefined,
+                wind: w.wind ? [round2(w.wind.x), round2(w.wind.y)] : undefined,
                 ageIndex: w.ageIndex,
                 ageTimer: w.ageTimer ?? 0,
                 seasonPhase: w.seasonPhase,
@@ -529,6 +583,10 @@ export class SaveManager {
                 laws: { ...w.laws },
                 types,
                 elev,
+                temp,
+                moist,
+                veg,
+                burning,
                 resources,
                 amounts,
                 blood,
@@ -541,6 +599,7 @@ export class SaveManager {
             villages,
             entities,
             vessels,
+            campaigns,
             // Kingdom ids are village ids; times are relative to now (ticks left / ticks since signed).
             treaties: Array.from(ai.treaties ?? [], ([key, t]) => ({
                 kingdoms: treatyKingdoms(key),
@@ -644,6 +703,55 @@ export class SaveManager {
             if (!Number.isInteger(rs) || rs < 0 || rs > 0xffffffff) fail(`world.rngState is not a uint32 (${String(rs)})`);
             ws.rngState = rs;
         }
+        ws.wind = null;
+        if (!absent(sw.wind)) {
+            if (!Array.isArray(sw.wind) || sw.wind.length !== 2 || !isFiniteNum(sw.wind[0]) || !isFiniteNum(sw.wind[1])) {
+                fail('world.wind must be [x, y] finite numbers');
+            }
+            ws.wind = { x: sw.wind[0], y: sw.wind[1] };
+        }
+        const aiTick = absent(data.aiTick) ? null : int(data, 'aiTick', 'save', 0);
+        if (aiTick !== null && aiTick < 0) fail('save.aiTick is negative');
+        ws.aiTick = aiTick;
+        ws.aiTimers = null;
+        if (!absent(data.aiTimers)) {
+            if (!isObj(data.aiTimers)) fail('save.aiTimers must be an object');
+            ws.aiTimers = {
+                founding: Math.max(0, num(data.aiTimers, 'founding', 'save.aiTimers', 0)),
+                diplomacy: Math.max(0, num(data.aiTimers, 'diplomacy', 'save.aiTimers', 0)),
+                family: Math.max(0, num(data.aiTimers, 'family', 'save.aiTimers', 0)),
+                colonize: Math.max(0, num(data.aiTimers, 'colonize', 'save.aiTimers', 0)),
+                warfare: Math.max(0, num(data.aiTimers, 'warfare', 'save.aiTimers', 0)),
+            };
+        }
+        const dangerZones = [];
+        for (let i = 0; i < arr(data, 'dangerZones', 'save').length; i++) {
+            const z = data.dangerZones[i];
+            const ctx = `dangerZones[${i}]`;
+            if (!isObj(z)) fail(`${ctx} is not an object`);
+            dangerZones.push({
+                x: reqNum(z, 'x', ctx),
+                y: reqNum(z, 'y', ctx),
+                r: Math.max(0, reqNum(z, 'r', ctx)),
+                t: Math.max(0, reqNum(z, 't', ctx)),
+            });
+        }
+        const ufos = [];
+        for (let i = 0; i < arr(data, 'ufos', 'save').length; i++) {
+            const u = data.ufos[i];
+            const ctx = `ufos[${i}]`;
+            if (!isObj(u)) fail(`${ctx} is not an object`);
+            ufos.push({
+                x: reqNum(u, 'x', ctx),
+                y: reqNum(u, 'y', ctx),
+                vx: reqNum(u, 'vx', ctx),
+                vy: reqNum(u, 'vy', ctx),
+                life: Math.max(0, reqNum(u, 'life', ctx)),
+                maxLife: Math.max(0.1, num(u, 'maxLife', ctx, 11)),
+                beamTimer: Math.max(0, num(u, 'beamTimer', ctx, 0.9)),
+                beamActive: Math.max(0, num(u, 'beamActive', ctx, 0)),
+            });
+        }
 
         // ---- Terrain ----
         if (!Array.isArray(sw.types)) fail('world.types must be an array');
@@ -664,10 +772,31 @@ export class SaveManager {
                 elevation[i] = Math.max(0, Math.min(1, ev / 100));
             }
         }
+        const readPctArray = (raw, label) => {
+            if (absent(raw)) return null;
+            if (!Array.isArray(raw) || raw.length !== N) fail(`world.${label} length mismatch`);
+            const out = new Float64Array(N);
+            for (let i = 0; i < N; i++) {
+                const v = raw[i];
+                if (absent(v)) continue;
+                if (!isFiniteNum(v)) fail(`world.${label}[${i}] is not a finite number`);
+                out[i] = Math.max(0, Math.min(1, v / 100));
+            }
+            return out;
+        };
+        const temp = readPctArray(sw.temp, 'temp');
+        const moist = readPctArray(sw.moist, 'moist');
+        const veg = readPctArray(sw.veg, 'veg');
         const checkIdx = (i, ctx) => {
             if (!Number.isInteger(i) || i < 0 || i >= N) fail(`${ctx} tile index ${JSON.stringify(i)} out of bounds`);
             return i;
         };
+        const fireDuration = new Float64Array(N);
+        for (const entry of arr(sw, 'burning', 'world')) {
+            if (!Array.isArray(entry) || !isFiniteNum(entry[1])) fail('world.burning entry is malformed');
+            const bi = checkIdx(entry[0], 'world.burning');
+            if (entry[1] > 0) fireDuration[bi] = entry[1];
+        }
         const resource = new Array(N).fill(null);
         const resourceAmount = new Array(N).fill(DEFAULT_RESOURCE_AMOUNT);
         for (const entry of arr(sw, 'resources', 'world')) {
@@ -749,6 +878,7 @@ export class SaveManager {
             }
             num(sv, 'raidCooldownLeft', ctx, 0);
             num(sv, 'caravanRaidedLeft', ctx, 0);
+            num(sv, 'confederatedCooldownLeft', ctx, 0);
             const govId = str(sv, 'government', ctx, null);
             if (govId !== null && !GOVERNMENTS[govId]) fail(`${ctx}.government "${govId}" is not a known government`);
             num(sv, 'treasury', ctx, 0);
@@ -790,7 +920,7 @@ export class SaveManager {
                 oldEntityIds.add(eid);
             }
             for (const k of ['hp', 'maxHp', 'age', 'maxAge', 'hunger', 'kills', 'level', 'xp', 'skillLevel', 'skillXp',
-                'childrenCount', 'poisonTimer', 'frozenTimer', 'routedTimer', 'armor', 'variant', 'fatigue', 'morale']) {
+                'childrenCount', 'poisonTimer', 'frozenTimer', 'routedTimer', 'armor', 'variant', 'stateTimer', 'fatigue', 'morale']) {
                 num(se, k, ctx, 0);
             }
             if (!absent(se.villageId)) {
@@ -861,6 +991,23 @@ export class SaveManager {
         }
         const savedCouncils = arr(data, 'councils', 'save');
         for (let i = 0; i < savedCouncils.length; i++) validateCouncil(savedCouncils[i], `councils[${i}]`);
+        const savedCampaigns = arr(data, 'campaigns', 'save');
+        for (let i = 0; i < savedCampaigns.length; i++) {
+            const sc = savedCampaigns[i];
+            const ctx = `campaigns[${i}]`;
+            if (!isObj(sc)) fail(`${ctx} is not an object`);
+            if (!Number.isInteger(sc.id)) fail(`${ctx}.id is not an integer`);
+            if (!Number.isInteger(sc.villageId) || !Number.isInteger(sc.targetVillageId)) fail(`${ctx} village refs must be integers`);
+            if (typeof sc.tacticId !== 'string') fail(`${ctx}.tacticId must be a string`);
+            for (const k of ['phaseTime', 'timer', 'stageX', 'stageY', 'anchorX', 'anchorY', 'marchAngle', 'lootCap']) {
+                num(sc, k, ctx, 0);
+            }
+            if (!absent(sc.memberIds) && (!Array.isArray(sc.memberIds) || sc.memberIds.some((m) => !Number.isInteger(m)))) {
+                fail(`${ctx}.memberIds is malformed`);
+            }
+            if (!absent(sc.commanderId) && !Number.isInteger(sc.commanderId)) fail(`${ctx}.commanderId is not an integer`);
+            if (!absent(sc.vesselId) && !Number.isInteger(sc.vesselId)) fail(`${ctx}.vesselId is not an integer`);
+        }
 
         // ================== Build (validation passed; construct fresh objects) ==================
         const villageIdMap = new Map();
@@ -911,7 +1058,8 @@ export class SaveManager {
             // Cooldowns are saved as ticks left; _commit rebases them on the live AI tick.
             v.raidCooldownUntil = Math.max(0, num(sv, 'raidCooldownLeft', ctx, 0));
             v.caravanRaidedUntil = Math.max(0, num(sv, 'caravanRaidedLeft', ctx, 0));
-            v.activeTactic = null; // tied to a campaign; campaigns are not persisted
+            v.confederatedUntil = Math.max(0, num(sv, 'confederatedCooldownLeft', ctx, 0));
+            v.activeTactic = str(sv, 'activeTactic', ctx, null);
             v.festivalSeason = num(sv, 'festivalSeason', ctx, -1);
             v.treeDebt = Math.max(0, num(sv, 'treeDebt', ctx, 0));
             const tm = isObj(sv.timers) ? sv.timers : {};
@@ -1120,6 +1268,7 @@ export class SaveManager {
             e.inventory = numberBag(se.inventory, e.inventory, `${ctx}.inventory`);
             e.memory.fatigue = Math.max(0, num(se, 'fatigue', ctx, 0));
             e.memory.morale = num(se, 'morale', ctx, e.memory.morale);
+            if (!absent(se.stateTimer)) e.stateTimer = Math.max(0, num(se, 'stateTimer', ctx, 0));
             if (se.resting === true) {
                 e.state = EntityState.REST;
                 e.memory.restReason = REST_REASONS.has(se.restReason) ? se.restReason : null;
@@ -1175,7 +1324,7 @@ export class SaveManager {
             s.beachhead = isObj(ss.beachhead) && isFiniteNum(ss.beachhead.x) && isFiniteNum(ss.beachhead.y) ? { x: ss.beachhead.x, y: ss.beachhead.y } : null;
             s.targetResource = typeof ss.targetResource === 'string' ? ss.targetResource : null;
             if (isObj(ss.targetLand) && isFiniteNum(ss.targetLand.x) && isFiniteNum(ss.targetLand.y)) s.targetLand = { x: ss.targetLand.x, y: ss.targetLand.y };
-            s.campaignId = null; // campaigns are not persisted; warships head home on their next update
+            s.campaignId = null; // remapped below when campaigns are restored
             s.cargo = numberBag(ss.cargo, s.cargo, `${ctx}.cargo`);
             for (const oldP of Array.isArray(ss.passengers) ? ss.passengers : []) {
                 const pe = entityByNewId.get(mapEntity(oldP));
@@ -1186,12 +1335,68 @@ export class SaveManager {
             vessels.push(s);
         }
 
+        // ---- Active campaigns & unit/vessel links ----
+        const villageByNewId = new Map(villages.map((v) => [v.id, v]));
+        const vesselIdMap = new Map();
+        for (let i = 0; i < savedVessels.length && i < vessels.length; i++) {
+            const oldVid = savedVessels[i].id;
+            if (Number.isInteger(oldVid)) vesselIdMap.set(oldVid, vessels[i].id);
+        }
+        const campaigns = [];
+        const campaignIdMap = new Map();
+        for (const sc of savedCampaigns) {
+            const attacker = villageByNewId.get(mapVillage(sc.villageId));
+            const target = villageByNewId.get(mapVillage(sc.targetVillageId));
+            const tactic = OFFENSIVE_TACTICS[sc.tacticId] ?? (sc.isRaid && sc.tacticId === RAID_TACTIC.id ? RAID_TACTIC : null);
+            if (!attacker || !target || !tactic) continue;
+            const camp = new ArmyGroup(attacker, target, tactic, Boolean(sc.isNaval));
+            campaignIdMap.set(sc.id, camp.id);
+            camp.isRaid = Boolean(sc.isRaid);
+            camp.phase = typeof sc.phase === 'string' ? sc.phase : 'staging';
+            camp.phaseName = typeof sc.phaseName === 'string' ? sc.phaseName : camp.phase;
+            camp.phaseTime = Math.max(0, num(sc, 'phaseTime', 'campaign', 0));
+            camp.timer = Math.max(0, num(sc, 'timer', 'campaign', 0));
+            camp.stageX = num(sc, 'stageX', 'campaign', camp.stageX);
+            camp.stageY = num(sc, 'stageY', 'campaign', camp.stageY);
+            camp.anchorX = num(sc, 'anchorX', 'campaign', camp.anchorX);
+            camp.anchorY = num(sc, 'anchorY', 'campaign', camp.anchorY);
+            camp.marchAngle = num(sc, 'marchAngle', 'campaign', camp.marchAngle);
+            camp.commanderId = mapEntity(sc.commanderId);
+            camp.memberIds = arr(sc, 'memberIds', 'campaign').map(mapEntity).filter((id) => id !== null);
+            for (let slot = 0; slot < camp.memberIds.length; slot++) {
+                const me = entityByNewId.get(camp.memberIds[slot]);
+                if (me) {
+                    me.campaignId = camp.id;
+                    me.formationSlot = slot;
+                }
+            }
+            if (camp.commanderId !== null && !camp.memberIds.includes(camp.commanderId)) camp.commanderId = camp.memberIds[0] ?? null;
+            if (!absent(sc.vesselId)) camp.vesselId = vesselIdMap.get(sc.vesselId) ?? null;
+            if (isObj(sc.loot)) camp.loot = numberBag(sc.loot, { food: 0, gold: 0, wood: 0, stone: 0 }, 'campaign.loot');
+            if (!absent(sc.lootCap)) camp.lootCap = Math.max(0, num(sc, 'lootCap', 'campaign', 0));
+            if (!camp.isRaid) attacker.activeTactic = camp.tacticId;
+            campaigns.push(camp);
+        }
+        for (let i = 0; i < savedVessels.length && i < vessels.length; i++) {
+            const oldCid = savedVessels[i].campaignId;
+            if (Number.isInteger(oldCid) && campaignIdMap.has(oldCid)) {
+                vessels[i].campaignId = campaignIdMap.get(oldCid);
+            }
+        }
+        // Clear stale activeTactic when no non-raid campaign survived
+        for (const v of villages) {
+            if (!campaigns.some((c) => !c.isRaid && c.villageId === v.id)) v.activeTactic = null;
+        }
+
         return {
             world: ws,
-            tiles: { tileType, elevation, resource, resourceAmount, blood, paved, stilts, cleared, zoneOwner },
+            tiles: { tileType, elevation, temp, moist, veg, fireDuration, resource, resourceAmount, blood, paved, stilts, cleared, zoneOwner },
             villages,
             entities,
             vessels,
+            campaigns,
+            dangerZones,
+            ufos,
             treaties,
             wars,
             councils,
@@ -1246,7 +1451,7 @@ export class SaveManager {
         w.rng = createSimRng(ws.rngState === null ? (ws.seed ^ Math.imul(ws.tickCount, 0x9e3779b1)) >>> 0 : ws.seed);
         if (ws.rngState !== null) w.rng.state = ws.rngState;
         const windAngle = windAngleForSeed(ws.seed);
-        w.wind = { x: Math.cos(windAngle), y: Math.sin(windAngle) };
+        w.wind = ws.wind ? { x: ws.wind.x, y: ws.wind.y } : { x: Math.cos(windAngle), y: Math.sin(windAngle) };
         w.preset = ws.preset;
         w.tickCount = ws.tickCount;
         w.ageIndex = ws.ageIndex;
@@ -1276,27 +1481,47 @@ export class SaveManager {
                 t.hasStilts = T.stilts[idx] === 1;
                 t.cleared = T.cleared[idx] === 1;
                 t.zoneOwner = T.zoneOwner[idx];
-                t.fireDuration = 0;
-                t.isBurning = false;
-                t.temperature = 0.5;
-                t.moisture = t.isWater() ? 1 : 0.5;
-                t.vegetation = type === TileType.FOREST ? 0.9 : type === TileType.GRASS ? 0.45 : 0;
+                t.temperature = T.temp ? T.temp[idx] : 0.5;
+                t.moisture = T.moist ? T.moist[idx] : (t.isWater() ? 1 : 0.5);
+                t.vegetation = T.veg ? T.veg[idx] : (type === TileType.FOREST ? 0.9 : type === TileType.GRASS ? 0.45 : 0);
+                const fd = T.fireDuration ? T.fireDuration[idx] : 0;
+                if (fd > 0 && !t.isWater() && type !== TileType.LAVA) {
+                    t.fireDuration = fd;
+                    t.isBurning = true;
+                    w.burningTiles.add(t);
+                } else {
+                    t.fireDuration = 0;
+                    t.isBurning = false;
+                }
                 if (type === TileType.LAVA) w.lavaTiles.add(t);
                 idx++;
             }
         }
 
+        const prevAiTick = ai.aiTick ?? 0;
         ai.reset();
         if (state.ids) ai.ids.copyFrom(state.ids);
+        ai.aiTick = ws.aiTick !== null ? ws.aiTick : prevAiTick;
+        if (ws.aiTimers) {
+            ai.foundingTimer = ws.aiTimers.founding;
+            ai.diplomacyTimer = ws.aiTimers.diplomacy;
+            ai.familyTimer = ws.aiTimers.family;
+            ai.colonizeTimer = ws.aiTimers.colonize;
+            ai.warfareTimer = ws.aiTimers.warfare;
+        }
+        ai.dangerZones = (state.dangerZones || []).map((z) => ({ ...z }));
+        ai.ufos = (state.ufos || []).map((u) => ({ ...u }));
         ai._activateContext?.();
         ai.spatialGrid?.clear?.();
         for (const v of state.villages) {
-            // Saved as ticks left: rebase on the live AI tick (which a load does not reset).
+            // Saved as ticks left: rebase on the restored AI tick.
             if (v.raidCooldownUntil > 0) v.raidCooldownUntil += ai.aiTick;
             if (v.caravanRaidedUntil > 0) v.caravanRaidedUntil += ai.aiTick;
+            if (v.confederatedUntil > 0) v.confederatedUntil += ai.aiTick;
             ai.villages.push(v);
             ai.villageMap.set(v.id, v);
         }
+        for (const c of state.campaigns ?? []) ai.campaigns.set(c.id, c);
         for (const t of state.treaties ?? []) {
             let terms = t.terms;
             if (terms && terms.nextPaymentIn != null) {
@@ -1316,6 +1541,8 @@ export class SaveManager {
             ai.entityMap.set(e.id, e);
         }
         ai.vessels = state.vessels;
+        engine.vfx?.reset?.();
+        engine.vfx?.syncUfos?.(ai.ufos);
         syncBuildingTiles(w, ai.villages, true);
         w.needsFullRedraw = true;
     }

@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MLP_PARAMS, MLP_ERAS, flattenMlp, mlpWeightsFor, predictMlpLogits, setMlpWeightsOverride, unflattenMlp } from '../js/rlMlp.js';
 import { RL_MLP_WEIGHTS } from '../js/rlMlpWeights.js';
 
@@ -66,7 +66,7 @@ export default function register(test) {
             const b = run('b.js');
             const strip = (p) => readFileSync(p, 'utf8').replace(/timestamp: [^,}]*/, '');
             assert.equal(strip(a), strip(b), 'same seed → same weights');
-            const probe = `const m = await import(${JSON.stringify(`file://${a}`)}); const W = m.RL_MLP_WEIGHTS[3];
+            const probe = `const m = await import(${JSON.stringify(pathToFileURL(a).href)}); const W = m.RL_MLP_WEIGHTS[3];
                 console.log(JSON.stringify([W.w1.length + W.b1.length + W.w2.length + W.b2.length, m.RL_MLP_META.seed, m.RL_MLP_META.generations]));`;
             const got = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', probe], { encoding: 'utf8' }));
             assert.deepEqual(got, [361, 7, 1]);

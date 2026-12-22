@@ -13,6 +13,8 @@
  *
  * Acceptance (spec §8): T1 mortality 1.5–2.5× that of T4–T6; RL < 0.08 ms/tick.
  */
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { World } from '../js/world.js';
 import { AISystem } from '../js/simulationAI.js';
 import { Entity } from '../js/entity.js';
@@ -167,4 +169,4 @@ function main() {
     }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();

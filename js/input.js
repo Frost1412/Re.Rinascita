@@ -43,6 +43,10 @@ export class Input {
         this.activeTouches = new Map();
         this.lastPinchDist = null;
         this.lastPinchMid = null;
+        this.touchMode = null; // 'pending' | 'pan' | 'paint' | 'pinch'
+        this.touchStartScreen = null;
+        this.touchStartTile = null;
+        this.touchLastScreen = null;
 
         this._boundHandlers = {};
         this._attachListeners();
@@ -207,13 +211,33 @@ export class Input {
         if (this.activeTouches.size === 1) {
             const only = this.activeTouches.values().next().value;
             this._updateHover(only.x, only.y);
-            this.isPainting = true;
-            this.lastPaintedTile = { x: this.hoverTile.x, y: this.hoverTile.y };
-            this.callbacks.onApplyTool?.(this.hoverTile.x, this.hoverTile.y);
+            this.touchStartScreen = { x: only.x, y: only.y };
+            this.touchLastScreen = { x: only.x, y: only.y };
+            this.touchStartTile = { x: this.hoverTile.x, y: this.hoverTile.y };
+            if (this.panMode) {
+                this.touchMode = 'pan';
+                this.isPanning = true;
+                this.isPainting = false;
+                this.lastPaintedTile = null;
+                this.canvas.classList.add('is-panning');
+                this.callbacks.onManualPan?.();
+            } else {
+                // Defer tool application until touchend (tap) or clear single-finger drag,
+                // so a staggered second finger starting a pinch never fires a stray tool.
+                this.touchMode = 'pending';
+                this.isPainting = false;
+                this.lastPaintedTile = null;
+            }
         } else if (this.activeTouches.size >= 2) {
-            // Switch to pinch-to-zoom + two-finger pan
+            // Switch to pinch-to-zoom + two-finger pan; cancel any pending tap/paint
+            this.touchMode = 'pinch';
             this.isPainting = false;
+            this.isPanning = false;
             this.lastPaintedTile = null;
+            this.touchStartScreen = null;
+            this.touchStartTile = null;
+            this.canvas.classList.remove('is-panning');
+            this.callbacks.onManualPan?.();
             const [a, b] = Array.from(this.activeTouches.values());
             this.lastPinchDist = Math.hypot(b.x - a.x, b.y - a.y);
             this.lastPinchMid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
@@ -231,18 +255,41 @@ export class Input {
             }
         }
 
-        if (this.activeTouches.size === 1 && this.isPainting) {
+        if (this.activeTouches.size === 1) {
             const only = this.activeTouches.values().next().value;
-            this._updateHover(only.x, only.y);
-            if (this.lastPaintedTile) {
-                this._applyLine(
-                    this.lastPaintedTile.x,
-                    this.lastPaintedTile.y,
-                    this.hoverTile.x,
-                    this.hoverTile.y
-                );
+            if (this.touchMode === 'pan') {
+                if (this.touchLastScreen) {
+                    this.camera.panByScreenDelta(only.x - this.touchLastScreen.x, only.y - this.touchLastScreen.y);
+                }
+                this.touchLastScreen = { x: only.x, y: only.y };
+                this._updateHover(only.x, only.y);
+                return;
             }
-            this.lastPaintedTile = { x: this.hoverTile.x, y: this.hoverTile.y };
+            if (this.touchMode === 'pending' && this.touchStartScreen) {
+                const moved = Math.hypot(only.x - this.touchStartScreen.x, only.y - this.touchStartScreen.y);
+                if (moved < 10) return;
+                this.touchMode = 'paint';
+                this.isPainting = true;
+                this._updateHover(only.x, only.y);
+                const start = this.touchStartTile ?? { x: this.hoverTile.x, y: this.hoverTile.y };
+                this._applyLine(start.x, start.y, this.hoverTile.x, this.hoverTile.y);
+                this.lastPaintedTile = { x: this.hoverTile.x, y: this.hoverTile.y };
+                return;
+            }
+            if (this.touchMode === 'paint' && this.isPainting) {
+                this._updateHover(only.x, only.y);
+                if (this.lastPaintedTile) {
+                    this._applyLine(
+                        this.lastPaintedTile.x,
+                        this.lastPaintedTile.y,
+                        this.hoverTile.x,
+                        this.hoverTile.y
+                    );
+                } else {
+                    this.callbacks.onApplyTool?.(this.hoverTile.x, this.hoverTile.y);
+                }
+                this.lastPaintedTile = { x: this.hoverTile.x, y: this.hoverTile.y };
+            }
         } else if (this.activeTouches.size >= 2) {
             const [a, b] = Array.from(this.activeTouches.values());
             const dist = Math.hypot(b.x - a.x, b.y - a.y);
@@ -265,19 +312,43 @@ export class Input {
         for (const touch of e.changedTouches) {
             this.activeTouches.delete(touch.identifier);
         }
+        if (e.type === 'touchcancel') {
+            this.touchMode = this.activeTouches.size > 0 ? 'pinch' : null;
+            this.touchStartScreen = null;
+            this.touchStartTile = null;
+            this.touchLastScreen = null;
+            this.isPainting = false;
+            this.isPanning = false;
+            this.lastPaintedTile = null;
+            this.lastPinchDist = null;
+            this.lastPinchMid = null;
+            this.canvas.classList.remove('is-panning');
+            return;
+        }
         if (this.activeTouches.size < 2) {
             this.lastPinchDist = null;
             this.lastPinchMid = null;
         }
         if (this.activeTouches.size === 0) {
+            if (this.touchMode === 'pending' && this.touchStartScreen && this.touchStartTile) {
+                this._updateHover(this.touchStartScreen.x, this.touchStartScreen.y);
+                this.callbacks.onApplyTool?.(this.touchStartTile.x, this.touchStartTile.y);
+            }
+            this.touchMode = null;
+            this.touchStartScreen = null;
+            this.touchStartTile = null;
+            this.touchLastScreen = null;
             this.isPainting = false;
+            this.isPanning = false;
             this.lastPaintedTile = null;
+            this.canvas.classList.remove('is-panning');
         }
     }
 
     _onKeyDown(e) {
-        // Ignore shortcuts when typing inside inputs
-        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        // Ignore shortcuts when typing inside inputs or when a modal/title overlay blocks shortcuts
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+        if (this.callbacks.shouldBlockShortcuts?.(e)) return;
 
         const key = e.key.toLowerCase();
 
@@ -349,6 +420,13 @@ export class Input {
         this.isPanning = false;
         this.isPainting = false;
         this.lastPaintedTile = null;
+        this.activeTouches.clear();
+        this.touchMode = null;
+        this.touchStartScreen = null;
+        this.touchStartTile = null;
+        this.touchLastScreen = null;
+        this.lastPinchDist = null;
+        this.lastPinchMid = null;
         this.canvas.classList.remove('space-pan-ready', 'is-panning');
     }
 

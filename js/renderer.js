@@ -635,6 +635,9 @@ export class Renderer {
             this._drawCaptureRings(ctx, ai);
             this._drawEntityOverlays(ctx);
             if (this.showZones) this._drawVillageLabels(ctx, ai);
+            else this._labelRects = null;
+        } else {
+            this._labelRects = null;
         }
 
         // 5. Drifting cloud shadows & tiny ambient gliding birds
@@ -646,6 +649,7 @@ export class Renderer {
 
         // 7. VFX particles, lightning bolts, meteors & shockwaves (base pass; additive light comes after the tint)
         if (vfx) {
+            vfx.avoidRects = this._labelRects || null;
             vfx.render(ctx, nightFactor, true);
         }
 
@@ -1092,19 +1096,30 @@ export class Renderer {
 
     /** Village name / population labels, drawn after the world pass so props never cover them. */
     _drawVillageLabels(ctx, ai) {
-        if (this.camera.zoom < 0.42) return;
+        if (this.camera.zoom < 0.42) {
+            this._labelRects = null;
+            return;
+        }
         const ts = this.world.tileSize;
+        const rects = this._labelRects || (this._labelRects = []);
+        rects.length = 0;
+        const labelLift = this.camera.zoom >= 1.5 ? 22 : 16;
         for (let i = 0; i < ai.villages.length; i++) {
             const v = ai.villages[i];
             ctx.globalAlpha = 0.96;
             ctx.font = '700 11px "Be Vietnam Pro", ui-sans-serif, system-ui, sans-serif';
             ctx.textAlign = 'center';
             const label = `${v.name} (${v.population})`;
-            const ly = v.centerY * ts - 16;
+            const ly = v.centerY * ts - labelLift;
             const lx = (v.centerX + 0.5) * ts;
             const tw = ctx.measureText(label).width;
+            const bx = lx - tw * 0.5 - 5;
+            const by = ly - 10;
+            const bw = tw + 10;
+            const bh = 14;
+            rects.push({ x0: bx, y0: by, x1: bx + bw, y1: by + bh });
             ctx.fillStyle = 'rgba(8, 16, 24, 0.68)';
-            ctx.fillRect(lx - tw * 0.5 - 5, ly - 10, tw + 10, 14);
+            ctx.fillRect(bx, by, bw, bh);
             ctx.lineJoin = 'round';
             ctx.lineWidth = 2.2;
             ctx.strokeStyle = 'rgba(0,0,0,0.85)';

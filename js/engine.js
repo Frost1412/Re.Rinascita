@@ -97,6 +97,7 @@ export class Engine {
                     this.onFollowChange?.(false);
                 }
             },
+            shouldBlockShortcuts: options.shouldBlockShortcuts ?? null,
         });
 
         this._boundResize = () => this.handleResize();
@@ -160,44 +161,34 @@ export class Engine {
         this.renderer.resize(window.innerWidth, window.innerHeight);
     }
 
+    /** Resets transient engine clocks, VFX, and selection state when replacing the active world. */
+    _resetRuntimeState() {
+        this.accumulator = 0;
+        this._warCheckTimer = 0;
+        this._warNearView = false;
+        this.vfx?.reset?.();
+        this.inspectedTile = null;
+        this.inspectedEntity = null;
+        this.hoveredEntity = null;
+        this.followTarget = false; // Smoothly track inspected entity or village when enabled
+        this.onFollowChange?.(false);
+        this.onInspectTile?.(null);
+    }
+
     /** Regenerates a fresh procedural world for the given preset. */
     regenerateWorld(preset = this.world.preset, seed) {
         this.world.generate(preset, seed);
         this.ai.seedStarterWorld();
-        this.inspectedTile = null;
-        this.inspectedEntity = null;
-        this.hoveredEntity = null;
-        this.followTarget = false; // Smoothly track inspected entity or village when enabled
-        this.onInspectTile?.(null);
+        this._resetRuntimeState();
         this.camera.fitToWorld();
         this._emitStats();
     }
 
-    /** Clears all entities, villages, buildings, fires, and lava, resetting terrain to shallow ocean. */
+    /** Clears all entities, villages, buildings, fires, and lava, resetting terrain to deep ocean. */
     clearAll() {
         this.ai.reset();
-        this.world.burningTiles.clear();
-        this.world.lavaTiles.clear();
-        this.world.tickCount = 0;
-        for (let y = 0; y < this.world.height; y++) {
-            for (let x = 0; x < this.world.width; x++) {
-                const t = this.world.tiles[y][x];
-                t.type = TileType.DEEP_WATER;
-                t.elevation = 0.18;
-                t.moisture = 1;
-                t.temperature = 0.5;
-                t.vegetation = 0;
-                t.fireDuration = 0;
-                t.isBurning = false;
-                t.zoneOwner = null;
-            }
-        }
-        this.world.needsFullRedraw = true;
-        this.inspectedTile = null;
-        this.inspectedEntity = null;
-        this.hoveredEntity = null;
-        this.followTarget = false; // Smoothly track inspected entity or village when enabled
-        this.onInspectTile?.(null);
+        this.world.clearAll();
+        this._resetRuntimeState();
         this._emitStats();
     }
 
@@ -375,7 +366,7 @@ export class Engine {
         try {
             // VFX view culling (world px), set before the sim ticks so their spawns are culled to the view
             const vb = this.camera.getVisibleBounds();
-            this.vfx.setView(vb.left, vb.top, vb.right, vb.bottom);
+            this.vfx.setView(vb.left, vb.top, vb.right, vb.bottom, this.camera.viewWidth, this.camera.viewHeight);
 
             // Fixed-timestep simulation ticks scaled by time speed
             if (this.speed > 0) {
@@ -393,6 +384,7 @@ export class Engine {
             }
 
             // Update VFX & ambient environment/creature sounds
+            this.vfx.syncUfos?.(this.ai.ufos);
             this.vfx.update(dt);
             const nightFactor = this.renderer.getNightFactor(this.elapsedTime);
             this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor);

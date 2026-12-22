@@ -99,6 +99,8 @@ export const RAID_PLUNDER_SECONDS = 20;
 /** Ticks between two raids of a village, and how long a raided market's caravans stay home. */
 export const RAID_COOLDOWN_TICKS = 600;
 export const RAID_CARAVAN_TICKS = 600;
+/** Minimum ticks before a confederated realm/village can confederate again (10 years). */
+export const CONFEDERATION_COOLDOWN_TICKS = 1200;
 /** Harbour trade: food shipped per sale, food the seller keeps back, gold the buyer pays, trust gained. */
 export const HARBOR_TRADE_FOOD = 4;
 const HARBOR_TRADE_FOOD_RESERVE = 16;
@@ -180,6 +182,8 @@ export class AISystem {
         this.simEvents = [];
         /** @type {{x: number, y: number, r: number, t: number}[]} Short-lived danger zones creatures avoid (see addDanger) */
         this.dangerZones = [];
+        /** @type {{x: number, y: number, vx: number, vy: number, life: number, maxLife: number, beamTimer: number, beamActive: number}[]} Simulation-driven UFO saucers */
+        this.ufos = [];
 
         /** Per-world id counters for entities/buildings/villages/vessels/campaigns (reset with the world). */
         this.ids = new IdCounters();
@@ -638,12 +642,15 @@ export class AISystem {
     reset() {
         this.ids.reset();
         this._activateContext();
+        this.aiTick = 0;
         this.entities = [];
         this.entityMap.clear();
         this.villages = [];
         this.villageMap.clear();
         this.foundingTimer = 0;
         this.diplomacyTimer = 0;
+        this.familyTimer = 0;
+        this.colonizeTimer = 0;
         this.vessels = [];
         this.campaigns.clear();
         this.treaties.clear();
@@ -655,10 +662,73 @@ export class AISystem {
         this._buildingSig = null;
         this.simEvents = [];
         this.dangerZones = [];
+        this.ufos = [];
+        this._infectedCivCount = 0;
         this._wildlifeCalls = 0;
         this._wildHabitat = null;
         this._wildCaps = null;
+        this._wildCountKey = null;
+        this._wildCountCache = null;
         if (this.world?.tiles) syncBuildingTiles(this.world, this.villages);
+    }
+
+    /** Spawns a deterministic simulation-owned UFO saucer driven by ai.step(dt) and simRandom(). */
+    spawnUfo(wx, wy) {
+        this._activateContext();
+        const angle = simRandom() * Math.PI * 2;
+        const ufo = {
+            x: wx,
+            y: wy,
+            vx: Math.cos(angle) * 52,
+            vy: Math.sin(angle) * 52,
+            life: 11.0,
+            maxLife: 11.0,
+            beamTimer: 0.9,
+            beamActive: 0,
+        };
+        this.ufos.push(ufo);
+        return ufo;
+    }
+
+    _updateUfos(dt) {
+        if (this.ufos.length === 0) return;
+        const ts = this.world.tileSize;
+        for (let i = this.ufos.length - 1; i >= 0; i--) {
+            const u = this.ufos[i];
+            u.life -= dt;
+            if (u.life <= 0) {
+                this.ufos[i] = this.ufos[this.ufos.length - 1];
+                this.ufos.pop();
+                continue;
+            }
+            u.x += u.vx * dt;
+            u.y += u.vy * dt + Math.sin(u.life * 4) * 14 * dt;
+            u.beamActive = Math.max(0, u.beamActive - dt);
+            u.beamTimer -= dt;
+            if (u.beamTimer <= 0) {
+                u.beamTimer = 1.65;
+                u.beamActive = 0.45;
+                const tx = Math.floor(u.x / ts);
+                const ty = Math.floor(u.y / ts);
+                const tile = this.world.getTile(tx, ty);
+                if (tile && !tile.isWater()) {
+                    tile.type = TileType.ASH;
+                    tile.vegetation = 0;
+                    this.world.markDirty(tile);
+                }
+                this.damageEntitiesInRadius(tx + 0.5, ty + 0.5, 2.6, 55, 2.2, false);
+                this.damageBuildingsInRadius(tx + 0.5, ty + 0.5, 2.2, 110);
+                if (this.vfx) {
+                    if (this.vfx.isVisible?.(u.x, u.y)) {
+                        this.vfx.emit?.(u.x, u.y + 18, 0, 120, 3, '#72efdd', 0.25, 0, true, true);
+                        this.vfx.spawnFlash?.(u.x, u.y + 26, 30, '#72efdd', 0.4);
+                    }
+                    this.vfx.addShake?.(4, u.x, u.y);
+                    this.vfx.spawnExplosion?.(u.x, u.y + 24, 0.75);
+                }
+                sfxAt(this, tx + 0.5, ty + 0.5)?.playPlasmaZap?.();
+            }
+        }
     }
 
     /**
@@ -1027,6 +1097,7 @@ export class AISystem {
         }
         this._rebuildSpatialHash();
         this._runSimEvents(dt);
+        this._updateUfos(dt);
         this._tickDangerZones(dt);
         updateBeastPressure(this);
         let infectedCiv = 0;
@@ -3209,15 +3280,30 @@ export class AISystem {
                 this._adjustKingdomTrust(nearest.kingdomId, v.kingdomId, -10);
             }
 
-            // Path A: Peaceful Confederation if deeply allied & >= 2.2x stronger (never for blood_hegemon!)
+            // Path A: Peaceful Confederation at the kingdom level if deeply allied & >= 2.2x stronger
+            // (never for blood_hegemon, and locked for CONFEDERATION_COOLDOWN_TICKS after joining)
             const tier = this._kingdomTier(v.kingdomId, nearest.kingdomId);
-            if (saturated && v.doctrine !== 'blood_hegemon' && tier === 'allied' && v.population >= Math.max(20, nearest.population * 2.2)) {
+            const targetKingdomId = nearest.kingdomId;
+            const targetVillages = this.villages.filter((o) => o.kingdomId === targetKingdomId);
+            const onCooldown = targetVillages.some((o) => (o.confederatedUntil ?? 0) > this.aiTick);
+            const myKingdomPop = this._kingdomPopulation(v.kingdomId);
+            const theirKingdomPop = this._kingdomPopulation(targetKingdomId);
+            if (
+                saturated &&
+                v.doctrine !== 'blood_hegemon' &&
+                tier === 'allied' &&
+                !onCooldown &&
+                myKingdomPop >= Math.max(20, theirKingdomPop * 2.2)
+            ) {
                 const oldName = nearest.kingdomName;
-                nearest.kingdomId = v.kingdomId;
-                nearest.kingdomName = v.kingdomName;
-                nearest.color = v.color;
-                nearest.isCapital = false;
-                this._adoptKingdomStance(nearest, v);
+                for (const tv of targetVillages) {
+                    tv.kingdomId = v.kingdomId;
+                    tv.kingdomName = v.kingdomName;
+                    tv.color = v.color;
+                    tv.isCapital = false;
+                    tv.confederatedUntil = this.aiTick + CONFEDERATION_COOLDOWN_TICKS;
+                    this._adoptKingdomStance(tv, v);
+                }
                 this._pruneDeadKingdoms();
                 this.world.logEvent('crown', 'event.confederation', `${oldName} → ${v.kingdomName}`, nearest.centerX, nearest.centerY);
                 return;

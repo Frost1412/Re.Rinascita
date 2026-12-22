@@ -47,6 +47,26 @@ export class Tile {
         this.blocked = false; // Footprint tile other than the door: impassable (derived, not saved)
     }
 
+    /** Resets all terrain, resource, combat, and urban state to a clean deep-water tile. */
+    reset() {
+        this.type = TileType.DEEP_WATER;
+        this.elevation = 0.18;
+        this.temperature = 0.5;
+        this.moisture = 1;
+        this.fireDuration = 0;
+        this.isBurning = false;
+        this.vegetation = 0;
+        this.resource = null;
+        this.resourceAmount = 0;
+        this.blood = 0;
+        this.cleared = false;
+        this.paved = 0;
+        this.hasStilts = false;
+        this.zoneOwner = null;
+        this.buildingId = null;
+        this.blocked = false;
+    }
+
     /** Returns true if this tile can be ignited by fire. */
     isFlammable() {
         return (
@@ -215,6 +235,28 @@ export class World {
         this.seasonTimer = 0;
         this.generator.generate(this, preset, seed);
         this.resetSimRng();
+    }
+
+    /** Clears all tiles, active sets, clocks, and chronicles back to an empty ocean world. */
+    clearAll() {
+        this.burningTiles.clear();
+        this.lavaTiles.clear();
+        this.dirtyTiles.clear();
+        this.majorEvents = [];
+        this.activityEvents = [];
+        this.events = this.majorEvents;
+        this.tickCount = 0;
+        this.ageIndex = 0;
+        this.ageTimer = 0;
+        this.seasonPhase = 0;
+        this.seasonTimer = 0;
+        for (let y = 0; y < this.height; y++) {
+            for (let x = 0; x < this.width; x++) {
+                this.tiles[y][x].reset();
+            }
+        }
+        this.resetSimRng();
+        this.needsFullRedraw = true;
     }
 
     /** Reseeds the simulation RNG and initial wind from this.seed (new world / old saves without RNG state). */

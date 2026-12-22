@@ -15,11 +15,12 @@
  */
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { availableParallelism } from 'node:os';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const importModule = (rel) => import(pathToFileURL(join(ROOT, rel)).href);
 const TICKS_PER_YEAR = 120;
 const TICK_DT = 1 / 20;
 
@@ -38,10 +39,10 @@ function scenariosFor(era) {
 // ------------------------------------------------------------------ evaluation (worker side)
 async function evaluate({ era, theta, scenario, years }) {
     const [{ World }, { AISystem }, mlp, { profileFor }] = await Promise.all([
-        import(join(ROOT, 'js/world.js')),
-        import(join(ROOT, 'js/simulationAI.js')),
-        import(join(ROOT, 'js/rlMlp.js')),
-        import(join(ROOT, 'js/rlBrain.js')),
+        importModule('js/world.js'),
+        importModule('js/simulationAI.js'),
+        importModule('js/rlMlp.js'),
+        importModule('js/rlBrain.js'),
     ]);
     mlp.setMlpWeightsOverride({ [era]: mlp.unflattenMlp(Float32Array.from(theta)) });
     const w = new World(120, 120, 16);
@@ -183,7 +184,7 @@ function makePool(n) {
 
 async function main() {
     const opt = parseArgs(process.argv.slice(2));
-    const { MLP_PARAMS, unflattenMlp } = await import(join(ROOT, 'js/rlMlp.js'));
+    const { MLP_PARAMS, unflattenMlp } = await importModule('js/rlMlp.js');
     const log = (...m) => opt.quiet || console.log(...m);
     const pool = makePool(Math.max(1, Math.min(opt.workers, opt.pairs * 2 + 1)));
     const gauss = gaussianSource(opt.seed);

@@ -222,7 +222,8 @@ export class AudioEngine {
             ret.gain.value = 0.4;
             this.reverbSend.connect(conv);
             conv.connect(ret);
-            ret.connect(this.limiter);
+            // Route reverb return through sfxBus so Effects=0 and SFX mute silence both dry audio and tail
+            ret.connect(this.sfxBus);
 
             this._applyGains(true);
 
@@ -405,7 +406,10 @@ export class AudioEngine {
     _canPlay(key, minGapMs = 60, opts = {}) {
         const pos = this._pos;
         this._pos = null;
-        if (this.muted || !this.ctx || !this.sfxBus || this.ctx.state !== 'running') return false;
+        const isAmb = opts.bus === 'ambience';
+        const bus = isAmb ? this.ambBus : this.sfxBus;
+        if (this.muted || !this.ctx || !bus || this.ctx.state !== 'running') return false;
+        if (isAmb && this.volumes.ambience <= 0) return false;
         const now = nowMs();
         const prev = this._lastPlay.get(key) ?? -Infinity;
         if (now - prev < minGapMs) return false;
@@ -430,14 +434,15 @@ export class AudioEngine {
             g.connect(p);
             out = p;
         }
-        out.connect(this.sfxBus);
-        if (opts.reverb) {
+        out.connect(bus);
+        if (opts.reverb && !isAmb) {
             const s = ctx.createGain();
             s.gain.value = opts.reverb;
             out.connect(s);
             s.connect(this.reverbSend);
         }
         this._voice = g;
+        this._voiceBus = bus;
         this._jitter = opts.ui ? 1 : 0.96 + Math.random() * 0.08;
         return true;
     }
@@ -934,15 +939,15 @@ export class AudioEngine {
     }
 
     // =========================================================================
-    // Ambience one-shots
+    // Ambience one-shots (routed through ambBus)
     // =========================================================================
     playAmbientWaves() {
-        if (!this._canPlay('waves', 3200, { priority: PRIORITY.CHATTER, dur: 1.1 })) return;
+        if (!this._canPlay('waves', 3200, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 1.1 })) return;
         this._sweep(1.05, 300, 700, 'lowpass', 0.06);
     }
 
     playBirds(level = 1) {
-        if (!this._canPlay('birds', 900, { priority: PRIORITY.CHATTER, dur: 0.3 })) return;
+        if (!this._canPlay('birds', 900, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 0.3 })) return;
         this._voice.gain.value *= 0.5 + 0.5 * level;
         this._panRandom(0.8);
         const base = 1650 + Math.random() * 900;
@@ -954,7 +959,7 @@ export class AudioEngine {
     }
 
     playCricket(level = 1) {
-        if (!this._canPlay('cricket', 250, { priority: PRIORITY.CHATTER, dur: 0.3 })) return;
+        if (!this._canPlay('cricket', 250, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 0.3 })) return;
         this._voice.gain.value *= 0.4 + 0.6 * level;
         this._panRandom(0.9);
         const f = 4300 + Math.random() * 500;
@@ -962,14 +967,14 @@ export class AudioEngine {
     }
 
     playCrackle(level = 1) {
-        if (!this._canPlay('crackle', 40, { priority: PRIORITY.CHATTER, dur: 0.05 })) return;
+        if (!this._canPlay('crackle', 40, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 0.05 })) return;
         this._voice.gain.value *= 0.4 + 0.6 * level;
         this._panRandom(0.6);
         this._noise(0.012 + Math.random() * 0.02, 2500 + Math.random() * 3000, 'highpass', 0.09);
     }
 
     playWind() {
-        if (!this._canPlay('wind', 3800, { priority: PRIORITY.CHATTER, dur: 1.2 })) return;
+        if (!this._canPlay('wind', 3800, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 1.2 })) return;
         this._sweep(1.1, 500, 900 + Math.random() * 220, 'bandpass', 0.05);
     }
 
@@ -982,7 +987,7 @@ export class AudioEngine {
         const p = ctx.createStereoPanner();
         p.pan.value = (Math.random() * 2 - 1) * width;
         g.connect(p);
-        p.connect(this.sfxBus);
+        p.connect(this._voiceBus || this.sfxBus);
     }
 
     // =========================================================================

@@ -470,20 +470,25 @@ export class GodPowers {
     }
 
     _ufo(cx, cy, wx, wy) {
-        this.vfx.spawnUfo(wx, wy, (ux, uy) => {
-            const tx = Math.floor(ux / this.world.tileSize);
-            const ty = Math.floor(uy / this.world.tileSize);
-            this._sfx(ux, uy)?.playPlasmaZap();
-            this.vfx.spawnExplosion(ux, uy + 24, 0.75);
-            const tile = this.world.getTile(tx, ty);
-            if (tile && !tile.isWater()) {
-                tile.type = TileType.ASH;
-                tile.vegetation = 0;
-                this.world.markDirty(tile);
-            }
-            this.ai.damageEntitiesInRadius(tx + 0.5, ty + 0.5, 2.6, 55, 2.2, false);
-            this.ai.damageBuildingsInRadius(tx + 0.5, ty + 0.5, 2.2, 110);
-        });
+        if (typeof this.ai.spawnUfo === 'function') {
+            this.ai.spawnUfo(wx, wy);
+            this.vfx?.syncUfos?.(this.ai.ufos);
+        } else {
+            this.vfx.spawnUfo(wx, wy, (ux, uy) => {
+                const tx = Math.floor(ux / this.world.tileSize);
+                const ty = Math.floor(uy / this.world.tileSize);
+                this._sfx(ux, uy)?.playPlasmaZap();
+                this.vfx.spawnExplosion(ux, uy + 24, 0.75);
+                const tile = this.world.getTile(tx, ty);
+                if (tile && !tile.isWater()) {
+                    tile.type = TileType.ASH;
+                    tile.vegetation = 0;
+                    this.world.markDirty(tile);
+                }
+                this.ai.damageEntitiesInRadius(tx + 0.5, ty + 0.5, 2.6, 55, 2.2, false);
+                this.ai.damageBuildingsInRadius(tx + 0.5, ty + 0.5, 2.2, 110);
+            });
+        }
         this._sfx(wx, wy)?.playUfoHum();
         this.world.logEvent('ufo', 'event.ufo', `(${cx},${cy})`);
         return true;

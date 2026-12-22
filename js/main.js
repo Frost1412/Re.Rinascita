@@ -207,6 +207,8 @@ function init() {
     const lblMenuCodex = document.getElementById('lblMenuCodex');
     const lblMenuSfx = document.getElementById('lblMenuSfx');
     const lblMenuBgm = document.getElementById('lblMenuBgm');
+    const btnFlashMode = document.getElementById('btnFlashMode');
+    const lblMenuFlashes = document.getElementById('lblMenuFlashes');
     const lblMenuLang = document.getElementById('lblMenuLang');
     const lblHelpTitle = document.getElementById('lblHelpTitle');
     const btnCloseHelp = document.getElementById('btnCloseHelp');
@@ -430,6 +432,43 @@ function init() {
         }
     };
 
+    const focusWorldTile = (tx, ty) => {
+        if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
+        if (engine.followTarget) {
+            engine.followTarget = false;
+            engine.onFollowChange?.(false);
+        }
+        engine.camera.zoom = Math.max(engine.camera.zoom, 1.8);
+        engine.camera.x = (tx + 0.5) * engine.world.tileSize;
+        engine.camera.y = (ty + 0.5) * engine.world.tileSize;
+        engine.camera.clamp();
+    };
+
+    const formatEventPayload = (ev) => {
+        const raw = ev?.payload;
+        if (!raw) return '';
+        if (ev.textKey === 'event.age') return t(`age.${raw}`);
+        if (ev.textKey === 'event.seasonCycle' && typeof raw === 'string' && raw.startsWith('#')) {
+            const idx = (parseInt(raw.slice(1), 10) - 1) & 3;
+            return t(`season.${SEASON_IDS[idx] || 'spring'}`);
+        }
+        if (typeof raw === 'string' && (ev.textKey === 'event.defenseDoctrine' || ev.textKey === 'event.monsterDefense')) {
+            const m = /^(.*:\s*)([a-z_]+)$/.exec(raw);
+            if (m) {
+                const tr = t(`defense.${m[2]}`);
+                if (tr && tr !== `defense.${m[2]}`) return `${m[1]}${tr}`;
+            }
+        }
+        if (typeof raw === 'string' && (ev.textKey === 'event.government' || ev.textKey === 'event.reform')) {
+            const m = /^(.*:\s*)([a-z_]+)$/.exec(raw);
+            if (m) {
+                const tr = t(`gov.${m[2]}`);
+                if (tr && tr !== `gov.${m[2]}`) return `${m[1]}${tr}`;
+            }
+        }
+        return raw;
+    };
+
     let lastRankingSig = '';
     const renderRanking = () => {
         const list = [...engine.ai.villages].sort(
@@ -458,13 +497,7 @@ function init() {
             .join('');
         rankingList.querySelectorAll('[data-rank-x]').forEach((row) => {
             row.addEventListener('click', () => {
-                const rx = Number(row.dataset.rankX);
-                const ry = Number(row.dataset.rankY);
-                if (!Number.isNaN(rx) && !Number.isNaN(ry)) {
-                    engine.camera.x = (rx + 0.5) * engine.world.tileSize;
-                    engine.camera.y = (ry + 0.5) * engine.world.tileSize;
-                    engine.camera.clamp();
-                }
+                focusWorldTile(Number(row.dataset.rankX), Number(row.dataset.rankY));
             });
         });
     };
@@ -491,12 +524,7 @@ function init() {
         }
         historyList.innerHTML = events
             .map((ev) => {
-                let detail = ev.payload;
-                if (ev.textKey === 'event.age') detail = t(`age.${ev.payload}`);
-                else if (ev.textKey === 'event.seasonCycle' && typeof ev.payload === 'string' && ev.payload.startsWith('#')) {
-                    const idx = (parseInt(ev.payload.slice(1), 10) - 1) & 3;
-                    detail = t(`season.${SEASON_IDS[idx] || 'spring'}`);
-                }
+                const detail = formatEventPayload(ev);
                 const icon = HISTORY_ICON_MAP[ev.icon] || ev.icon || '📜';
                 const hasPos = typeof ev.x === 'number' && typeof ev.y === 'number';
                 const attrs = hasPos ? ` data-ev-x="${ev.x}" data-ev-y="${ev.y}" style="cursor:pointer;gap:6px;display:flex;align-items:center"` : ` style="gap:6px;display:flex;align-items:center"`;
@@ -505,13 +533,7 @@ function init() {
             .join('');
         historyList.querySelectorAll('[data-ev-x]').forEach((row) => {
             row.addEventListener('click', () => {
-                const ex = Number(row.dataset.evX);
-                const ey = Number(row.dataset.evY);
-                if (!Number.isNaN(ex) && !Number.isNaN(ey)) {
-                    engine.camera.x = (ex + 0.5) * engine.world.tileSize;
-                    engine.camera.y = (ey + 0.5) * engine.world.tileSize;
-                    engine.camera.clamp();
-                }
+                focusWorldTile(Number(row.dataset.evX), Number(row.dataset.evY));
             });
         });
     };
@@ -780,7 +802,12 @@ function init() {
         inspectorCard.classList.remove('is-hidden');
     };
 
+    const FLASH_MODES = ['full', 'reduced', 'off'];
+    const FLASH_MODE_KEY = 're_rinascita_flash_mode';
+    let isHelpOpenFn = () => false;
+
     const engine = new Engine(canvas, {
+        shouldBlockShortcuts: () => Boolean(titleScreen?.isActive() || isHelpOpenFn()),
         onStatsUpdate: (stats) => {
             elFps.textContent = stats.fps;
             elYear.textContent = stats.year;
@@ -830,7 +857,7 @@ function init() {
                     if (lastEventCount > 0 || stats.tick > 10) {
                         for (let i = freshCount - 1; i >= 0; i--) {
                             const ev = stats.events[i];
-                            const detail = ev.textKey === 'event.age' ? t(`age.${ev.payload}`) : ev.payload;
+                            const detail = formatEventPayload(ev);
                             pushEventPopup(eventIcon(ev.textKey), ev.year, t(ev.textKey), detail, eventVariantFor(ev.textKey));
                         }
                     }
@@ -929,6 +956,16 @@ function init() {
         btnMusic.dataset.state = muted ? t('hud.off') : t('hud.on');
         btnMusic.title = muted ? t('tip.bgmOff') : t('tip.bgmOn');
     };
+    const updateFlashBtn = () => {
+        if (!btnFlashMode) return;
+        const mode = engine.vfx?.flashMode || 'full';
+        btnFlashMode.classList.toggle('is-active', mode !== 'off');
+        btnFlashMode.dataset.state = t(`hud.flash.${mode}`);
+    };
+    try {
+        const savedFlash = localStorage.getItem(FLASH_MODE_KEY);
+        if (FLASH_MODES.includes(savedFlash)) engine.vfx?.setFlashMode?.(savedFlash);
+    } catch { /* ignore storage errors */ }
 
     const presetIcons = {
         continents: '🌍', archipelago: '🏝', pangaea: '🗺', desert: '🏜',
@@ -986,6 +1023,7 @@ function init() {
         lblMenuCodex.textContent = t('hud.menu.codex');
         lblMenuSfx.textContent = t('hud.menu.sfx');
         lblMenuBgm.textContent = t('hud.menu.bgm');
+        if (lblMenuFlashes) lblMenuFlashes.textContent = t('hud.menu.flashes');
         lblMenuLang.textContent = t('hud.menu.lang');
         const lblMenuVol = document.getElementById('lblMenuVol');
         if (lblMenuVol) lblMenuVol.textContent = t('hud.menu.vol');
@@ -1048,6 +1086,7 @@ function init() {
         });
         updateSoundBtn();
         updateMusicBtn();
+        updateFlashBtn();
 
         if (engine.inspectedTile) {
             renderInspector(engine.inspectedTile, engine.inspectedEntity);
@@ -1175,10 +1214,27 @@ function init() {
     // ArrowLeft/Right and Home/End stay native on a slider and set its level).
     const menuItems = () => [...hudMenu.querySelectorAll('[role^="menuitem"], .hud-menu-vol input[type="range"]')];
     const isMenuOpen = () => !hudMenu.classList.contains('is-hidden');
+    const positionMenu = () => {
+        if (!isMenuOpen()) return;
+        const br = btnMenu.getBoundingClientRect();
+        const top = Math.max(8, Math.min(window.innerHeight - 120, Math.round(br.bottom + 8)));
+        const maxH = Math.max(120, window.innerHeight - top - 8);
+        hudMenu.style.top = `${top}px`;
+        hudMenu.style.maxHeight = `${maxH}px`;
+        hudMenu.style.left = 'auto';
+        hudMenu.style.right = '8px';
+        const mr = hudMenu.getBoundingClientRect();
+        const width = Math.min(mr.width || 236, window.innerWidth - 16);
+        const preferredLeft = br.right - width;
+        const clampedLeft = Math.max(8, Math.min(window.innerWidth - width - 8, preferredLeft));
+        hudMenu.style.left = `${Math.round(clampedLeft)}px`;
+        hudMenu.style.right = 'auto';
+    };
     const openMenu = (focusFirst = false) => {
         hudMenu.classList.remove('is-hidden');
         btnMenu.setAttribute('aria-expanded', 'true');
         btnMenu.classList.add('is-active');
+        positionMenu();
         if (focusFirst) menuItems()[0]?.focus();
     };
     const closeMenu = (restoreFocus = false) => {
@@ -1188,6 +1244,7 @@ function init() {
         btnMenu.classList.remove('is-active');
         if (restoreFocus) btnMenu.focus();
     };
+    window.addEventListener('resize', positionMenu);
     btnMenu.addEventListener('click', (e) => {
         engine.audio.playClick();
         if (isMenuOpen()) closeMenu();
@@ -1213,7 +1270,11 @@ function init() {
         else if (e.key === 'ArrowLeft' && document.activeElement?.classList.contains('lang-btn')) next = items[(i - 1 + items.length) % items.length];
         else if (e.key === 'Home') next = items[0];
         else if (e.key === 'End') next = items[items.length - 1];
-        else if (e.key === 'Tab') closeMenu();
+        else if (e.key === 'Tab') {
+            next = e.shiftKey
+                ? items[(i <= 0 ? items.length : i) - 1]
+                : items[(i + 1) % items.length];
+        }
         if (next) {
             e.preventDefault();
             next.focus();
@@ -1233,13 +1294,15 @@ function init() {
     const helpCard = document.getElementById('helpCard');
     let helpReturnFocus = null;
     const isHelpOpen = () => !helpSheet.classList.contains('is-hidden');
+    isHelpOpenFn = isHelpOpen;
+    const helpFocusables = () => [...helpCard.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
     const openHelp = () => {
         closeMenu();
         hideTip();
         helpReturnFocus = document.activeElement;
         helpSheet.classList.remove('is-hidden');
         btnHelp.classList.add('is-active');
-        helpCard.focus();
+        (helpFocusables()[0] || helpCard).focus();
     };
     const closeHelp = () => {
         if (!isHelpOpen()) return;
@@ -1248,6 +1311,21 @@ function init() {
         if (helpReturnFocus?.focus) helpReturnFocus.focus();
         helpReturnFocus = null;
     };
+    helpCard.addEventListener('keydown', (e) => {
+        if (e.key !== 'Tab') return;
+        const list = helpFocusables();
+        if (list.length === 0) {
+            e.preventDefault();
+            helpCard.focus();
+            return;
+        }
+        const idx = list.indexOf(document.activeElement);
+        e.preventDefault();
+        const next = e.shiftKey
+            ? (idx <= 0 ? list.length - 1 : idx - 1)
+            : (idx < 0 || idx === list.length - 1 ? 0 : idx + 1);
+        list[next].focus();
+    });
     btnHelp.addEventListener('click', () => {
         engine.audio.playClick();
         if (isHelpOpen()) closeHelp();
@@ -1422,8 +1500,17 @@ function init() {
         engine.audio.toggleBgm();
         updateMusicBtn();
     });
+    btnFlashMode?.addEventListener('click', () => {
+        const cur = engine.vfx?.flashMode || 'full';
+        const next = FLASH_MODES[(FLASH_MODES.indexOf(cur) + 1) % FLASH_MODES.length];
+        engine.vfx?.setFlashMode?.(next);
+        try { localStorage.setItem(FLASH_MODE_KEY, next); } catch { /* ignore */ }
+        engine.audio.playClick();
+        updateFlashBtn();
+    });
     window.addEventListener('keydown', (e) => {
-        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+        if (titleScreen?.isActive() || isHelpOpen()) return;
         const k = e.key.toLowerCase();
         if (k === 'm' && !e.repeat) {
             engine.audio.toggleMute();

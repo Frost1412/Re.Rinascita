@@ -67,10 +67,17 @@ export class TerrainGenerator {
                 tile.resource = (preset === 'flag_vn' && type === TileType.SAND && (x + y) % 5 === 0)
                     ? 'gold'
                     : this._pickResource(type, elev, moisture, x, y, world.seed);
+                tile.resourceAmount = 4;
                 tile.season = this._pickSeason(x, y, w, h, world.seed);
                 tile.fireDuration = 0;
                 tile.isBurning = false;
+                tile.blood = 0;
+                tile.cleared = false;
+                tile.paved = 0;
+                tile.hasStilts = false;
                 tile.zoneOwner = null;
+                tile.buildingId = null;
+                tile.blocked = false;
             }
         }
 

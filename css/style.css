@@ -284,10 +284,15 @@ body {
 }
 
 .hud-menu {
-    position: absolute;
-    top: calc(100% + 10px);
-    right: -6px;
+    position: fixed;
+    top: 52px;
+    right: 8px;
     min-width: 236px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 60px);
+    max-height: calc(100dvh - 60px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     padding: 6px;
@@ -301,16 +306,7 @@ body {
 .hud-menu.is-hidden { display: none; }
 
 .hud-menu::before {
-    content: '';
-    position: absolute;
-    top: -6px;
-    right: 22px;
-    width: 10px;
-    height: 10px;
-    background: rgba(26, 20, 16, 0.98);
-    border-left: 1px solid var(--accent);
-    border-top: 1px solid var(--accent);
-    transform: rotate(45deg);
+    display: none;
 }
 
 .hud-menu-item {
@@ -1671,6 +1667,21 @@ kbd,
 @keyframes slideInRight {
     from { opacity: 0; transform: translateX(28px); }
     to { opacity: 1; transform: translateX(0); }
+}
+
+/* Hide HUD completely while the cinematic title screen is active */
+body.is-title-active .top-bar,
+body.is-title-active .bottom-dock,
+body.is-title-active .minimap-panel,
+body.is-title-active .hover-chip,
+body.is-title-active .hud-tip,
+body.is-title-active .help-sheet,
+body.is-title-active .event-feed,
+body.is-title-active .floating-modal,
+body.is-title-active .hud-toast {
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
 }
 
 /* Photo Mode (F): hide all HUD chrome to admire the living pixel world */
