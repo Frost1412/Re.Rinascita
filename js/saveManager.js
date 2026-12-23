@@ -1260,6 +1260,10 @@ export class SaveManager {
             e.isBannerBearer = Boolean(se.isBannerBearer);
             e.unitClass = absent(se.unitClass) ? null : se.unitClass;
             e.isMilitia = Boolean(se.isMilitia);
+            // Formation slots are saved per entity. Keep the value here so a
+            // campaign rebuild cannot silently reorder units during load.
+            e.formationSlot = int(se, 'formationSlot', ctx, 0);
+            e._formationSlotSaved = Number.isFinite(se.formationSlot);
             e.occupierKingdomId = mapKingdom(se.occupierKingdomId); // a dead occupier kingdom: none
             e.armor = Math.max(0, num(se, 'armor', ctx, 0));
             e.variant = num(se, 'variant', ctx, e.variant);
@@ -1367,7 +1371,9 @@ export class SaveManager {
                 const me = entityByNewId.get(camp.memberIds[slot]);
                 if (me) {
                     me.campaignId = camp.id;
-                    me.formationSlot = slot;
+                    // Legacy saves did not carry a per-entity slot. Reconstruct
+                    // those from campaign order while preserving modern saves.
+                    if (!me._formationSlotSaved) me.formationSlot = slot;
                 }
             }
             if (camp.commanderId !== null && !camp.memberIds.includes(camp.commanderId)) camp.commanderId = camp.memberIds[0] ?? null;
@@ -1377,6 +1383,7 @@ export class SaveManager {
             if (!camp.isRaid) attacker.activeTactic = camp.tacticId;
             campaigns.push(camp);
         }
+        for (const e of entities) delete e._formationSlotSaved;
         for (let i = 0; i < savedVessels.length && i < vessels.length; i++) {
             const oldCid = savedVessels[i].campaignId;
             if (Number.isInteger(oldCid) && campaignIdMap.has(oldCid)) {

@@ -53,7 +53,11 @@ export function isArmedCitizen(o) {
  * Eras missing from the table get no packs.
  */
 export const BEAST_PRESSURE_BY_ERA = Object.freeze({
-    1: Object.freeze({ race: RaceId.DIREWOLF, chance: 1, base: 4, perPop: 10, max: 7 }),
+    // T1 still faces a meaningful nightly threat, but a fresh settlement should be
+    // able to recover from a bad night instead of losing most of its civilians.
+    // The lower floor and gentler population scaling keep the pressure close to the
+    // intended 1.5–2.5× T1 mortality band over a long multi-seed soak.
+    1: Object.freeze({ race: RaceId.DIREWOLF, chance: 1, base: 2, perPop: 18, max: 4 }),
     2: Object.freeze({ race: RaceId.DIREWOLF, chance: 0.35, base: 2, perPop: 20, max: 3 }),
 });
 
