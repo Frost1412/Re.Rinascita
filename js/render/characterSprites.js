@@ -15,10 +15,14 @@ import { EntityState } from '../entity.js';
 import { TileType } from '../config.js';
 import { SpriteAtlas, drawAtlasSprite } from '../art/spriteAtlas.js';
 import { resolvePalette, eraBand } from '../art/palettes.js';
+import { isWalking } from './motion.js';
 import { compilePerson, compileStatusIcon, bodyMetrics, FEET_Y, CARRY_ITEMS, WORK_KINDS } from '../art/sprites/people.js';
 
 export const DIRS = Object.freeze(['s', 'e', 'n', 'w']);
-const ANIMS = ['idle', 'walk', 'work', 'attack', 'hurt', 'death', 'sleep'];
+const ANIMS = ['idle', 'walk', 'work', 'attack', 'hurt', 'death', 'sleep',
+    'talk', 'listen', 'wave', 'cheer', 'dance', 'sit', 'stretch', 'eat', 'mourn', 'pray'];
+/** A glance to the side. */
+const TURN = Object.freeze({ s: 'e', e: 'n', n: 'w', w: 's' });
 const ANIM_ID = Object.freeze(Object.fromEntries(ANIMS.map((a, i) => [a, i])));
 
 // --- pure helpers -----------------------------------------------------------------------------
@@ -38,9 +42,57 @@ export function facingFromVector(dx, dy, prev = 's') {
     return prev === h || prev === v ? prev : h;
 }
 
+/** Leg-cycle frames per tile walked: short legs take more steps over the same ground. */
+const STRIDE = Object.freeze({ human: 4.4, elf: 4.1, dwarf: 5.4, orc: 4 });
+export function strideFor(look) {
+    return (STRIDE[look.race] ?? 4.4) * (look.age === 'child' ? 1.45 : look.age === 'elder' ? 1.2 : 1);
+}
+
+/** Frame of a daily-life pose (social.js) at time t. */
+export function lifeFrame(anim, t, ph, id = 0) {
+    switch (anim) {
+        case 'talk': return Math.floor(t * 3.2 + ph * 4) & 3;
+        case 'listen': return (t * 0.8 + ph) % 1 < 0.22 ? 1 : 0;
+        case 'wave': return Math.floor(t * 5) & 1;
+        case 'cheer': return Math.floor(t * 6 + ph * 4) & 3;
+        case 'dance': return Math.floor(t * 4 + (id & 1) * 2) & 3; // everyone on the beat
+        case 'sit': {
+            // mostly at rest, now and then a word or a sip
+            const slot = Math.floor(t / 1.7 + ph * 9);
+            const r = ((slot * 7 + (id % 97) * 13) % 11);
+            if (r < 2) return 2;
+            if (r < 4) return 3;
+            return (t * 0.45 + ph) % 1 < 0.12 ? 1 : 0;
+        }
+        case 'eat': return Math.floor(t * 2.2 + ph * 2) & 1;
+        default: return Math.floor(t * 1.3 + ph * 2) & 1;
+    }
+}
+
+/**
+ * Small habits of someone standing idle: which one, if any, at time t. Purely visual and different
+ * for everyone: a look over the shoulder, a stretch, a scratch, a shift of weight.
+ * Returns null | 'look' | 'lookBack' | 'stretch' | 'shift'.
+ */
+export function fidgetAt(t, id) {
+    const T = 3.1 + (id % 7) * 0.23;
+    const u = t / T + ((id * 0.7548777) % 1);
+    const slot = Math.floor(u);
+    const k = (Math.imul(slot + 1, 0x9e3779b1) ^ Math.imul(id + 1, 0x85ebca6b)) >>> 0;
+    const r = (k >>> 8) % 100;
+    const at = u - slot;
+    if (r < 26) return at < 0.4 ? 'look' : null;
+    if (r < 48) return at < 0.35 ? 'lookBack' : null;
+    if (r < 56) return at < 0.32 ? 'stretch' : null;
+    if (r < 78) return at < 0.5 ? 'shift' : null;
+    return null;
+}
+
 /**
  * Animation + frame for an entity state.
- * s: { dead?, deathT?, hurt?, state, restReason?, moving, atWork?, t, id, lod? }
+ * s: { dead?, deathT?, hurt?, state, restReason?, moving, atWork?, act?, stride?, t, id, lod? }
+ * act: daily-life pose (social.js) shown while standing; stride: leg-cycle position from the distance
+ * walked (without it the legs run on the clock).
  * Returns { anim, frame }.
  */
 export function selectPose(s) {
@@ -53,7 +105,7 @@ export function selectPose(s) {
     if (s.hurt) return { anim: 'hurt', frame: 0 };
     if (s.state === EntityState.REST && s.restReason === 'sleep' && !s.moving) return { anim: 'sleep', frame: 0 };
     if (s.moving) {
-        let f = Math.floor(t * 8 + ph * 4) & 3;
+        let f = Math.floor((s.stride ?? t * 8) + ph * 4) & 3;
         if (s.lod) f &= 2;
         return { anim: 'walk', frame: f };
     }
@@ -62,6 +114,10 @@ export function selectPose(s) {
         let f = Math.floor(t * 6 + ph * 4) & 3;
         if (s.lod) f &= 2;
         return { anim: 'work', frame: f };
+    }
+    if (s.act && ANIM_ID[s.act] !== undefined) {
+        const f = lifeFrame(s.act, t, ph, s.id || 0);
+        return { anim: s.act, frame: s.lod ? f & 2 : f };
     }
     if (s.lod) return { anim: 'idle', frame: 0 };
     const cyc = (t + ph * 2.6) % 2.6;
@@ -121,6 +177,13 @@ export function statusFor(e) {
     if (e.maxHp > 0 && e.hp < e.maxHp * 0.35) return 'hurt';
     if ((e.hunger ?? 0) >= 75) return 'hungry';
     return null;
+}
+
+/** Emote bubble shown over a citizen (social.js), or null. */
+export function emoteFor(e) {
+    const m = e.memory;
+    if (!m || !m.emote) return null;
+    return m.emoteLeft > 0 && e.state !== EntityState.DEFEND ? m.emote : null;
 }
 
 /** Integer code of everything pose-dependent in a frame (the look is keyed separately). */
@@ -248,6 +311,8 @@ export class PeopleRenderer {
         this.frameNo = 0;
         this.builds = 0;
         this.icons = new Map();
+        /** Doors with a sleeper behind them already marked this frame. */
+        this.sleepers = new Set();
         this.lod = false;
     }
 
@@ -255,6 +320,7 @@ export class PeopleRenderer {
     beginFrame(r, pass, prevRecs, prevCount, t) {
         this.frameNo++;
         this.builds = 0;
+        this.sleepers.clear();
         this.lod = r.camera.zoom < 1;
         this.showIcons = r.camera.zoom >= 1;
         // Deaths since last frame: entities drawn last frame that are no longer alive.
@@ -291,18 +357,33 @@ export class PeopleRenderer {
     prepare(r, e, ai, t) {
         if (!e._rlook || (this.frameNo + e.id) % 32 === 0) e._rlook = lookForEntity(e, ai);
         const look = e._rlook;
-        const moving = Boolean(e.path && e.path.length > 0);
+        const moving = isWalking(e);
         let dir = e._rdir || (e.facing < 0 ? 'w' : 'e');
         const tg = e.target;
+        const act = moving ? null : e.memory?.act ?? null;
+        let pose_ = act ? act.pose : null;
         if (moving) {
-            const dx = e.x - e.visualX;
-            const dy = e.y - e.visualY;
-            if (Math.abs(dx) + Math.abs(dy) > 0.004) dir = facingFromVector(dx, dy, dir);
+            dir = facingFromVector(e._mvDx, e._mvDy, dir);
+            e._rstill = t;
+        } else if (act && typeof act.lookX === 'number') {
+            dir = facingFromVector(act.lookX - e.x, act.lookY - e.y, dir);
         } else if (tg && typeof tg.x === 'number' && (e.state === EntityState.GATHER || e.state === EntityState.BUILD || e.state === EntityState.DEFEND)) {
             dir = facingFromVector(tg.x - e.x, tg.y - e.y, dir);
         }
         e._rdir = dir;
         const st = e.state;
+        if (!moving && !pose_ && !this.lod) {
+            if (st === EntityState.REST && e.memory?.restReason === 'eat') {
+                pose_ = 'eat';
+            } else if (st === EntityState.IDLE && t - (e._rstill ?? 0) > 0.7) {
+                // standing about: look around, stretch, shift from foot to foot
+                const fid = fidgetAt(t, e.id);
+                if (fid === 'stretch') pose_ = 'stretch';
+                else if (fid === 'look') dir = TURN[dir];
+                else if (fid === 'lookBack') dir = dir === 's' || dir === 'n' ? (e.id & 1 ? 'e' : 'w') : 's';
+                else if (fid === 'shift') pose_ = 'listen';
+            }
+        }
         let atWork = false;
         if (!moving && (st === EntityState.GATHER || st === EntityState.BUILD)) {
             atWork = !tg || Math.abs(tg.x - e.x) + Math.abs(tg.y - e.y) < 1.8;
@@ -313,6 +394,8 @@ export class PeopleRenderer {
             restReason: e.memory?.restReason,
             moving,
             atWork,
+            act: pose_,
+            stride: (e._mvDist ?? 0) * strideFor(look),
             t,
             id: e.id,
             lod: this.lod,
@@ -403,8 +486,27 @@ export class PeopleRenderer {
         return true;
     }
 
+    /** A torch in the free hand of someone walking in the dark. */
+    queueTorch(pass, e, wx, wy, t) {
+        if (this.lod) return;
+        const ic = this.iconEntry((Math.floor(t * 7 + e.id) & 1) ? 'torch' : 'torch2');
+        if (ic) pass.addSprite(ic, Math.round(wx + ((e._rdir ?? 'e') === 'w' ? -8 : 3)), Math.round(wy - 3), Math.round(wy) + 1);
+    }
+
+    /** Someone inside a building: one "Zzz" drifting over each door with a sleeper behind it. */
+    noteIndoors(pass, e, wx, wy, ts, t) {
+        if (!this.showIcons || e.memory.restReason !== 'sleep') return;
+        const key = Math.floor(wy / ts) * 4096 + Math.floor(wx / ts);
+        if (this.sleepers.has(key)) return;
+        this.sleepers.add(key);
+        const ic = this.iconEntry('sleep');
+        if (!ic) return;
+        const u = (t * 0.45 + (key % 7) / 7) % 1;
+        pass.addSprite(ic, Math.round(wx + 2 + Math.sin(u * 6) * 1.5), Math.round(wy - 17 - u * 8), Math.round(wy) + ts, u < 0.75 ? 0.9 : (1 - u) * 3.6);
+    }
+
     _queueIcon(pass, e, look, wx, wy, sortY, t) {
-        const id = statusFor(e);
+        const id = statusFor(e) ?? emoteFor(e);
         if (!id) return;
         const ic = this.iconEntry(id);
         if (!ic) return;
@@ -526,7 +628,7 @@ export class PeopleRenderer {
             ctx.fillRect(wx + 5, wy - 17 - L + bw, 5, 3);
         }
         if (this.showIcons) {
-            const id = statusFor(e);
+            const id = statusFor(e) ?? emoteFor(e);
             const ic = id ? this.iconEntry(id) : null;
             if (ic) drawAtlasSprite(ctx, ic, wx + 3, Math.round(wy - e._rlook.top + 2));
         }

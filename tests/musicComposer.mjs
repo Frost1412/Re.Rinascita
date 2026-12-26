@@ -11,7 +11,8 @@ import {
     PULSE_EVENTS, MAX_ONSETS_PER_STEP, LAYER_MIX,
 } from '../js/musicComposer.js';
 import { INSTRUMENTS, renderSync, sampleKeys, SYNTH_SR } from '../js/musicSynth.js';
-import { MusicStateTracker, dawnFactor } from '../js/musicState.js';
+import { MusicStateTracker } from '../js/musicState.js';
+import { dawnAt, darknessAt, DAY_CYCLE_TICKS, NOON_TICK } from '../js/dayClock.js';
 import { MusicDirector } from '../js/audioMusic.js';
 import { AudioEngine, TUNE_TAKEOVER_MS } from '../js/audio.js';
 import { World } from '../js/world.js';
@@ -514,9 +515,11 @@ export default function register(test) {
         assert.ok(s.title && s.paused);
         // dawn follows the night
         let peak = 0;
-        for (let t = 0; t < 114; t += 0.5) peak = Math.max(peak, dawnFactor(t));
+        for (let t = 0; t < DAY_CYCLE_TICKS; t += 5) peak = Math.max(peak, dawnAt(t));
         assert.equal(peak, 1);
-        assert.equal(dawnFactor(10), 0, 'midday is not dawn');
+        assert.equal(dawnAt(NOON_TICK), 0, 'midday is not dawn');
+        const light = Array.from({ length: DAY_CYCLE_TICKS }, (_, t) => t).find((t) => dawnAt(t + NOON_TICK) > 0) + NOON_TICK;
+        assert.ok(darknessAt(light) > 0 && darknessAt(light) < 0.6 && darknessAt(light + 150) < darknessAt(light), 'dawn starts as the night lifts');
     });
 
     test('Music director headless: state, events and stingers never throw without an AudioContext', () => {

@@ -35,6 +35,7 @@ import { StatecraftMethods, governmentOf, STAB_FESTIVAL, STAB_TOWN_LOST, STAB_TO
 import { TreatyMethods } from './treaties.js';
 import { CouncilMethods } from './council.js';
 import { MindAIMethods, colonistScore, topBy, addAffinity, affinityOf, isKin, loyaltyOf, AFFINITY_MARRIAGE, AFFINITY_KIN, LOYALTY_REBEL } from './mind.js';
+import { SocialAIMethods } from './social.js';
 
 /** The AI's audio placed at tile coords (x, y) for the next play call; floor keeps big moments audible off-screen. */
 function sfxAt(ai, x, y, floor = 0) {
@@ -1040,7 +1041,7 @@ export class AISystem {
         let bestD = maxDist;
         for (let i = 0; i < this.entities.length; i++) {
             const e = this.entities[i];
-            if (!e.isAlive()) continue;
+            if (!e.isAlive() || e.memory?.indoors) continue; // out of sight
             const d = dist(e.x, e.y, gx, gy);
             if (d < bestD) {
                 bestD = d;
@@ -1189,13 +1190,18 @@ export class AISystem {
                         const key = (v.leaderRating ?? 5) >= 7 ? 'event.stateFuneral' : 'event.rulerDied';
                         this.world.logEvent('skull', key, `${v.name}: ${e.name}`, v.centerX, v.centerY);
                         sfxAt(this, v.centerX + 0.5, v.centerY + 0.5, 0.3)?.playRoyalFuneral?.();
+                        this.crowdReact(v.centerX + 0.5, v.centerY + 0.5, 14, 'mourn', { villageId: v.id, seconds: 5 });
                         // Remember the fallen ruler so the election can favour their children.
                         v.lastLeaderId = e.id;
                         v.leaderId = null;
                     }
                 }
                 if (e.rl && e.villageId !== null && e.age < e.maxAge) this._rlBloodLesson(e);
-                if (e.raceDef.isCivilized) this._recordWarDeath(e);
+                if (e.raceDef.isCivilized) {
+                    this._recordWarDeath(e);
+                    // Those standing by bow their heads.
+                    if (e.villageId !== null) this.crowdReact(e.x, e.y, 3.5, 'mourn', { villageId: e.villageId, chance: 0.6, exceptId: e.id });
+                }
                 if (e.infected && e.race !== RaceId.ZOMBIE && e.race !== RaceId.DEMON) {
                     newZombies.push({ x: e.x, y: e.y });
                 }
@@ -1739,6 +1745,7 @@ export class AISystem {
                 }
                 this._shiftStability(v, STAB_FESTIVAL);
                 this.world.logEvent('festival', 'event.festival', `${v.name} (${curSeason})`);
+                this.crowdReact(v.centerX + 0.5, v.centerY + 0.5, 16, 'dance', { villageId: v.id, seconds: 9 });
             }
 
             // Natural population growth when housing & food allow (scaled by World Age & Festival)
@@ -2736,6 +2743,8 @@ export class AISystem {
                         gravity: -16,
                     });
                     this.world.logEvent('village', 'event.marriage', `${a.name} ♥ ${b.name} (${v.name})`);
+                    for (const s of [a, b]) if (s._isSociable?.()) s._pose('react', 'cheer', 2.6, 'heart');
+                    this.crowdReact(a.x, a.y, 5, 'cheer', { villageId: v.id, emote: 'heart' });
                 }
             }
 
@@ -2791,6 +2800,7 @@ export class AISystem {
                         gravity: -18,
                     });
                     this.world.logEvent('village', 'event.birth', `${child.name} (${coupleA.name} & ${coupleB.name})`);
+                    this.crowdReact(cx, cy, 3.5, 'cheer', { villageId: v.id, emote: 'heart', chance: 0.7 });
                 }
             }
         }
@@ -4710,4 +4720,5 @@ Object.assign(AISystem.prototype, DiplomacyMethods);
 Object.assign(AISystem.prototype, StatecraftMethods);
 Object.assign(AISystem.prototype, TreatyMethods);
 Object.assign(AISystem.prototype, MindAIMethods);
+Object.assign(AISystem.prototype, SocialAIMethods);
 Object.assign(AISystem.prototype, CouncilMethods);

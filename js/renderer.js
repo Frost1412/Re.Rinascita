@@ -19,6 +19,8 @@ import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace,
 import { waterGlints, coarseGlint, coarseStroke, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels, lavaGlowAlpha } from './render/waterAnim.js';
 import { toCanvas } from './art/spriteCompiler.js';
 import { terrainRedrawSet, tileLayers, BakeQueue } from './render/terrainBake.js';
+import { darknessAt } from './dayClock.js';
+import { updateVisual, isWalking } from './render/motion.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
 import { PeopleRenderer } from './render/characterSprites.js';
 import { CreatureSprites, vesselHalfLength } from './render/creatureSprites.js';
@@ -42,6 +44,8 @@ const CREATURE_LOD_ZOOM = 1;
  * world, so zoomed-out water gets the coarse pass instead (sparse device-pixel glints + the surf strips).
  */
 const WATER_DETAIL_ZOOM = 1.5;
+/** Torches lit at once in view (each is a light in the light map). */
+const MAX_TORCHES = 28;
 /** Surf strip cell (px): a 32x32 frame plus a transparent 1-px border, so smoothed sampling never bleeds frames. */
 const SURF_CELL = TEX + 2;
 const isWaterKind = (k) => { const f = familyOf(k); return f === 'deep' || f === 'shallow'; };
@@ -111,6 +115,7 @@ export class Renderer {
         this.pass = new WorldPass();
         this._buildingTiles = new Set();
         this._entRecs = [];
+        this._torches = [];
         this._entCount = 0;
         this.people = new PeopleRenderer(); // civilised people: procedural layered sprites
         this.buildingSprites = new BuildingSprites(this.atlas); // procedural per-race building sprites
@@ -123,10 +128,12 @@ export class Renderer {
         this.creatures = new CreatureSprites(this.atlas);
     }
 
-    getNightFactor(elapsedTime) {
-        const cycle = (elapsedTime * 0.055) % (Math.PI * 2);
-        const raw = (Math.sin(cycle - Math.PI * 0.5) + 1) * 0.5;
-        return Math.max(0, Math.min(1, (raw - 0.58) / 0.42));
+    /**
+     * Darkness 0..1 over the world, from the simulation's own day clock (dayClock.js), so that night
+     * falls when citizens go to bed. simAlpha: fraction of the next tick already elapsed.
+     */
+    getNightFactor(simAlpha = 0) {
+        return darknessAt((this.world?.tickCount ?? 0) + simAlpha);
     }
 
     resize(cssWidth, cssHeight) {
@@ -592,7 +599,8 @@ export class Renderer {
         const ctx = this.ctx;
         const cam = this.camera;
         const ts = this.world.tileSize;
-        const nightFactor = this.getNightFactor(elapsedTime);
+        const simAlpha = uiState?.simAlpha ?? 0;
+        const nightFactor = this.getNightFactor(simAlpha);
 
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         ctx.imageSmoothingEnabled = false;
@@ -665,6 +673,7 @@ export class Renderer {
         //    the additive VFX glow; UI-like overlays and fireflies come after so the night does not dim them
         let litByVfx = false;
         if (layered) {
+            vfx.torches = this._torches;
             litByVfx = vfx.renderLight(ctx, nightFactor) === true;
             vfx.renderGlow?.(ctx, nightFactor);
             if (ai) {
@@ -1288,31 +1297,27 @@ export class Renderer {
         this._entHovered = uiState?.hoveredEntity ?? null;
         this._entFocused = uiState?.followTarget ? uiState?.inspectedEntity ?? null : null;
 
-        const nowTs = elapsedTime;
-        const frameDt = Math.min(0.05, Math.max(0.008, this._lastInterpTime !== undefined ? (nowTs - this._lastInterpTime) : 0.016));
-        this._lastInterpTime = nowTs;
-        const blend = 1 - Math.exp(-frameDt * 12);
+        const simNow = (ai.aiTick ?? 0) + (uiState?.simAlpha ?? 0);
+        const dark = this.getNightFactor(uiState?.simAlpha ?? 0) > 0.2;
+        const torches = this._torches;
+        torches.length = 0;
         const people = this.people;
         people.beginFrame(this, pass, recs, this._entCount, elapsedTime);
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
             if (e.onVesselId != null) continue; // Physically aboard a ship! (handles both null & undefined safely)
-            if (e.visualX === undefined) { e.visualX = e.x; e.visualY = e.y; }
-            const dx = e.x - e.visualX;
-            const dy = e.y - e.visualY;
-            if (Math.abs(dx) > 2.2 || Math.abs(dy) > 2.2) {
-                e.visualX = e.x;
-                e.visualY = e.y;
-            } else {
-                e.visualX += dx * blend;
-                e.visualY += dy * blend;
-            }
+            updateVisual(e, simNow);
             const wx = e.visualX * ts;
             const wy = e.visualY * ts;
             if (wx < bounds.left - ts || wx > bounds.right + ts || wy < bounds.top - ts || wy > bounds.bottom + ts) {
                 continue;
             }
             const civilized = e.raceDef?.isCivilized;
+            // Asleep or eating indoors: nobody to draw, only the snoring over the roof.
+            if (civilized && e.memory?.indoors && !isWalking(e) && e.isAlive()) {
+                people.noteIndoors(pass, e, wx, wy, ts, elapsedTime);
+                continue;
+            }
             if (civilized && !e.isAlive()) {
                 people.noteDeath(e, elapsedTime);
                 continue;
@@ -1322,6 +1327,11 @@ export class Renderer {
             rec.e = e;
             n++;
             if (civilized) {
+                // Night watch, rulers and one walker in three light their way.
+                if (dark && torches.length < MAX_TORCHES * 2 && isWalking(e) && (e.role === 'soldier' || e.role === 'leader' || e.id % 3 === 0) && !e.isChild()) {
+                    torches.push(wx, wy);
+                    people.queueTorch(pass, e, wx, wy, elapsedTime);
+                }
                 if (people.collect(this, pass, rec, ai, elapsedTime, this._entHovered, this._entFocused)) continue;
             } else {
                 rec.lift = 0;
@@ -1353,7 +1363,7 @@ export class Renderer {
         }
         const wx = Math.round(e.visualX * ts);
         const wy = Math.round(e.visualY * ts);
-        const isMoving = e.path && e.path.length > 0;
+        const isMoving = isWalking(e);
         const frame8 = Math.floor(elapsedTime * (isMoving ? 14 : 4.5) + e.id) % 8;
         const bob = isMoving
             ? (frame8 === 1 || frame8 === 2 || frame8 === 5 || frame8 === 6 ? -1 : 0)

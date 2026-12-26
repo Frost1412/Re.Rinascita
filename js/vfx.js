@@ -282,6 +282,8 @@ export class ParticleSystem {
 
         this.decals = new DecalLayer(MAX_DECALS);
         this.lightMap = new LightMap(MAX_LIGHTS);
+        /** Torch bearers in view this frame, [x, y, ...] in world px (set by the renderer). */
+        this.torches = null;
         this.weather = new Weather();
 
         // View culling (world px). Infinite until the first setView: tests / headless spawn everything.
@@ -2876,6 +2878,10 @@ export class ParticleSystem {
                 if (spec) LM.add(BL[o], BL[o + 1], BL[o + 2], spec[1], spec[2], spec[3], BL[o + 4] * night * f);
                 else LM.add(BL[o], BL[o + 1], BL[o + 2], WINDOW_LIGHT[0], WINDOW_LIGHT[1], WINDOW_LIGHT[2], BL[o + 4] * night);
             }
+        }
+        // torches carried by people out after dark (the renderer lists them)
+        if (night > 0.2 && this.torches) {
+            for (let i = 0; i < this.torches.length; i += 2) LM.add(this.torches[i], this.torches[i + 1] - 7, 27, 255, 176, 92, 0.8 * night * this._flick(i * 5 + 3));
         }
         // burning tiles and lava (stride when there are many on screen)
         if (w && w.burningTiles && w.burningTiles.size > 0) {

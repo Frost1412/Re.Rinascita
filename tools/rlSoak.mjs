@@ -9,7 +9,7 @@
  *   node tools/rlSoak.mjs [--eras=1,2,3,4,5,6] [--seeds=4] [--seedBase=4100] [--years=50] [--preset=continents] [--beasts=0] [--mlp=none|weights.js] [--json]
  *
  * --beasts=N also sends N wolves/bears at every village each 5 years, on top of the era beast
- * pressure (js/beastPressure.js: direwolf packs prowl T1 villages every dusk, T2 some nights).
+ * pressure (js/beastPressure.js: direwolf packs prowl T1 villages every night, T2 some nights).
  *
  * --mlp=none runs without the MLP prior, --mlp=<file> with a weights module written by
  * tools/trainRlMlp.mjs --out (default: the shipped js/rlMlpWeights.js).

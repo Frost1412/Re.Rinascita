@@ -19,6 +19,7 @@
  */
 
 import { TileType } from './config.js';
+import { dawnAt } from './dayClock.js';
 
 const WATER = new Set([TileType.DEEP_WATER, TileType.SHALLOW_WATER]);
 /**
@@ -31,18 +32,6 @@ const GRID_Y = 5;
 const SET_SCAN_CAP = 400;
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-
-/**
- * Dawn 0..1 from the renderer's day cycle (renderer.getNightFactor: cycle = elapsed * 0.055 rad/s,
- * night where (1 - cos c) / 2 > 0.58): the end of the night and the first light after it.
- */
-export function dawnFactor(elapsed) {
-    const c = (elapsed * 0.055) % (Math.PI * 2);
-    // night ends near c = 4.55; dawn spans 4.2 .. 5.35 with soft edges
-    const rise = clamp01((c - 4.2) / 0.3);
-    const fall = clamp01((5.35 - c) / 0.35);
-    return Math.min(rise, fall);
-}
 
 export class MusicStateTracker {
     constructor() {
@@ -67,7 +56,7 @@ export class MusicStateTracker {
         s.title = Boolean(opts.title);
         s.paused = Boolean(opts.paused);
         s.night = clamp01(opts.nightFactor ?? 0);
-        s.dawn = s.night > 0.6 ? 0 : dawnFactor(t);
+        s.dawn = s.night > 0.6 ? 0 : dawnAt(world?.tickCount ?? 0);
         if (!world || !bounds) return s;
         const ts = world.tileSize;
 

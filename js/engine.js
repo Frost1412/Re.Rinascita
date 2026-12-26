@@ -384,7 +384,8 @@ export class Engine {
             // Update VFX & ambient environment/creature sounds
             this.vfx.syncUfos?.(this.ai.ufos);
             this.vfx.update(dt);
-            const nightFactor = this.renderer.getNightFactor(this.elapsedTime);
+            const simAlpha = Math.max(0, Math.min(1, this.accumulator / this.tickInterval));
+            const nightFactor = this.renderer.getNightFactor(simAlpha);
             this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor, this.elapsedTime);
 
             // Audio listener follows the camera; ambience beds and the music mood follow the view
@@ -438,6 +439,7 @@ export class Engine {
                     followTarget: this.followTarget,
                     brushSize: this.brushSize,
                     activeTool: this.activeTool,
+                    simAlpha,
                 },
                 this.ai,
                 this.vfx
