@@ -315,7 +315,7 @@ python -m http.server 8080
 
 Rồi mở `http://localhost:8080`.
 
-Chạy **489 bài kiểm nghiệm** (CI dùng Node 24, không cần `npm install`):
+Chạy **490 bài kiểm nghiệm** (CI dùng Node 24, không cần `npm install`):
 
 ```bash
 npm test
