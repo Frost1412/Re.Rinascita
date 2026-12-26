@@ -4,10 +4,10 @@
 
 ![RE.Rinascita — Kỷ Nguyên Đại Tái Sinh](./assets/readme/banner.jpg)
 
-> *“Hỡi những linh hồn hằng mơ về bình minh trên đỉnh tháp cẩm thạch Firenze,*
-> *xin hãy nghiêng tai lắng nghe tiếng sóng đại dương gõ nhịp thuở khai thiên.*
-> *Nơi cát bụi vô hình hóa thành lục địa ngọc bích,*
-> *nơi bốn giống loài phàm trần nâng đuốc xua tan đêm trường trung cổ,*
+> *“Hỡi những linh hồn hằng mơ về bình minh trên đỉnh tháp cẩm thạch Firenze,*\
+> *xin hãy nghiêng tai lắng nghe tiếng sóng đại dương gõ nhịp thuở khai thiên.*\
+> *Nơi cát bụi vô hình hóa thành lục địa ngọc bích,*\
+> *nơi bốn giống loài phàm trần nâng đuốc xua tan đêm trường trung cổ,*\
 > *và giữa muôn vì tinh tú, chính Ngài — Đấng Tạo Hóa — cầm chiếc thước vàng đo định vận mệnh nhân gian.”*
 
 [![Triển khai](https://github.com/Frost1412/Re.Rinascita/actions/workflows/deploy.yml/badge.svg)](https://github.com/Frost1412/Re.Rinascita/actions/workflows/deploy.yml)
