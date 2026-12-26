@@ -127,12 +127,15 @@ export function findPath(world, sx, sy, gx, gy, fireImmune = false, maxNodes = 7
     if (startX === goalX && startY === goalY) return [];
     if (!world.inBounds(goalX, goalY)) return [];
 
-    // Fast path: short straight distance only when midpoint is also walkable (no clipping across narrow gaps)
+    // Fast path: a short straight walk, when nothing on the line is in the way. (Checking only the
+    // midpoint let a diagonal through a building corner pass: the walker beside a door could never
+    // step to it, and was handed the same blocked straight line again and again.)
     if (Math.abs(goalX - startX) <= 2 && Math.abs(goalY - startY) <= 2) {
         const midX = Math.floor((startX + goalX) * 0.5);
         const midY = Math.floor((startY + goalY) * 0.5);
         const fireFree = fireImmune || (!isTileOnFire(world, goalX, goalY) && !isTileOnFire(world, midX, midY)) || isTileOnFire(world, startX, startY);
-        if (fireFree && isTileWalkable(world, goalX, goalY, fireImmune, canSail) && isTileWalkable(world, midX, midY, fireImmune, canSail)) {
+        if (fireFree && isTileWalkable(world, goalX, goalY, fireImmune, canSail) && isTileWalkable(world, midX, midY, fireImmune, canSail) &&
+            isLineWalkable(world, sx, sy, goalX + 0.5, goalY + 0.5, fireImmune, canSail)) {
             return [{ x: goalX + 0.5, y: goalY + 0.5 }];
         }
     }
@@ -265,6 +268,82 @@ class OpenHeap {
         }
         return top;
     }
+}
+
+/**
+ * Pulls a tile path straight: people walk from A to B, not from tile centre to tile centre. A run of
+ * waypoints is replaced by the straight line between its ends when every tile on the line is walkable
+ * and the line costs no more than the path did (so roads, fords and detours round danger are kept).
+ */
+export function straightenPath(world, sx, sy, path, fireImmune = false, canSail = false, options = null) {
+    if (path.length < 2) return path;
+    const out = [];
+    let ax = sx;
+    let ay = sy;
+    let i = 0;
+    while (i < path.length) {
+        let reach = i;
+        let walked = Math.hypot(path[i].x - ax, path[i].y - ay) * tileCost(world, Math.floor(path[i].x), Math.floor(path[i].y), fireImmune, canSail, options);
+        for (let j = i + 1; j < path.length && j <= i + 10; j++) {
+            const p = path[j];
+            walked += Math.hypot(p.x - path[j - 1].x, p.y - path[j - 1].y) * tileCost(world, Math.floor(p.x), Math.floor(p.y), fireImmune, canSail, options);
+            if (lineCost(world, ax, ay, p.x, p.y, fireImmune, canSail, options) > walked * 1.02 + 0.05) {
+                if (j > i + 3) break;
+                continue;
+            }
+            reach = j;
+        }
+        out.push(path[reach]);
+        ax = path[reach].x;
+        ay = path[reach].y;
+        i = reach + 1;
+    }
+    return out;
+}
+
+/** True when every tile on the straight line can be walked (the starting tile is not checked). */
+export function isLineWalkable(world, ax, ay, bx, by, fireImmune = false, canSail = false) {
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 0.15));
+    const fromX = Math.floor(ax);
+    const fromY = Math.floor(ay);
+    let px = fromX;
+    let py = fromY;
+    for (let k = 1; k <= n; k++) {
+        const tx = Math.floor(ax + ((bx - ax) * k) / n);
+        const ty = Math.floor(ay + ((by - ay) * k) / n);
+        if (tx === px && ty === py) continue;
+        px = tx;
+        py = ty;
+        if ((tx !== fromX || ty !== fromY) && !isTileWalkable(world, tx, ty, fireImmune, canSail)) return false;
+    }
+    return true;
+}
+
+/** Cost of walking the straight line (Infinity when a tile on it, or a corner it brushes, is blocked). */
+function lineCost(world, ax, ay, bx, by, fireImmune, canSail, options) {
+    const len = Math.hypot(bx - ax, by - ay);
+    const n = Math.max(1, Math.ceil(len / 0.25));
+    const fromX = Math.floor(ax);
+    const fromY = Math.floor(ay);
+    // half a body to each side of the line
+    const ox = len > 0 ? (-(by - ay) / len) * 0.22 : 0;
+    const oy = len > 0 ? ((bx - ax) / len) * 0.22 : 0;
+    let sum = 0;
+    for (let k = 1; k <= n; k++) {
+        const x = ax + ((bx - ax) * k) / n;
+        const y = ay + ((by - ay) * k) / n;
+        const tx = Math.floor(x);
+        const ty = Math.floor(y);
+        if (tx === fromX && ty === fromY) {
+            sum += len / n;
+            continue;
+        }
+        if (!isTileWalkable(world, tx, ty, fireImmune, canSail) ||
+            !isTileWalkable(world, Math.floor(x + ox), Math.floor(y + oy), fireImmune, canSail) ||
+            !isTileWalkable(world, Math.floor(x - ox), Math.floor(y - oy), fireImmune, canSail)) return Infinity;
+        sum += tileCost(world, tx, ty, fireImmune, canSail, options) * (len / n);
+    }
+    return sum;
 }
 
 function reconstructPath(cameFrom, endKey, width) {

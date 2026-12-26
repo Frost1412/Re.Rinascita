@@ -1548,7 +1548,7 @@ export class SaveManager {
             ai.entityMap.set(e.id, e);
         }
         ai.vessels = state.vessels;
-        engine.vfx?.reset?.();
+        engine.vfx?.resetWorld?.(); // effects of the previous world (decals, meteors, UFO beams…) go with it
         engine.vfx?.syncUfos?.(ai.ufos);
         syncBuildingTiles(w, ai.villages, true);
         w.needsFullRedraw = true;

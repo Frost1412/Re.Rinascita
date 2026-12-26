@@ -365,6 +365,7 @@ export default function register(test) {
         ai.aiTick = 5000;
         const W = addVillage(ai, new Village('orc', 20, 20, w), 25);
         const L = addVillage(ai, new Village('human', 70, 20, w), 3);
+        ai._lastOfRace = () => false; // L is not its people's last town (that one capitulates: tests/lastStand.mjs)
         soldiers(ai, W, 10);
         Object.assign(L.resources, { gold: 500 });
         atWar(ai, W, L);
@@ -544,6 +545,7 @@ export default function register(test) {
         ai.aiTick = 5000;
         const W = addVillage(ai, new Village('orc', 20, 20, w), 25);
         const L = addVillage(ai, new Village('human', 70, 20, w), 20);
+        ai._lastOfRace = () => false; // L is not its people's last town (that one capitulates: tests/lastStand.mjs)
         W.doctrine = 'blood_hegemon';
         Object.assign(L.resources, { gold: 0, iron: 0, stone: 0 });
         soldiers(ai, W, 6);

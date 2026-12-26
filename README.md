@@ -84,6 +84,12 @@ Từ ngọn lửa trại hồng hoang đến những siêu đô thị tinh quang
   - **Ước nguyện riêng** — người trưởng thành tự đặt một mục tiêu đời mình, mở dần theo thời đại: *nuôi gia đình, báo thù cho người thân* (`T1`), *thám hiểm* (`T2`), *thành bậc thầy tay nghề, rèn thánh vật, dẫn đoàn đi lập thuộc địa* (`T3`), *leo lên hàng quý tộc, mưu đoạt ngai vàng* (`T5`). Lúc rảnh, họ **theo đuổi ước nguyện** thay vì đi dạo vô định.
   - **Ký ức xã hội** — mỗi người nhớ `4` gương mặt thân thiết nhất (cùng làm, cùng chiến đấu, cùng huyết thống); hôn nhân chọn người **hợp nhau nhất** chứ không phải người đầu tiên gặp, và cha mẹ **che chở con thơ** chạy trú ẩn.
   - **Kẻ nổi loạn có lý do** — người theo phe nổi dậy, kẻ cướp ngôi, đoàn khai hoang đều được chọn theo **lòng trung thành thấp và tham vọng cao**; chỉ người trung thành dưới `45` mới theo **khởi nghĩa**, nên một tỉnh bị chiếm mà dân vẫn trung thành sẽ không khởi nghĩa. Từ `T5`, bậc hiền triết bất mãn có thể **dâng sớ phản đối** chiếu chỉ trái với nhu cầu của dân `📜`.
+- **Đời Sống Thường Nhật (`social.js`, `dayClock.js`)**: cư dân không còn đứng ngây ra giữa hai việc.
+  - **Bầu bạn** — bạn bè dừng lại trò chuyện (quay mặt vào nhau, thay phiên nói và nghe, bong bóng cảm xúc theo đề tài), trẻ con chơi đuổi bắt, vợ chồng dạo phố; tình thân lớn dần qua từng cuộc gặp.
+  - **Hoàng hôn bên lửa trại** — chiều xuống, dân làng tụ quanh lửa trại hay tửu quán, người ngồi ăn uống, người nhảy múa, rồi về nhà ngủ; đêm xuống phố có đuốc của người gác.
+  - **Chung vui, chung buồn** — cả phố reo mừng đám cưới và nhà mới, nhảy múa ngày hội, cúi đầu trước tang lễ.
+  - **Một đồng hồ duy nhất** — ánh sáng, giờ ngủ, sói đêm, tiếng dế và nhạc bình minh cùng theo một ngày `108 giây`. Dân ngủ *trong nhà*, vào *ban đêm*.
+  - **Bước đi liền mạch** — tốc độ đều, bước chân khớp quãng đường, đi đường thẳng và đi cho tới nơi. *Số lần quay đầu giữa đường: từ 26 xuống 11 mỗi phút.* Chi tiết: [`docs/living-npcs.md`](./docs/living-npcs.md).
 
 ---
 
@@ -138,20 +144,33 @@ Chiến tranh trong **RE.Rinascita** là những **chiến dịch tổ chức b�
 - **67 Quyền Năng Trên Thanh Hoàng Gia**: Sáu học phái (*Kiến Tạo, Tài Nguyên, Vương Quốc, Sinh Vật, Huyền Thoại, Đại Họa*) trên **thanh công cụ mới** — mỗi nút kèm tên, lời giải và phím tắt — với hiệu ứng ánh sáng và âm thanh riêng cho từng quyền năng (xem chương Ⅵ).
 - **Biên Niên Sử Nhấp Tọa Độ & Inspector Sâu**: Nhấp vào bất kỳ biến cố lịch sử nào để ống kính bay thẳng tới chiến trường; đánh dấu Nhân vật Yêu thích (`★`), đổi tên (`✎`), soi **Binh chủng, Chiến thuật công/thủ, Gia đình, Công hội, Thánh vật, Sĩ khí**, cùng **lòng trung thành và ước nguyện** của từng cư dân, **chính thể, ngân khố, bất ổn, hiệp ước và quốc sách hội đồng** của từng thành; bảng **Đo lường Nhận thức** (`🧠`) cho từng cư dân; an toàn dữ liệu với **`SaveManager v8`** (lưu cả trí nhớ học được, hiệp ước, sổ chiến tranh, chính thể, ngân khố, lòng trung thành, ước nguyện và hội đồng quốc gia; đọc được mọi bản lưu từ `v1`) và **Autosave 60 giây**.
 
-### Ⅵ. Thanh Âm & Ánh Sáng Của Thế Giới — Âm Thanh Theo Vị Trí, Nhạc Theo Thời Thế & Ánh Lửa Trong Đêm
+### Ⅵ. Thanh Âm & Ánh Sáng Của Thế Giới — Xưởng Âm Thanh Tự Tổng Hợp, Bản Nhạc Mười Một Cảnh & Ánh Lửa Trong Đêm
 
-Toàn bộ âm thanh và hình ảnh đều **sinh bằng mã** (không một tệp âm thanh hay ảnh động nào), và chẳng bao giờ chạm tới dòng vận mệnh của thế giới.
+Toàn bộ âm thanh và hình ảnh đều **sinh bằng mã** (không một tệp âm thanh hay ảnh nào tải về), và chẳng bao giờ chạm tới dòng vận mệnh của thế giới (đã có bài kiểm nghiệm: cùng một hạt giống, thế giới chạy *có* và *không có* hiệu ứng cho ra kết quả y hệt).
 
-- **Âm thanh có chỗ đứng**: mỗi tiếng gươm, tiếng cung, tiếng búa đều phát ra **từ đúng nơi nó xảy ra** — lệch trái lệch phải theo ống kính, nhỏ dần khi ở xa và **im bặt khi ở ngoài tầm nghe**; thu nhỏ tầm mắt thì tiếng vụn vặt lùi xa như nhìn bản đồ.
-- **Bàn trộn ba kênh**: hiệu ứng, âm nền và nhạc đi qua một **bộ giới hạn âm lượng** (không bao giờ vỡ tiếng khi trăm sự cùng xảy ra) và một **hồi âm không gian** tự sinh; **ngân sách giọng** dành chỗ cho biến cố lớn trước tiếng gà kêu chó sủa.
-- **Biên niên có tiếng**: hơn 40 loại biến cố — thăng thiên kỷ nguyên, đăng quang, nổi loạn, phản bội, trống trận, hòa ước, cống nạp, cưới hỏi, sinh nở, lễ hội, thuyền ra khơi, công trình sụp đổ… — mỗi loại một khúc riêng, vang lên tại chính thành trì nơi nó diễn ra.
-- **Nhạc theo thời thế**: nhạc nền Lo-Fi tự soạn theo **ba tâm trạng** — *ban ngày* thong thả, *đêm* thưa và trầm với tiếng chuông, *chiến tranh* dồn dập trống kèn khi có vương quốc đang giao chiến gần tầm mắt (hoặc quá một phần ba thế giới chìm trong binh lửa); đổi tâm trạng đúng nhịp, không chập chờn.
-- **Âm nền sống**: tiếng sóng khi nhìn ra biển, gió trên núi tuyết, lửa reo khi rừng cháy, chim hót ban ngày và dế kêu ban đêm — tất cả theo đúng những gì ống kính đang thấy; tạm dừng thời gian thì muông thú cũng lặng.
-- **Bốn thanh âm lượng** trong *Menu* (*Tổng · Hiệu ứng · Nhạc · Âm nền*), được ghi nhớ giữa các lần chơi; âm thanh tự ngưng khi chuyển sang thẻ khác.
-- **Ánh sáng trong đêm**: lửa, phép thuật, tia chớp và vụ nổ **tỏa sáng xuyên màn đêm**; Thái Dương Bạo Phát có cột sáng, vòng sóng xung kích và chớp màn hình; động đất để lại gợn sóng mặt đất.
-- **Rung màn hình theo chấn thương**: rung mạnh dần theo cường độ, êm dần theo thời gian, nhẹ đi khi biến cố ở xa ống kính.
-- **Chăm sóc người chơi**: chớp màn hình **bị giới hạn độ sáng và dưới 3 lần mỗi giây** (chuẩn an toàn cho người nhạy cảm ánh sáng); khi hệ điều hành bật *giảm chuyển động*, rung màn hình tắt hẳn và chớp sáng dịu đi.
-- **Tự điều tiết**: hạt hiệu ứng ngoài tầm mắt không được sinh ra, mọi mảng hiệu ứng đều có trần, và khi khung hình tụt dưới 40 FPS thì lượng hạt tự giảm một nửa.
+**Âm thanh (`audioDsp.js`, `sfxBank.js`)**
+- **Xưởng tổng hợp từng mẫu âm**: dây gảy *Karplus-Strong*, cộng hưởng *modal* cho kim loại · gỗ · đá · chuông, bộ lọc *formant* cho tiếng muông thú và đám đông, tiếng vụn hạt (*granular*) cho mưa, lửa và gạch đá.
+- **93 âm hiệu, 334 biến thể** (có cả giọng trò chuyện, tiếng cười và tiếng búa của dân làng): mỗi tiếng ghép nhiều lớp (*đòn đánh → thân âm → dư vang*) và luân phiên biến thể nên trăm nhát rìu không nhát nào giống nhát nào — gươm chạm gươm ngân tiếng thép, dây cung bật rồi mũi tên rít, đại bác nổ kèm tiếng vọng, sói hú trườn giọng, chuông đền ngân nhiều bồi âm.
+- **Không giật khung hình**: toàn bộ bộ âm được dựng trong một *Web Worker* sau cú chạm đầu tiên; luồng chính chỉ mất ~12 ms tổng cộng.
+- Giữ nguyên nền móng cũ: âm thanh theo vị trí ống kính, bộ giới hạn âm lượng, hồi âm không gian, ngân sách giọng, bốn thanh âm lượng trong *Menu*. Tiếng của thế giới nổi rõ trên nền nhạc; nền gió, biển, lửa và **mưa** là âm nổi, lặp không lộ mối nối.
+
+**Nhạc nền (`musicSynth.js`, `musicComposer.js`, `musicState.js`, `audioMusic.js`)**
+- **32 nhạc cụ tự tổng hợp**: đàn lute, đàn hạc, sáo, dàn dây, hợp xướng, kèn đồng, chuông celesta, marimba, trống taiko, định âm, trống khung…
+- **Một bài xuyên suốt ngày đêm**: bình minh, ban ngày và đêm chung một bản nhạc, chỉ thay dàn nhạc ở chỗ chuyển đoạn; các cảnh êm và cổng đón chung một chủ đề giai điệu để nhớ.
+- **11 cảnh nhạc**: cổng đón, bình minh, ban ngày, đêm, mùa đông, biển khơi, lễ hội, căng thẳng, giao tranh, tang thương, đại họa — chọn theo những gì ống kính đang thấy (đêm, mùa, biển, chiến tranh, trận đánh, dịch bệnh, quyền năng hủy diệt).
+- **Nhạc theo thời đại & chủng tộc**: bộ nhạc cụ đổi từ trống bộ lạc (`T1`) tới âm sắc tinh tú (`T6`); mỗi chủng tộc một điệu thức và nhạc cụ dẫn riêng.
+- **Tự soạn không lặp**: tiến trình hợp âm, giai điệu theo mô-típ (*AABA · ABAC*), bè đối, bass, nhịp trống có đoạn chuyển, các phần *mở đầu · A · B · cầu nối · lắng*, đổi giọng, lớp cường độ `0 → 3`; hai câu nhạc liền nhau không bao giờ giống hệt.
+- **Đoạn nhạc biến cố** cho thời đại mới, tuyên chiến, hòa ước, đăng quang, chinh phạt, đại họa, lập làng, quốc tang — và khi nhạc đã cất lên thì tiếng kèn hiệu trùng ý được nhường lại.
+
+**Hình ảnh (`vfx.js`, `vfx/pixelSprites.js`, `vfx/decals.js`, `vfx/lightMap.js`, `vfx/weather.js`)**
+- **636 khung hình hạt pixel** vẽ bằng mã: lưỡi lửa, khói tan theo hoa văn chấm, mảnh vụn 12 chất liệu, giọt nước, lá, tuyết, tia lấp lánh, linh hồn, bồ câu, pháo hoa.
+- **Dấu tích trên mặt đất**: vết cháy, hố thiên thạch, vết nứt động đất, vết máu — phai dần theo thời gian.
+- **Bản đồ ánh sáng ban đêm**: đêm thực sự tối; lửa, cửa sổ nhà, dung nham, phép thuật và vụ nổ rọi thành vũng sáng.
+- **Thời tiết** theo mùa và địa hình: mưa, tuyết, lá bay, sương mù, bóng mây trôi.
+- **Quyền năng có ba hồi** *báo trước → va chạm → dư âm* (thiên thạch, sấm sét, động đất, Thái Dương Bạo Phát, UFO, ban phước); chiến đấu, lao động, lên thời đại, đăng quang và tuyên chiến đều có hiệu ứng riêng.
+- **An toàn & hiệu năng**: chớp màn hình bị giới hạn độ sáng và dưới 3 lần mỗi giây; tôn trọng *giảm chuyển động*; mọi lớp hiệu ứng có trần và tự giảm khi khung hình tụt.
+
+Phòng thử nghe dành cho nhà phát triển: `tools/sfx-lab.html` và `tools/music-lab.html`. Thiết kế chi tiết: [`docs/audio-overhaul.md`](./docs/audio-overhaul.md), [`docs/music-system.md`](./docs/music-system.md), [`docs/vfx-overhaul.md`](./docs/vfx-overhaul.md).
 
 ---
 
@@ -191,7 +210,7 @@ Dẫu chở nặng một thế giới nơi từng cư dân, từng con thú đ�
   - `rlBrain.js` (bộ não học tăng cường: 216 trạng thái × 9 ý định), `rlMlp.js` + `rlMlpWeights.js` (trực giác MLP `12 → 16 → 9` cho `T3 → T6`).
   - `tools/trainRlMlp.mjs` (huấn luyện MLP bằng Evolution Strategies tất định), `tools/rlSoak.mjs` (đo tử vong theo thời kỳ & chi phí RL), `tools/civSoak.mjs` (chạy song song nhiều thế giới không đồ họa hàng trăm năm để đo chiến tranh, hòa ước, nội loạn, hiệp ước, ước nguyện và quốc sách — kết quả trong [`docs/civ-soak.md`](./docs/civ-soak.md)).
   - `renderer.js`, `render/` (*atlas nhân vật · sinh vật · công trình · đường sá*), `art/` (họa sư công trình), `title/` (cổng đón điện ảnh), `vfx.js` (hạt · ánh sáng cộng dồn · rung màn hình · chớp màn hình có giới hạn).
-  - `audio.js` (bàn trộn · âm thanh theo vị trí · ngân sách giọng · bảng âm biến cố), `audioMusic.js` (nhạc thích ứng ba tâm trạng, lên lịch trước trên đồng hồ âm thanh), `audioAmbience.js` (âm nền theo khung nhìn). Kế hoạch & kiểm toán: [`docs/sfx-vfx-upgrade.md`](./docs/sfx-vfx-upgrade.md).
+  - `audio.js` (bàn trộn · âm thanh theo vị trí · ngân sách giọng · bảng âm biến cố), `audioDsp.js` + `sfxBank.js` + `sfxCache.js` + `sfxWorker.js` (xưởng tổng hợp âm hiệu), `musicSynth.js` + `musicComposer.js` + `musicState.js` + `audioMusic.js` (nhạc nền mười một cảnh, lên lịch trước trên đồng hồ âm thanh), `audioAmbience.js` (âm nền theo khung nhìn), `vfx/` (hạt pixel · dấu tích mặt đất · bản đồ ánh sáng · thời tiết). Kế hoạch & kiểm toán: [`docs/sfx-vfx-upgrade.md`](./docs/sfx-vfx-upgrade.md).
 - **Tối ưu Khung Hình Mượt Như Lụa**:
   - Địa hình chia thành **mảnh `256 px`** (nướng ở độ phân giải gấp đôi cho họa tiết `32 px`) — chỉ vẽ lại mảnh vừa đổi thay.
   - Biên cương làng được **ghi nhớ thành nét vẽ sẵn (`Path2D`)** và chỉ họa khi nằm trong tầm mắt.
@@ -212,7 +231,7 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **376 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia — cùng âm thanh theo vị trí, nhạc thích ứng, âm nền và hiệu ứng ánh sáng):
+Khởi chạy **489 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia — cùng hành vi NPC (23 ca hồi quy), đời sống thường nhật & đồng hồ ngày đêm (18 ca), thành trì cuối cùng đầu hàng, ngân hàng SFX 93 tín hiệu, bộ soạn nhạc 11 cảnh, âm thanh theo vị trí, nhạc thích ứng, âm nền và hiệu ứng ánh sáng):
 
 ```bash
 npm test
@@ -229,6 +248,12 @@ node tools/rlSoak.mjs --seeds=4 --years=50
 
 ```bash
 node tools/civSoak.mjs --seeds 11-22 --years 400 --out soak.json
+```
+
+Đo hành vi NPC (tử vong theo thời kỳ, diệt chủng tộc, đi lại vô ích) — chi tiết và số liệu trước/sau trong [`docs/npc-review.md`](./docs/npc-review.md):
+
+```bash
+node tools/npcSoak.mjs --seeds 31-34 --years 100 --jobs 4 --out npc.json
 ```
 
 Đo nhịp tim hiệu năng trực tiếp trong Console trình duyệt:

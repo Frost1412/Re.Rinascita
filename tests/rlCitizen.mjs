@@ -311,7 +311,7 @@ export function registerTask6(test) {
         e.personality = 'pacifist';
         for (let s = 0; s < 216; s++) e.rl.personalQ.set(s * 9 + MacroAction.SELF_PURSUIT, 40);
         v.taskBoard = [{ id: 1, kind: 'farm', x: 24, y: 26, priority: 30, assigneeId: null, resourceType: 'food' }];
-        run(ai, [e], 12, () => {
+        run(ai, [e], 8, () => { // within its first decision window
             v.activeDecree = decree;
             v.blackboard.underAttack = underAttack;
         });

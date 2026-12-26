@@ -272,7 +272,8 @@ export class GodPowers {
         }
 
         this.vfx.spawnHealSparkles(wx, wy, (r + 0.6) * ts);
-        this.vfx.spawnFlash?.(wx, wy, (r + 1.6) * ts, '#caf0f8', 0.5);
+        if (this.vfx.spawnBlessing) this.vfx.spawnBlessing(wx, wy, (r + 0.6) * ts, 'heal');
+        else this.vfx.spawnFlash?.(wx, wy, (r + 1.6) * ts, '#caf0f8', 0.5);
         this._sfx(wx, wy)?.playHeal();
         return true;
     }
@@ -402,8 +403,9 @@ export class GodPowers {
             }
         }
 
-        // Dust puffs (cosmetic: skipped when the quake is off-screen) and a ground ripple
-        const quakeSeen = this.vfx.isVisible ? this.vfx.isVisible(wx, wy, r * 11 + 64) : true;
+        // Cracks, dust bursting along them and a rolling ground ripple (cosmetic: skipped off-screen)
+        const quakeSeen = this.vfx.spawnQuake ? false : this.vfx.isVisible ? this.vfx.isVisible(wx, wy, r * 11 + 64) : true;
+        this.vfx.spawnQuake?.(wx, wy, (r + 0.5) * w.tileSize);
         this.vfx.spawnRing?.(wx, wy, (r + 1) * 22, 'rgba(160, 145, 130, 0.75)', 0.7);
         for (let i = 0; quakeSeen && i < 14; i++) {
             this.vfx.emit(
@@ -522,6 +524,7 @@ export class GodPowers {
             }
         }
         this.vfx.spawnHealSparkles(wx, wy, 36);
+        this.vfx.spawnBlessing?.(wx, wy, 36, 'peace');
         this.audio?.playPeaceTreaty();
         this.world.logEvent('peace', 'event.peace', 'All Realms');
         return true;
@@ -534,6 +537,7 @@ export class GodPowers {
             }
         }
         this.vfx.spawnExplosion(wx, wy, 0.7);
+        this.vfx.spawnWarDeclared?.(wx, wy);
         this.audio?.playWarHorn();
         this.world.logEvent('war', 'event.war', 'All Realms');
         return true;
@@ -545,6 +549,7 @@ export class GodPowers {
         if (village) {
             village.addTech(35, this.world);
             this.vfx.spawnHealSparkles(wx, wy, 28);
+            this.vfx.spawnBlessing?.(wx, wy, 28, 'inspire');
             this._sfx(wx, wy)?.playVillageFounded();
             return true;
         }
@@ -555,6 +560,7 @@ export class GodPowers {
             const nx = (near.centerX + 0.5) * this.world.tileSize;
             const ny = (near.centerY + 0.5) * this.world.tileSize;
             this.vfx.spawnHealSparkles(nx, ny, 28);
+            this.vfx.spawnBlessing?.(nx, ny, 28, 'inspire');
             this._sfx(nx, ny)?.playVillageFounded();
             return true;
         }
@@ -571,6 +577,7 @@ export class GodPowers {
         entity.hp = entity.maxHp;
         entity.gainXp(25);
         this.vfx.spawnHealSparkles(wx, wy, 18);
+        this.vfx.spawnBlessing?.(wx, wy, 18, 'crown');
         this._sfx(wx, wy)?.playMagicChime();
         this.world.logEvent('crown', 'event.blessed', entity.name);
         return true;
@@ -579,11 +586,16 @@ export class GodPowers {
     _solarNova(cx, cy, wx, wy) {
         const w = this.world;
         const r = 6;
-        this.vfx.spawnExplosion(wx, wy, 2.2);
-        this.vfx.addShake(18, wx, wy);
-        this.vfx.spawnFlash?.(wx, wy, 230, '#fff1c1', 1.1);
-        this.vfx.flashScreen?.('#fff6e0', 0.6, 0.8, wx, wy);
-        this.vfx.spawnPillar?.(wx, wy, '#ffe8a3', 40, 1.2);
+        if (this.vfx.spawnNova) {
+            // fireball, shock rings, mushroom cloud, crater, burn ring and a long afterglow (js/vfx.js)
+            this.vfx.spawnNova(wx, wy, r * w.tileSize);
+        } else {
+            this.vfx.spawnExplosion(wx, wy, 2.2);
+            this.vfx.addShake(18, wx, wy);
+            this.vfx.spawnFlash?.(wx, wy, 230, '#fff1c1', 1.1);
+            this.vfx.flashScreen?.('#fff6e0', 0.6, 0.8, wx, wy);
+            this.vfx.spawnPillar?.(wx, wy, '#ffe8a3', 40, 1.2);
+        }
         this.vfx.spawnRing?.(wx, wy, 150, '#ffd166', 0.9);
         this._sfx(wx, wy)?.playSolarNova();
         for (let dy = -r; dy <= r; dy++) {

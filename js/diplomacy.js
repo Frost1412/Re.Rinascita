@@ -7,7 +7,9 @@
  * - the war ledger (ai.wars): deaths and towns lost each side, war score;
  * - _evaluatePeace: exhaustion against war score; the loser offers terms (white peace, tribute once or
  *   yearly, cession of a border town), the winner takes them when its gain is good enough. Every peace
- *   signs a truce whose length grows with era; a blood feud ends once a truce has held long enough.
+ *   signs a truce whose length grows with era; a blood feud ends once a truce has held long enough;
+ * - _capitulate: a people's last town is not fought to the end: its realm submits (a vassalage from the
+ *   winner's fifth era, else tribute) when it loses the war or its hall falls.
  */
 import { CONFIG } from './config.js';
 import { BuildingType } from './building.js';
@@ -16,8 +18,8 @@ import { dist } from './pathfinding.js';
 import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
 import { STAB_WAR_DEATH } from './statecraft.js';
-import { BETRAYAL_ODDS } from './treaties.js';
-import { TICKS_PER_YEAR } from './world.js?v=33.0';
+import { BETRAYAL_ODDS, TREATY_ERA } from './treaties.js';
+import { TICKS_PER_YEAR } from './world.js?v=34.0';
 
 export { TICKS_PER_YEAR }; // one year of AI ticks (world.js), re-exported for the diplomacy tests
 
@@ -84,6 +86,8 @@ export const DOMINANT_WAR_MARGIN = 0.5;
 export const TRUCE_TICKS_BY_ERA = Object.freeze([2000, 1600, 2000, 2400, 2800, 3200, 3600]);
 /** A blood feud ends once a truce between the two kingdoms has held this long. */
 export const FEUD_HEAL_TICKS = 2400;
+/** Shares of the tribute price a capitulating last town tries to pay, in order (the first it can afford). */
+export const CAPITULATION_PRICE_MULTS = Object.freeze([1, 0.5, 0.25]);
 /** A refused peace is logged at most this often per war. */
 const REJECT_LOG_TICKS = 1000;
 
@@ -484,7 +488,9 @@ export const DiplomacyMethods = {
      * nobody makes peace while the winner is taking one of the loser's towns, nor when a winner that
      * is not worn out itself is CRUSHING_BALANCE stronger (it takes everything). Proud winners (blood
      * feud or hegemon, both realms PROUD_MIN_POP strong) refuse a white peace 82% of the time and take
-     * gold only sometimes (feud 25%, hegemon 35%); a town they always take.
+     * gold only sometimes (feud 25%, hegemon 35%); a town they always take. A loser holding the last
+     * town of its people (_lastOfRace) is spared both bars and, when no terms are taken, capitulates
+     * (_capitulate): a stronger realm subdues a people, it does not wipe it out.
      */
     _evaluatePeace() {
         this._syncWars();
@@ -512,9 +518,10 @@ export const DiplomacyMethods = {
             const biasL = this._councilWarBias(L.kingdomId);
             const biasW = this._councilWarBias(W.kingdomId);
             if (eL < PEACE_OFFER_EXHAUSTION + (proudLoser ? PROUD_EXTRA : 0) + biasL) continue;
-            if (this.villages.some((v) => v.kingdomId === L.kingdomId && v.capturingKingdomId === W.kingdomId && (v.captureProgress || 0) >= 5)) continue;
+            const lastStand = this._lastOfRace(L);
+            if (!lastStand && this.villages.some((v) => v.kingdomId === L.kingdomId && v.capturingKingdomId === W.kingdomId && (v.captureProgress || 0) >= 5)) continue;
             // A fresh winner that crushes the loser (CRUSHING_BALANCE) takes everything instead.
-            if ((aLoses ? -balanceA : balanceA) >= CRUSHING_BALANCE && eW < PEACE_OFFER_EXHAUSTION) continue;
+            if (!lastStand && (aLoses ? -balanceA : balanceA) >= CRUSHING_BALANCE && eW < PEACE_OFFER_EXHAUSTION) continue;
 
             const feud = W.bloodFeuds?.has(L.kingdomId) || L.bloodFeuds?.has(W.kingdomId);
             const docAdj = W.doctrine === 'blood_hegemon' ? 0.1 : W.doctrine === 'diplomatic' ? -0.1 : 0.05;
@@ -528,6 +535,10 @@ export const DiplomacyMethods = {
                 const roll = simRandom();
                 refused = offer.kind === 'white' ? roll < 0.82 * clamp(1 - eW / 2, 0.25, 1) : roll >= (feud ? 0.25 : 0.35) + eW / 2;
             }
+            if (refused && lastStand) {
+                this._capitulate(L, W);
+                continue;
+            }
             if (refused) {
                 if (this.aiTick - w.rejectedAt >= REJECT_LOG_TICKS) {
                     w.rejectedAt = this.aiTick;
@@ -537,6 +548,47 @@ export const DiplomacyMethods = {
             }
             this._concludePeace(L, W, offer);
         }
+    },
+
+    /** True when town `v` is the last of its people: no other town of its race has anyone left. */
+    _lastOfRace(v) {
+        for (const o of this.villages) if (o !== v && o.race === v.race && o.population > 0) return false;
+        return true;
+    },
+
+    /**
+     * The realm of `v`, a people's last town, capitulates to the realm of `captor` rather than see the
+     * town fall (or fight on for it, beaten): from the captor's fifth era it swears fealty (a vassalage,
+     * treaties.js) when neither realm is bound to another lord and `v`'s has no vassal of its own;
+     * otherwise it hands over what it can spare of the tribute price (all, a half or a quarter) and,
+     * like a realm that bought its peace, pays again at each truce end (_updateTreaties). Either way a
+     * truce ends the war. Called by _evaluatePeace and when the town's hall falls (simulationAI.js).
+     */
+    _capitulate(v, captor) {
+        const kL = v.kingdomId;
+        const kW = captor.kingdomId;
+        if (kL === kW) return false;
+        const truce = this._truceTicks(kL, kW);
+        const fealty = this._kingdomEra(kW) >= TREATY_ERA.vassal && this._overlordOf(kL) == null &&
+            this._overlordOf(kW) == null && !this._hasVassal(kL);
+        if (fealty) {
+            this._signTruce(kL, kW, truce);
+            this._formTreaty('vassal', kW, kL, { overlord: kW, vassal: kL, nextPayment: this.aiTick + TICKS_PER_YEAR, paid: 0 });
+        } else {
+            let priceMult = 1;
+            let bill = null;
+            for (const m of CAPITULATION_PRICE_MULTS) {
+                priceMult = m;
+                bill = this._tributeBill(v, m);
+                if (bill) break;
+            }
+            if (bill) this._payTribute(v, captor, bill);
+            this._signTruce(kL, kW, truce, { tributeFrom: kL, tributeTo: kW, priceMult });
+        }
+        this.audio?.playPeaceTreaty?.();
+        for (const o of this.villages) if (o.kingdomId === kL || o.kingdomId === kW) o.warTimer = 0;
+        this.world.logEvent('☮', 'event.capitulation', `${v.kingdomName} → ${captor.kingdomName}`, v.centerX, v.centerY);
+        return true;
     },
 
     /**

@@ -12,10 +12,11 @@ import { RACES, RaceId, raceBehavior } from '../js/race.js';
 import { GodPowers } from '../js/godPowers.js';
 import { Village } from '../js/village.js';
 import { Vessel } from '../js/vessel.js';
+import { NOON_TICK, MIDNIGHT_TICK } from '../js/dayClock.js';
 
-/** Night factor 0 (noon) at tick 90, 1 (midnight) at tick 270 (World.getNightFactor). */
-const NOON = 90;
-const MIDNIGHT = 270;
+/** Night factor 0 at noon, 1 at midnight (dayClock.js). */
+const NOON = NOON_TICK;
+const MIDNIGHT = MIDNIGHT_TICK;
 
 function flatWorld(size = 40, type = TileType.GRASS) {
     const w = new World(size, size, 16);

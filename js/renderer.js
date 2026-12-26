@@ -19,6 +19,8 @@ import { TEX, TEXTURE_VARIANTS, DECO_NAMES, kindForTile, composeTile, cliffFace,
 import { waterGlints, coarseGlint, coarseStroke, surfOffset, surfRing, SURF_FRAMES, SURF_ALPHA, GLINT_H, lavaCrackPixels, lavaGlowAlpha } from './render/waterAnim.js';
 import { toCanvas } from './art/spriteCompiler.js';
 import { terrainRedrawSet, tileLayers, BakeQueue } from './render/terrainBake.js';
+import { darknessAt } from './dayClock.js';
+import { updateVisual, isWalking } from './render/motion.js';
 import { WorldPass, footprintSortY } from './render/worldPass.js';
 import { PeopleRenderer } from './render/characterSprites.js';
 import { CreatureSprites, vesselHalfLength } from './render/creatureSprites.js';
@@ -42,6 +44,8 @@ const CREATURE_LOD_ZOOM = 1;
  * world, so zoomed-out water gets the coarse pass instead (sparse device-pixel glints + the surf strips).
  */
 const WATER_DETAIL_ZOOM = 1.5;
+/** Torches lit at once in view (each is a light in the light map). */
+const MAX_TORCHES = 28;
 /** Surf strip cell (px): a 32x32 frame plus a transparent 1-px border, so smoothed sampling never bleeds frames. */
 const SURF_CELL = TEX + 2;
 const isWaterKind = (k) => { const f = familyOf(k); return f === 'deep' || f === 'shallow'; };
@@ -111,19 +115,25 @@ export class Renderer {
         this.pass = new WorldPass();
         this._buildingTiles = new Set();
         this._entRecs = [];
+        this._torches = [];
         this._entCount = 0;
         this.people = new PeopleRenderer(); // civilised people: procedural layered sprites
         this.buildingSprites = new BuildingSprites(this.atlas); // procedural per-race building sprites
         this.roads = new RoadLayer(world); // village roads as paved tiles, cached per village
         this.KIND_VESSEL = this.pass.register('vessel', (ctx, s) => this._drawVessel(ctx, s));
         this.KIND_ENTITY = this.pass.register('entity', (ctx, rec) => this._drawEntityBody(ctx, rec));
+        // fire flames from the VFX layer, y-sorted with what stands in front of / behind the fire
+        this._flameVfx = null;
+        this.KIND_FLAME = this.pass.register('vfxFlame', (ctx, ref, x, y, a) => this._flameVfx?.drawFlame(ctx, x, y, a));
         this.creatures = new CreatureSprites(this.atlas);
     }
 
-    getNightFactor(elapsedTime) {
-        const cycle = (elapsedTime * 0.055) % (Math.PI * 2);
-        const raw = (Math.sin(cycle - Math.PI * 0.5) + 1) * 0.5;
-        return Math.max(0, Math.min(1, (raw - 0.58) / 0.42));
+    /**
+     * Darkness 0..1 over the world, from the simulation's own day clock (dayClock.js), so that night
+     * falls when citizens go to bed. simAlpha: fraction of the next tick already elapsed.
+     */
+    getNightFactor(simAlpha = 0) {
+        return darknessAt((this.world?.tickCount ?? 0) + simAlpha);
     }
 
     resize(cssWidth, cssHeight) {
@@ -589,7 +599,8 @@ export class Renderer {
         const ctx = this.ctx;
         const cam = this.camera;
         const ts = this.world.tileSize;
-        const nightFactor = this.getNightFactor(elapsedTime);
+        const simAlpha = uiState?.simAlpha ?? 0;
+        const nightFactor = this.getNightFactor(simAlpha);
 
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         ctx.imageSmoothingEnabled = false;
@@ -606,16 +617,21 @@ export class Renderer {
         // 1. Rich offscreen terrain base
         this._drawTerrainChunks(ctx);
 
-        // 2. Animated water waves, lava glow & fire flames
+        // 2. Animated water waves, lava glow & fire flames (flames come from the VFX layer when it can draw
+        //    its flame sprites: they are then y-sorted in the world pass; otherwise the legacy fire blocks)
+        this._vfxFlames = !!(vfx && vfx.collectFlames && vfx.canDrawFlames);
+        this._flameVfx = this._vfxFlames ? vfx : null;
         this._drawAnimatedOverlays(ctx, elapsedTime);
 
-        // 3. Ground layer: village borders, roads (under everything that stands up)
+        // 3. Ground layer: village borders, roads (under everything that stands up), then VFX ground
+        //    decals (scorch marks, craters, cracks, splats, footprints, magic circles)
         if (ai) {
             if (this.showZones) {
                 this._drawVillageBorders(ctx, ai);
             }
             this.roads.draw(ctx, ai.villages, cam.getVisibleBounds(), ts);
         }
+        if (vfx && vfx.renderGround) vfx.renderGround(ctx);
 
         // 4. World pass: trees/props, buildings, vessels & entities, y-sorted by bottom edge
         const pass = this.pass;
@@ -630,8 +646,10 @@ export class Renderer {
         } else {
             this._entCount = 0;
         }
+        if (this._vfxFlames) vfx.collectFlames(pass, this.KIND_FLAME);
         pass.flush(ctx);
-        if (ai) {
+        const layered = !!(vfx && vfx.renderLight);
+        if (ai && !layered) {
             this._drawCaptureRings(ctx, ai);
             this._drawEntityOverlays(ctx);
             if (this.showZones) this._drawVillageLabels(ctx, ai);
@@ -640,18 +658,32 @@ export class Renderer {
             this._labelRects = null;
         }
 
-        // 5. Drifting cloud shadows & tiny ambient gliding birds
-        this._drawCloudShadows(ctx, elapsedTime);
-        this._drawBirds(ctx, elapsedTime);
-
-        // 6. Glowing night fireflies / sunlit pollen motes
-        this._drawMotes(ctx, elapsedTime, nightFactor);
-
-        // 7. VFX particles, lightning bolts, meteors & shockwaves (base pass; additive light comes after the tint)
+        // 5. VFX base pass: flames, particles, lightning, meteors, shockwaves, weather (rain, snow, leaves)
         if (vfx) {
             vfx.avoidRects = this._labelRects || null;
             vfx.render(ctx, nightFactor, true);
         }
+
+        // 6. Drifting cloud shadows (weather-aware from the VFX layer) & tiny ambient gliding birds
+        if (vfx && vfx.renderClouds) vfx.renderClouds(ctx);
+        else this._drawCloudShadows(ctx, elapsedTime);
+        this._drawBirds(ctx, elapsedTime);
+
+        // 7. Night light map (multiplied over the scene: dark blue night, lit windows, fires, magic), then
+        //    the additive VFX glow; UI-like overlays and fireflies come after so the night does not dim them
+        let litByVfx = false;
+        if (layered) {
+            vfx.torches = this._torches;
+            litByVfx = vfx.renderLight(ctx, nightFactor) === true;
+            vfx.renderGlow?.(ctx, nightFactor);
+            if (ai) {
+                this._drawCaptureRings(ctx, ai);
+                this._drawEntityOverlays(ctx);
+                if (this.showZones) this._drawVillageLabels(ctx, ai);
+            }
+        }
+        this._drawMotes(ctx, elapsedTime, nightFactor);
+        if (layered) vfx.renderOverlay?.(ctx);
 
         // 8. Optional coordinate grid
         if (this.showGrid && cam.zoom >= 0.65) {
@@ -671,15 +703,15 @@ export class Renderer {
             ctx.fillStyle = ageTint;
             ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
         }
-        if (nightFactor > 0.02) {
+        if (nightFactor > 0.02 && !litByVfx) {
             ctx.fillStyle = `rgba(12, 24, 52, ${(nightFactor * 0.24).toFixed(3)})`;
             ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
         }
 
         // 11. Additive VFX light over the tint (fire, magic, lightning glow brighter at night), then the
-        //     full-screen flash (lightning, meteor impact, nuke)
+        //     screen pass: colour grade, night vignette, full-screen flash (lightning, meteor impact, nuke)
         if (vfx) {
-            if (vfx.renderGlow) {
+            if (vfx.renderGlow && !layered) {
                 ctx.save();
                 ctx.translate(cam.viewWidth * 0.5 + sx, cam.viewHeight * 0.5 + sy);
                 ctx.scale(cam.zoom, cam.zoom);
@@ -996,7 +1028,7 @@ export class Renderer {
             ctx.globalAlpha = 1;
         }
 
-        if (world.burningTiles.size > 0) {
+        if (world.burningTiles.size > 0 && !this._vfxFlames) {
             const flicker = Math.floor(elapsedTime * 12);
             for (const tile of world.burningTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;
@@ -1265,31 +1297,27 @@ export class Renderer {
         this._entHovered = uiState?.hoveredEntity ?? null;
         this._entFocused = uiState?.followTarget ? uiState?.inspectedEntity ?? null : null;
 
-        const nowTs = elapsedTime;
-        const frameDt = Math.min(0.05, Math.max(0.008, this._lastInterpTime !== undefined ? (nowTs - this._lastInterpTime) : 0.016));
-        this._lastInterpTime = nowTs;
-        const blend = 1 - Math.exp(-frameDt * 12);
+        const simNow = (ai.aiTick ?? 0) + (uiState?.simAlpha ?? 0);
+        const dark = this.getNightFactor(uiState?.simAlpha ?? 0) > 0.2;
+        const torches = this._torches;
+        torches.length = 0;
         const people = this.people;
         people.beginFrame(this, pass, recs, this._entCount, elapsedTime);
         for (let i = 0; i < ai.entities.length; i++) {
             const e = ai.entities[i];
             if (e.onVesselId != null) continue; // Physically aboard a ship! (handles both null & undefined safely)
-            if (e.visualX === undefined) { e.visualX = e.x; e.visualY = e.y; }
-            const dx = e.x - e.visualX;
-            const dy = e.y - e.visualY;
-            if (Math.abs(dx) > 2.2 || Math.abs(dy) > 2.2) {
-                e.visualX = e.x;
-                e.visualY = e.y;
-            } else {
-                e.visualX += dx * blend;
-                e.visualY += dy * blend;
-            }
+            updateVisual(e, simNow);
             const wx = e.visualX * ts;
             const wy = e.visualY * ts;
             if (wx < bounds.left - ts || wx > bounds.right + ts || wy < bounds.top - ts || wy > bounds.bottom + ts) {
                 continue;
             }
             const civilized = e.raceDef?.isCivilized;
+            // Asleep or eating indoors: nobody to draw, only the snoring over the roof.
+            if (civilized && e.memory?.indoors && !isWalking(e) && e.isAlive()) {
+                people.noteIndoors(pass, e, wx, wy, ts, elapsedTime);
+                continue;
+            }
             if (civilized && !e.isAlive()) {
                 people.noteDeath(e, elapsedTime);
                 continue;
@@ -1299,6 +1327,11 @@ export class Renderer {
             rec.e = e;
             n++;
             if (civilized) {
+                // Night watch, rulers and one walker in three light their way.
+                if (dark && torches.length < MAX_TORCHES * 2 && isWalking(e) && (e.role === 'soldier' || e.role === 'leader' || e.id % 3 === 0) && !e.isChild()) {
+                    torches.push(wx, wy);
+                    people.queueTorch(pass, e, wx, wy, elapsedTime);
+                }
                 if (people.collect(this, pass, rec, ai, elapsedTime, this._entHovered, this._entFocused)) continue;
             } else {
                 rec.lift = 0;
@@ -1330,7 +1363,7 @@ export class Renderer {
         }
         const wx = Math.round(e.visualX * ts);
         const wy = Math.round(e.visualY * ts);
-        const isMoving = e.path && e.path.length > 0;
+        const isMoving = isWalking(e);
         const frame8 = Math.floor(elapsedTime * (isMoving ? 14 : 4.5) + e.id) % 8;
         const bob = isMoving
             ? (frame8 === 1 || frame8 === 2 || frame8 === 5 || frame8 === 6 ? -1 : 0)

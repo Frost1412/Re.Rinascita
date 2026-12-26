@@ -972,6 +972,7 @@ test('v25.0 Sustainable Forestry Conservation Lock, Consolidated Empires & Blood
 
     // Blood Hegemon / Blood Feud refuses auto-peace at warTimer >= 100
     const ai = new AISystem(w, new AudioEngine());
+    ai._lastOfRace = () => false; // peace refusal between two lone towns: the last-town capitulation (tests/lastStand.mjs) is off here
     const empA = new Village('orc', 10, 18, w);
     const empB = new Village('elf', 28, 18, w);
     empA.doctrine = 'blood_hegemon';
@@ -1006,6 +1007,7 @@ test('v26.0 20 Racial Offensive Tactics, 6 Defensive Doctrines, Live Siege Conqu
         }
     }
     const ai = new AISystem(w, new AudioEngine());
+    ai._lastOfRace = () => false; // conquest of a lone town: the last-town capitulation (tests/lastStand.mjs) is off here
     const orcCity = new Village('orc', 10, 15, w);
     const humanCity = new Village('human', 26, 15, w);
     orcCity.techLevel = 3;
@@ -1217,6 +1219,7 @@ test('v28.0 Mandatory Town Hall Demolition, Direct Land Annexation, Tribe A Buil
         }
     }
     const ai = new AISystem(w, new AudioEngine());
+    ai._lastOfRace = () => false; // conquest of a lone town: the last-town capitulation (tests/lastStand.mjs) is off here
     const orc = new Village('orc', 10, 20, w);
     const human = new Village('human', 26, 20, w); // dist = 16 <= 28 -> Direct Land Annexation!
     human.exodusDone = true; // A5: the last human town's refugees have already left (exodus tested in npcAiA5.mjs)
@@ -1689,7 +1692,7 @@ function restSpot(e, v) {
     return { x: v.centerX + 0.5 + Math.cos(ang) * 1.35, y: v.centerY + 0.5 + Math.sin(ang) * 1.35 };
 }
 
-test('H12 Night sleep lasts until rested and fatigue recovers at the REST rate', () => {
+test('H12 Night sleep lasts until rested and light again; fatigue recovers at the REST rate', () => {
     withRandom(FIXED_RANDOM, () => {
         const { w, ai } = makeFlatWorld(40);
         const v = new Village('human', 20, 20, w);
@@ -1707,10 +1710,12 @@ test('H12 Night sleep lasts until rested and fatigue recovers at the REST rate',
             updates++;
             if (e.state !== 'rest') break;
             assert.strictEqual(e.memory.restReason, 'sleep');
-            assert.ok(e.memory.fatigue >= 20, `asleep at fatigue ${e.memory.fatigue.toFixed(1)}`);
+            // Rested in the middle of the night: stays in bed until the light comes.
+            if (e.memory.fatigue < 20) w.getNightFactor = () => 0.3;
         }
+        assert.notStrictEqual(e.state, 'rest', 'up in the morning');
         assert.ok(e.memory.fatigue < 20, `Woke up only once rested (fatigue ${e.memory.fatigue.toFixed(1)})`);
-        assert.ok(updates <= 21, `fatigue 80 -> <20 took ${updates} updates (REST rate is 12/s = 3 per update)`);
+        assert.ok(updates <= 22, `fatigue 80 -> <20 took ${updates} updates (REST rate is 12/s = 3 per update)`);
         for (let i = 0; i < 4; i++) {
             tick(ai, e);
             assert.notStrictEqual(e.memory.restReason, 'sleep', 'Night rule does not immediately re-trigger after a full rest');
@@ -1750,7 +1755,8 @@ test('H13 Workers ignore unreachable threats, give up hitless fights and leave D
             wolf.x = Math.min(38, g.x + 4);
             wolf.y = 20.5;
             tick(ai, g);
-            if (g.state !== 'defend') gaveUpAfter = (i + 1) * 0.25;
+            // Dropping the foe is giving up: a soldier then regroups (still DEFEND, no target foe) or idles.
+            if (!(g.state === 'defend' && g.target?.entityId === wolf.id)) gaveUpAfter = (i + 1) * 0.25;
         }
         assert.ok(gaveUpAfter > 0 && gaveUpAfter <= 6.5, `gave up after ${gaveUpAfter}s`);
         assert.strictEqual(g.memory.ignoreThreatId, wolf.id);
@@ -2176,7 +2182,7 @@ function buildLivedInWorld() {
     b.capturingKingdomId = a.kingdomId;
     a.festivalSeason = 1200;
     a.activeDefense = 'fortress_stand';
-    a.adjustTrust(b.kingdomId, -30);
+    ai._adjustKingdomTrust(a.kingdomId, b.kingdomId, -30); // a kingdom's trust is shared by all its villages
 
     // Citizens with homes & jobs, a resting sleeper with herbs, an archer militia
     const house = placeOnFreeFootprint(w, a, BuildingType.HOUSE);
@@ -3288,6 +3294,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./rlMlp.mjs')).default(test);
 (await import('./rlSoak.mjs')).default(test);
 (await import('./beastPressure.mjs')).default(test);
+(await import('./dailyLife.mjs')).default(test);
 (await import('./civIntelT1.mjs')).default(test);
 (await import('./civSaveV8.mjs')).default(test);
 (await import('./civIntelT2.mjs')).default(test);
@@ -3301,8 +3308,14 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./terrainPainter.mjs')).default(test);
 (await import('./terrainBake.mjs')).default(test);
 (await import('./vfxUpgrade.mjs')).default(test);
+(await import('./vfxOverhaul.mjs')).default(test);
 (await import('./audioUpgrade.mjs')).default(test);
 (await import('./handoffFixes.mjs')).default(test);
+(await import('./sfxBank.mjs')).default(test);
+(await import('./musicComposer.mjs')).default(test);
+(await import('./npcBehavior.mjs')).default(test);
+(await import('./npcBehaviorSoak.mjs')).default(test);
+(await import('./lastStand.mjs')).default(test);
 
 console.log(`\n=== SUMMARY: ${passed} passed, ${failed} failed ===\n`);
 if (failed > 0) process.exit(1);

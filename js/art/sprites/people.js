@@ -31,7 +31,11 @@ export const PERSON_SCALE = 0.5;
 export const FEET_Y = 4;
 
 /** Animation frame counts. */
-export const ANIM_FRAMES = Object.freeze({ idle: 2, walk: 4, work: 4, attack: 3, hurt: 1, death: 3, sleep: 1 });
+export const ANIM_FRAMES = Object.freeze({
+    idle: 2, walk: 4, work: 4, attack: 3, hurt: 1, death: 3, sleep: 1,
+    // daily life (social.js): a word with a friend, a toast by the fire, a dance at the festival...
+    talk: 4, listen: 2, wave: 2, cheer: 4, dance: 4, sit: 4, stretch: 2, eat: 2, mourn: 2, pray: 2,
+});
 export const WORK_KINDS = Object.freeze(['chop', 'dig', 'harvest', 'build', 'fish']);
 export const ATTACK_KINDS = Object.freeze(['slash', 'stab', 'shoot']);
 export const AGES = Object.freeze(['child', 'adult', 'elder']);
@@ -366,6 +370,8 @@ export const ICON_PARTS = Object.freeze({
         'ZZZ',
         '.Z.',
     ] },
+    torch: { palette: { A: '#ffd166', R: '#ff7b2e', T: '#7a4f26' }, rows: ['.A.', 'RAR', 'RRR', '.T.', '.T.', '.T.', '.T.'] },
+    torch2: { palette: { A: '#fff0a0', R: '#ff9a3c', T: '#7a4f26' }, rows: ['A..', '.AR', 'RAR', '.T.', '.T.', '.T.', '.T.'] },
     flee: { palette: { Z: '#ffd166' }, rows: [
         'Z',
         'Z',
@@ -374,6 +380,40 @@ export const ICON_PARTS = Object.freeze({
         'Z',
     ] },
 });
+
+/**
+ * Emote bubbles: what people are chatting, laughing or worrying about (social.js picks the topic).
+ * '.' is the bubble's paper.
+ */
+export const EMOTE_PARTS = Object.freeze({
+    chat: { palette: { Z: '#6b5b4b' }, rows: ['.......', '.......', 'Z..Z..Z', '.......', '.......'] },
+    laugh: { palette: { Z: '#3b2a1e', R: '#e4572e' }, rows: ['.......', 'ZZ...ZZ', '.......', 'ZRRRRRZ', '.ZRRRZ.', '..ZZZ..'] },
+    heart: { palette: { R: '#e63964', P: '#ff8fab' }, rows: ['.RR.RR.', 'RPRRRRR', 'RRRRRRR', '.RRRRR.', '..RRR..', '...R...'] },
+    note: { palette: { Z: '#5a4fcf' }, rows: ['..ZZZZ.', '..Z..Z.', '..Z..Z.', '..Z..Z.', 'ZZZ.ZZ.', 'ZZ..ZZ.'] },
+    ale: { palette: { A: '#e9a23b', B: '#b5701c', F: '#d8d2c2' }, rows: ['.FFFF..', 'FFFFFF.', 'BAAAABB', 'BAAAB.B', 'BAAAABB', 'BBBBBB.'] },
+    bread: { palette: { A: '#e0a458', B: '#a9682b' }, rows: ['..AAAA.', '.AABAAB', 'AABAABB', 'BAAABB.', '.BBBB..'] },
+    grain: { palette: { A: '#e6b422', G: '#7a8f3c' }, rows: ['.A.A.A.', '.AAAAA.', '..AAA..', '...G...', '..GG...', '...G...'] },
+    hammer: { palette: { M: '#8a97a5', T: '#9a6a3a' }, rows: ['MMMMM..', 'MMMMM..', '..T....', '...T...', '....T..', '.....T.'] },
+    axe: { palette: { M: '#8a97a5', T: '#9a6a3a' }, rows: ['..TMM..', '..TMMM.', '..TMM..', '..T....', '..T....', '..T....'] },
+    ore: { palette: { S: '#8d99a6', A: '#f0b429' }, rows: ['..SSS..', '.SSASS.', 'SASSSSS', 'SSSSASS', '.SSSSS.'] },
+    fish: { palette: { B: '#4f8fb8', C: '#a9d6ea' }, rows: ['.......', '.BBB..B', 'BCBBBBB', '.BCBB.B', '..BB...'] },
+    sword: { palette: { M: '#8a97a5', T: '#a9742f' }, rows: ['.....MM', '....MM.', '...MM..', 'T.MM...', '.TM....', 'T.T....'] },
+    shield: { palette: { K: '#3a6fd6', M: '#c9d3dd' }, rows: ['KKKMKKK', 'KKKMKKK', 'MMMMMMM', '.KKMKK.', '..KMK..', '...M...'] },
+    crown: { palette: { A: '#f0b429', R: '#c0392b' }, rows: ['A..A..A', 'AA.A.AA', 'AAAAAAA', 'ARAAARA', 'AAAAAAA'] },
+    coin: { palette: { A: '#f0b429', B: '#a9742f' }, rows: ['..AAA..', '.AABAA.', '.ABBAA.', '.AABBA.', '.AABAA.', '..AAA..'] },
+    book: { palette: { B: '#8c2d4b', W: '#cbbfa6' }, rows: ['BBB.BBB', 'BWWBWWB', 'BWWBWWB', 'BWWBWWB', '.BBBBB.'] },
+    star: { palette: { A: '#f0b429' }, rows: ['...A...', '...A...', 'AAAAAAA', '.AAAAA.', '.AA.AA.', '.A...A.'] },
+    sun: { palette: { A: '#f0a020' }, rows: ['A..A..A', '..AAA..', '.AAAAA.', 'AAAAAAA', '..AAA..', 'A..A..A'] },
+    tear: { palette: { B: '#4a90d9', C: '#a9d6ea' }, rows: ['...B...', '..BBB..', '.BBBBB.', '.BCBBB.', '.BBCBB.', '..BBB..'] },
+    skull: { palette: { Z: '#5b5048' }, rows: ['.ZZZZZ.', 'Z.ZZZ.Z', 'Z.ZZZ.Z', 'ZZZ.ZZZ', '.ZZZZZ.', '.Z.Z.Z.'] },
+    paw: { palette: { Z: '#7a4a3a' }, rows: ['.Z...Z.', '.Z.Z.Z.', 'Z..Z..Z', '..ZZZ..', '.ZZZZZ.', '.ZZ.ZZ.'] },
+    alert: { palette: { R: '#e63946' }, rows: ['..RR...', '..RR...', '..RR...', '..RR...', '.......', '..RR...'] },
+    ask: { palette: { Z: '#3a6fd6' }, rows: ['..ZZZ..', '.Z...Z.', '....ZZ.', '...Z...', '.......', '...Z...'] },
+    angry: { palette: { R: '#c1121f' }, rows: ['.R...R.', '..R.R..', '.......', '..R.R..', '.R...R.'] },
+    home: { palette: { R: '#b5482f', W: '#d9b48a', T: '#6f4e37' }, rows: ['...R...', '..RRR..', '.RRRRR.', '.WWWWW.', '.WWTWW.', '.WWTWW.'] },
+    ball: { palette: { R: '#e4572e', Y: '#f0b429' }, rows: ['..RRR..', '.RYYRR.', '.YRRYR.', '.RRYYR.', '..RRR..'] },
+});
+export const EMOTES = Object.freeze(Object.keys(EMOTE_PARTS));
 
 // --- grid painter ---------------------------------------------------------------------------
 
@@ -590,6 +630,7 @@ export function posePlan(pose, look) {
     const P = {
         crouch: 0, breath: 0, lean: 0, legA: 0, legB: 0, swing: 0, eyes: 'open',
         tool: null, toolAngle: 0, reach: 0, carry: null, armsUp: false, rotate: 0, fx: null, bowPull: 0,
+        armL: 'down', armR: 'down', hop: 0, sit: false, nod: 0, mouth: false, waveOff: 0, food: false,
     };
     const weapon = pose.weapon || look?.weapon || null;
     switch (anim) {
@@ -645,9 +686,91 @@ export function posePlan(pose, look) {
             if (f === 2) P.rotate = 90;
             break;
         default:
+            lifePose(P, anim, f, weapon);
             break;
     }
     return P;
+}
+
+/**
+ * Poses of daily life. Arms are set one by one: armR is the viewer's right (the near arm in profile,
+ * the one that holds a weapon at rest), armL the other. 'down' | 'up' | 'out' | 'mouth' | 'fold'.
+ * Armed people gesture with their free hand.
+ */
+function lifePose(P, anim, f, weapon) {
+    const free = weapon ? 'armL' : 'armR';
+    const restWeapon = () => {
+        if (weapon) { P.tool = weapon; P.toolAngle = REST_ANGLE[weapon] ?? 0; P.rest = true; }
+    };
+    switch (anim) {
+        case 'talk':
+            restWeapon();
+            if (f === 0) { P[free] = 'out'; P.mouth = true; }
+            if (f === 1) P.breath = 1;
+            if (f === 2) { P[free] = weapon ? 'up' : 'out'; if (!weapon) P.armL = 'out'; P.mouth = true; P.lean = 1; }
+            break;
+        case 'listen':
+            restWeapon();
+            if (f === 1) P.nod = 1;
+            break;
+        case 'wave':
+            restWeapon();
+            P[free] = 'up';
+            P.waveOff = f;
+            P.mouth = f === 0;
+            break;
+        case 'cheer':
+            if (weapon) { P.tool = weapon; P.toolAngle = [20, 5, 0, 10][f]; }
+            P.armL = P.armR = f === 0 ? 'out' : 'up';
+            P.crouch = f === 0 ? 1 : 0;
+            P.hop = [0, 2, 3, 1][f];
+            P.mouth = f > 0;
+            break;
+        case 'dance':
+            P.armL = ['up', 'out', 'out', 'down'][f];
+            P.armR = ['out', 'down', 'up', 'out'][f];
+            P.legA = [3, 0, -3, 0][f];
+            P.legB = -P.legA;
+            P.lean = [-1, 0, 1, 0][f];
+            P.hop = f & 1 ? 0 : 1;
+            P.mouth = f === 0;
+            break;
+        case 'sit':
+            P.sit = true;
+            P.crouch = 99;
+            if (f === 1) { P.breath = 1; P.eyes = 'closed'; }
+            if (f === 2) { P.armR = 'out'; P.mouth = true; }
+            if (f === 3) P.armR = 'mouth';
+            break;
+        case 'stretch':
+            P.armsUp = true;
+            P.eyes = 'closed';
+            P.lean = f === 1 ? -1 : 0;
+            P.breath = f === 1 ? 1 : 0;
+            P.mouth = f === 0; // a yawn
+            break;
+        case 'eat':
+            P.armR = f === 0 ? 'mouth' : 'out';
+            P.food = f === 1;
+            P.eyes = f === 0 ? 'closed' : 'open';
+            break;
+        case 'mourn':
+            P.nod = 1;
+            P.eyes = 'closed';
+            P.armL = P.armR = 'fold';
+            P.breath = f;
+            break;
+        case 'pray':
+            P.sit = true;
+            P.crouch = 99;
+            P.nod = f;
+            P.eyes = 'closed';
+            P.armL = P.armR = 'fold';
+            break;
+        default:
+            return false;
+    }
+    return true;
 }
 
 // --- outfit ---------------------------------------------------------------------------------
@@ -738,7 +861,7 @@ export function composePerson(look, pose) {
     const back = dir === 'n';
     const g = new Grid();
 
-    const G = FEET_Y;
+    const G = FEET_Y - P.hop; // the soles (off the ground in a hop; the shadow stays down)
     const legs = Math.max(2, M.legs - P.crouch);
     const hipY = G - legs + 1;
     const torsoBot = hipY - 1;
@@ -750,7 +873,7 @@ export function composePerson(look, pose) {
     const tw = side ? M.sw : M.tw;
     const half = tw >> 1;
     const hx = side ? lean + hunch : 0; // head x offset (profile lean / stoop)
-    const headY = headTop + (M.elder && !side ? 1 : 0);
+    const headY = headTop + (M.elder && !side ? 1 : 0) + P.nod;
     const armLen = Math.max(3, M.torso - 1);
     const armW = look.race === 'orc' && !M.child ? 3 : 2;
     const shoulderY = torsoTop + 1;
@@ -801,9 +924,16 @@ export function composePerson(look, pose) {
     // ---- far arm (profile)
     const sleeveCh = O.sleeve[1];
     if (side) {
-        const fx = lean - 1 - P.swing;
-        g.line(lean, shoulderY, fx, shoulderY + armLen - 2, 2, DARKER[sleeveCh] || sleeveCh);
-        g.rect(fx, shoulderY + armLen - 2, 2, 2, 'y');
+        const far = DARKER[sleeveCh] || sleeveCh;
+        const to = P.armL === 'down' ? null : sideHand(P.armL, lean, shoulderY, armLen, headY, P.waveOff);
+        if (to) {
+            g.line(lean, shoulderY, to.x, to.y, 2, far);
+            g.rect(to.x, to.y - (P.armL === 'up' ? 1 : 0), 2, 2, 'y');
+        } else {
+            const fx = lean - 1 - P.swing;
+            g.line(lean, shoulderY, fx, shoulderY + armLen - 2, 2, far);
+            g.rect(fx, shoulderY + armLen - 2, 2, 2, 'y');
+        }
     }
 
     // ---- legs
@@ -820,8 +950,16 @@ export function composePerson(look, pose) {
                 if (y === G) g.set(x + 2, y, near ? O.boots : 'u');
             }
         };
-        paintLeg(P.legB, false);
-        paintLeg(P.legA, true);
+        if (P.sit) {
+            // on the ground, knees forward
+            const r = darkRamp(O.legs);
+            g.rect(-2, hipY, 7, 1, O.legs[1]);
+            g.rect(-2, hipY + 1, 6, 1, r[1]);
+            g.rect(5, hipY, 2, 2, O.boots);
+        } else {
+            paintLeg(P.legB, false);
+            paintLeg(P.legA, true);
+        }
     } else {
         const lw = tw >= 7 ? 3 : 2;
         const lx = -lw;
@@ -899,9 +1037,31 @@ export function composePerson(look, pose) {
             const holds = hand && s === handSide;
             if (holds) continue;
             const r = s < 0 ? O.sleeve : darkRamp(O.sleeve);
-            if (P.armsUp) {
-                g.box(ax, shoulderY - armLen + 2, armW, armLen - 1, r);
-                g.rect(ax, shoulderY - armLen + 1, armW, 2, s < 0 ? 'E' : 'e');
+            const pose = P.armsUp ? 'up' : s < 0 ? P.armL : P.armR;
+            const skin = s < 0 ? 'E' : 'e';
+            if (pose === 'up') {
+                // reaching up past the hat, the hand swinging outward in a wave
+                const wx = s * (1 + P.waveOff);
+                const top = shoulderY - armLen - 2;
+                g.box(ax, shoulderY - 3, armW, 5, r);
+                g.box(ax + wx, top + 2, armW, Math.max(1, armLen - 3), r);
+                g.rect(ax + wx, top, armW, 2, skin);
+            } else if (pose === 'out') {
+                // elbow bent, palm up beside the body
+                g.box(ax, shoulderY, armW, 3, r);
+                g.rect(ax + s, shoulderY + 2, armW, 2, r[1]);
+                g.rect(ax + s * 2, shoulderY + 1, armW, 2, skin);
+                if (P.food) g.rect(ax + s * 2, shoulderY, 2, 1, '2');
+            } else if (pose === 'mouth') {
+                g.box(ax, shoulderY, armW, 3, r);
+                g.line(ax, shoulderY + 1, s * 2, shoulderY - 1, 2, r[1]);
+                g.rect(s, shoulderY - 2, 2, 2, skin);
+            } else if (pose === 'fold' && back) {
+                g.box(ax, shoulderY, armW, 3, r);
+            } else if (pose === 'fold') {
+                g.box(ax, shoulderY, armW, 3, r);
+                g.rect(s < 0 ? ax + 1 : 0, shoulderY + 3, half + 1, 2, r[1]);
+                g.rect(s < 0 ? -1 : 0, shoulderY + 2, 1, 2, skin);
             } else if (frontCarry) {
                 g.box(ax, shoulderY, armW, 3, r);
                 g.rect(s < 0 ? ax + 1 : ax - 1, shoulderY + 3, 2, 2, 'e');
@@ -920,9 +1080,14 @@ export function composePerson(look, pose) {
 
     // ---- near arm (profile) without a tool
     if (side && !hand) {
+        const to = P.armsUp || P.armR === 'down' ? null : sideHand(P.armR, lean, shoulderY, armLen, headY, P.waveOff);
         if (P.armsUp) {
             g.line(lean, shoulderY, lean - 1, shoulderY - armLen + 2, 2, sleeveCh);
             g.rect(lean - 1, shoulderY - armLen + 1, 2, 2, 'E');
+        } else if (to) {
+            g.line(lean, shoulderY, to.x, to.y, 2, O.sleeve[0]);
+            g.rect(to.x, to.y - (P.armR === 'up' ? 1 : 0), 2, 2, 'E');
+            if (P.food) g.rect(to.x, to.y - 1, 3, 1, '2');
         } else if (frontCarry) {
             g.line(lean, shoulderY, lean + 2, shoulderY + 3, 2, sleeveCh);
         } else {
@@ -1017,13 +1182,24 @@ export function composePerson(look, pose) {
         const sw = P.rotate >= 80 ? bb.x1 - bb.x0 + 2 : Math.max(8, tw + 4);
         const sx0 = P.rotate >= 80 ? bb.x0 - 1 : -(sw >> 1);
         for (let x = sx0; x < sx0 + sw; x++) {
-            if (g.get(x, G + 1) === '.') g.set(x, G + 1, 'a');
-            if (x > sx0 && x < sx0 + sw - 1 && g.get(x, G + 2) === '.') g.set(x, G + 2, 'a');
+            if (g.get(x, FEET_Y + 1) === '.') g.set(x, FEET_Y + 1, 'a');
+            if (x > sx0 && x < sx0 + sw - 1 && g.get(x, FEET_Y + 2) === '.') g.set(x, FEET_Y + 2, 'a');
         }
     }
 
     g.outline();
     return { scale: PERSON_SCALE, palette: PERSON_LOCAL, layers: [g.toLayer()] };
+}
+
+/** Hand position of a raised / gesturing arm in profile (facing right). */
+function sideHand(pose, lean, shoulderY, armLen, headY, off) {
+    switch (pose) {
+        case 'up': return { x: lean + 4 + off, y: shoulderY - armLen - 1 };
+        case 'out': return { x: lean + 4, y: shoulderY + 1 };
+        case 'mouth': return { x: lean + 4, y: headY + 5 };
+        case 'fold': return { x: lean + 3, y: shoulderY + 3 };
+        default: return null;
+    }
 }
 
 function paintHead(g, look, M, O, P, dir, hx, headY) {
@@ -1046,6 +1222,7 @@ function paintHead(g, look, M, O, P, dir, hx, headY) {
         if (side) {
             g.set(hx + 2, eyeY, shut ? 'y' : 'o');
             g.set(hx + 4, eyeY + 1, 'E'); // nose
+            if (P.mouth) g.set(hx + 3, eyeY + 2, 'o');
             if (P.eyes === 'angry') g.set(hx + 1, eyeY - 1, 'o');
         } else {
             const ec = shut ? 'y' : 'o';
@@ -1053,7 +1230,7 @@ function paintHead(g, look, M, O, P, dir, hx, headY) {
             g.set(hx + 2, eyeY, ec);
             if (P.eyes === 'angry') { g.set(hx - 2, eyeY - 1, 'o'); g.set(hx + 2, eyeY - 1, 'o'); }
             if (P.eyes === 'hurt') { g.set(hx - 1, eyeY - 1, 'o'); g.set(hx + 1, eyeY - 1, 'o'); }
-            if (!M.beard || female) g.set(hx, eyeY + 2, 'y'); // mouth shadow
+            if (!M.beard || female) g.set(hx, eyeY + 2, P.mouth ? 'o' : 'y'); // mouth shadow
         }
     }
 
@@ -1202,11 +1379,25 @@ export function compilePerson(look, pose, base) {
     return pose.dir === 'w' ? flipPixels(px) : px;
 }
 
-/** Compiles a status icon (sleep / hungry / hurt / flee); anchor = its bottom-left. */
+/** Compiles a status icon (sleep / hungry / hurt / flee) or an emote bubble; anchor = its bottom-left. */
 export function compileStatusIcon(id) {
-    const part = ICON_PARTS[id];
+    const part = ICON_PARTS[id] ?? EMOTE_PARTS[id];
     if (!part) return null;
     const g = new Grid();
+    if (EMOTE_PARTS[id]) {
+        // a speech bubble with rounded corners and a tail toward the speaker
+        const w = Math.max(9, part.rows[0].length + 4);
+        const h = part.rows.length + 3;
+        const top = -h - 3;
+        g.rect(2, top, w - 2, h, '+');
+        g.rect(1, top + 1, w, h - 2, '+');
+        g.rect(2, top + h - 1, w - 2, 1, '-');
+        g.rect(2, top + h, 2, 1, '+');
+        g.set(2, top + h + 1, '+');
+        g.blit(part.rows, 1 + ((w - part.rows[0].length) >> 1), top + 1 + ((h - 2 - part.rows.length) >> 1));
+        g.outline();
+        return compileSprite({ scale: PERSON_SCALE, palette: { '+': '#fffaf0', '-': '#e2d8c4', ...part.palette }, layers: [g.toLayer()] }, { base: { o: INK.outline } });
+    }
     g.blit(part.rows, 1, -part.rows.length - 1);
     g.outline();
     return compileSprite({ scale: PERSON_SCALE, palette: { ...part.palette }, layers: [g.toLayer()] }, { base: { o: INK.outline } });

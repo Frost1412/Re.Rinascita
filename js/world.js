@@ -8,6 +8,7 @@ import { CONFIG, TileType } from './config.js';
 import { TerrainGenerator } from './terrainGenerator.js?v=26.0';
 import { SimulationRules } from './simulationRules.js';
 import { WORLD_AGES } from './race.js';
+import { nightFactorAt, isMorningSide } from './dayClock.js';
 import { simRandom, activateSimRng, createSimRng, windAngleForSeed } from './simContext.js';
 
 export const SEASON_ORDER = Object.freeze(['spring', 'summer', 'autumn', 'winter']);
@@ -556,8 +557,12 @@ export class World {
 
     /** Smooth day/night rhythm (0 = noon, 1 = midnight) synced to simulation ticks. */
     getNightFactor() {
-        const phase = (this.tickCount % 360) / 360;
-        return Math.max(0, Math.sin((phase - 0.5) * Math.PI * 2) * 0.5 + 0.5);
+        return nightFactorAt(this.tickCount);
+    }
+
+    /** True from midnight to noon: the light is coming, not going. */
+    isMorningSide() {
+        return isMorningSide(this.tickCount);
     }
 
     /**

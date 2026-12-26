@@ -13,6 +13,8 @@
 import { spriteKey } from '../art/spriteAtlas.js';
 import { compileSprite } from '../art/spriteCompiler.js';
 import { SPECIES, CREATURE_IDS, ANIM_FRAMES, creatureDef, frameCount } from '../art/sprites/creatures.js';
+import { isWalking } from './motion.js';
+import { HABITAT } from '../race.js';
 import { VESSEL_CLASSES, vesselClassOf, vesselDef } from '../art/sprites/vessels.js';
 
 const VIEW_IDX = { s: 0, n: 1, e: 2, w: 3 };
@@ -57,6 +59,11 @@ export function animFrame(raceId, anim, t, seed = 0) {
     const n = ANIM_FRAMES[sp.cls][anim] ?? 1;
     const rate = RATES[sp.cls][anim] ?? 4;
     return Math.floor(t * rate + seed * 0.618) % n;
+}
+
+/** Leg frame of a walking creature after `walked` tiles (the clock rate at a normal pace of 2 tiles/s). */
+export function strideFrame(raceId, walked, seed = 0) {
+    return animFrame(raceId, 'move', walked / 2, seed);
 }
 
 /** Death frame (0 stagger, 1 fallen, 2 fading) and alpha for an age in seconds; null when done. */
@@ -142,16 +149,18 @@ export class CreatureSprites {
     draw(ctx, e, wx, wy, t, lod, fighting) {
         const race = e.race;
         if (!CreatureSprites.has(race)) return false;
-        const wp = e.path && e.path.length ? e.path[0] : null;
-        const moving = !!wp;
+        const moving = isWalking(e);
         let view;
         // Sea creatures surface sideways; fighters face their target (the sim's left/right facing)
         if (fighting || SPECIES[race].water) view = (e.facing ?? 1) < 0 ? 'w' : 'e';
-        else if (wp) view = pickCreatureView(wp.x - e.x, wp.y - e.y, e._cView, e.facing ?? 1);
+        else if (moving) view = pickCreatureView(e._mvDx, e._mvDy, e._cView, e.facing ?? 1);
         else view = pickCreatureView(0, 0, e._cView, e.facing ?? 1);
         e._cView = view;
         const anim = creatureAnim(moving, fighting);
-        const frame = animFrame(race, anim, t, e.id ?? 0);
+        // Walkers move their legs with the ground they cover; swimmers and flyers beat on the clock.
+        const frame = anim === 'move' && !SPECIES[race].water && e.habitat !== HABITAT.FLYING
+            ? strideFrame(race, e._mvDist ?? 0, e.id ?? 0)
+            : animFrame(race, anim, t, e.id ?? 0);
         const hit = (e.hitFlashTimer ?? 0) > 0;
         const ent = this.entry(race, view, anim, frame, lod, hit);
         this.seen.set(e.id, e);

@@ -1,7 +1,8 @@
 /**
- * Era beast pressure: at dusk, wolf packs come to prowl around primitive villages and hunt the
- * citizens they find outside. The pressure belongs to the early eras: T1 villages get a pack every
- * night, T2 villages some nights, and from T3 on (walls, weapons, lit streets) the wild keeps away.
+ * Era beast pressure: after dusk, wolf packs come to prowl around primitive villages and hunt the
+ * citizens they find outside, one pack after another until the night is over; the day is safe. The
+ * pressure belongs to the early eras: T1 villages get every pack, T2 villages some of them, and from
+ * T3 on (walls, weapons, lit streets) the wild keeps away.
  *
  * A prowling wolf (entity.prowlVillageId) is hostile to that village's citizens whatever their
  * race, and they to it (AISystem._isHostilePair), and it counts as a monster threat for the
@@ -9,19 +10,23 @@
  * wild and is removed once far enough from the village (or after PROWL_LEAVE_TICKS).
  */
 import { RaceId } from './race.js';
+import { DAY_CYCLE_TICKS } from './dayClock.js';
 import { TileType } from './config.js';
 import { dist, isTileWalkable } from './pathfinding.js';
 import { buildingAtTile } from './building.js';
 import { simRandom } from './simContext.js';
 
 /**
- * Ticks of one day/night cycle (World.getNightFactor) and the tick in it when a pack arrives: dusk
- * (phase 0.4), while workers are still out in the fields; citizens turn in once night deepens.
+ * The day (dayClock.js) and the tick in it when the first pack arrives: just after dusk, while the
+ * last workers are still out in the fields; citizens turn in once night deepens. Further packs
+ * follow every PROWL_WAVE_TICKS, PROWL_WAVES in all, so the last one leaves with the morning light.
  */
-export const DAY_TICKS = 360;
-export const DUSK_TICK = 144;
-/** A pack prowls from dusk to dawn, then has PROWL_LEAVE_TICKS to leave before it is removed. */
-export const PROWL_TICKS = DAY_TICKS - DUSK_TICK;
+export const DAY_TICKS = DAY_CYCLE_TICKS;
+export const DUSK_TICK = Math.round(DAY_CYCLE_TICKS * 0.51);
+export const PROWL_WAVE_TICKS = DAY_CYCLE_TICKS / 6;
+export const PROWL_WAVES = 3;
+/** A pack prowls this long, then has PROWL_LEAVE_TICKS to leave before it is removed. */
+export const PROWL_TICKS = 216;
 export const PROWL_LEAVE_TICKS = 240;
 /** Leaving wolves are removed once this far from the village they prowled. */
 export const PROWL_GONE_DIST = 22;
@@ -57,7 +62,8 @@ export const BEAST_PRESSURE_BY_ERA = Object.freeze({
     // able to recover from a bad night instead of losing most of its civilians.
     // The lower floor and gentler population scaling keep the pressure close to the
     // intended 1.5–2.5× T1 mortality band over a long multi-seed soak.
-    1: Object.freeze({ race: RaceId.DIREWOLF, chance: 1, base: 2, perPop: 18, max: 4 }),
+    // (Packs used to come round the clock, twice as often; the nights got one more wolf each instead.)
+    1: Object.freeze({ race: RaceId.DIREWOLF, chance: 1, base: 3, perPop: 18, max: 5 }),
     2: Object.freeze({ race: RaceId.DIREWOLF, chance: 0.35, base: 2, perPop: 20, max: 3 }),
 });
 
@@ -106,12 +112,13 @@ export function sendProwlPack(ai, v, size, tick, race = RaceId.WOLF) {
 }
 
 /**
- * Called every tick by AISystem.step: packs at dusk, dawn retreat and removal every 20 ticks.
+ * Called every tick by AISystem.step: packs after dusk, retreat and removal every 20 ticks.
  * Cheap when nothing happens (two modulo checks).
  */
 export function updateBeastPressure(ai) {
     const tick = ai.world.tickCount;
-    if (tick % DAY_TICKS === DUSK_TICK) {
+    const sinceDusk = (tick % DAY_TICKS) - DUSK_TICK;
+    if (sinceDusk >= 0 && sinceDusk % PROWL_WAVE_TICKS === 0 && sinceDusk < PROWL_WAVES * PROWL_WAVE_TICKS) {
         for (const v of ai.villages) {
             const size = prowlPackSize(v.techLevel, v.population);
             if (size <= 0) continue;
