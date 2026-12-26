@@ -151,9 +151,14 @@ function excitation(n, o, rnd) {
  * One string, added into `out`. o: { t60 (s at the fundamental), stretch (loop low-pass 0..0.5,
  * 0.5 = darkest), detune (cents), gain, shape, bright, pick, hammer }.
  */
+/** Loop low-pass mix so that content at 3 kHz falls 60 dB in t60hi seconds, whatever the pitch. */
+function stretchFor(f, t60hi, sr) {
+    const k = (1 - Math.pow(10, -60 / (t60hi * 10 * f))) / (2 * (1 - Math.cos((TAU * 3000) / sr)));
+    return k >= 0.25 ? 0.5 : 0.5 - Math.sqrt(0.25 - k);
+}
 function* ksString(out, sr, f0, o, rnd) {
     const f = f0 * Math.pow(2, (o.detune ?? 0) / 1200);
-    const S = o.stretch ?? 0.5;
+    const S = o.t60hi ? stretchFor(f, o.t60hi, sr) : o.stretch ?? 0.5;
     const period = sr / f;
     let N = Math.floor(period - S - 0.15);
     if (N < 2) N = 2;
@@ -234,12 +239,14 @@ function* sawEnsemble(out, sr, f, o, rnd) {
     const spread = o.spread ?? 11; // cents, outermost voice
     const voices = [];
     for (let v = 0; v < n; v++) {
-        const c = n === 1 ? 0 : (v / (n - 1) - 0.5) * 2 * spread + (rnd() - 0.5) * 2;
+        const c = n === 1 ? 0 : o.players ? (v === 0 ? 0 : (rnd() + rnd() - 1) * spread) : (v / (n - 1) - 0.5) * 2 * spread + (rnd() - 0.5) * 2;
         voices.push({
             ph: rnd(),
             ratio: Math.pow(2, c / 1200),
             drRate: 0.15 + rnd() * 0.35,
             drPh: rnd() * TAU,
+            g: o.players ? (v === 0 ? 2.4 : 0.62) : 1,
+            vr: 5 + rnd() * 1.6, vp: rnd() * TAU, vd: (o.vib ?? 0) * (0.6 + 0.8 * rnd()),
             pulse: o.pulse && v % 3 === 1,
         });
     }
@@ -256,7 +263,7 @@ function* sawEnsemble(out, sr, f, o, rnd) {
         let s = 0;
         for (let v = 0; v < n; v++) {
             const vo = voices[v];
-            const fr = f * vo.ratio * (1 + drift * Math.sin(TAU * vo.drRate * t + vo.drPh));
+            const fr = f * vo.ratio * (1 + drift * Math.sin(TAU * vo.drRate * t + vo.drPh) + vo.vd * smooth01((t - 0.12) / 0.4) * Math.sin(TAU * vo.vr * t + vo.vp));
             const dt = fr / sr;
             vo.ph += dt;
             if (vo.ph >= 1) vo.ph -= 1;
@@ -266,7 +273,7 @@ function* sawEnsemble(out, sr, f, o, rnd) {
                 if (p2 >= 1) p2 -= 1;
                 x -= 2 * p2 - 1 - blep(p2, dt); // saw minus shifted saw = band-limited square
             }
-            s += x;
+            s += x * vo.g;
         }
         if (sweep && (i & 31) === 0) {
             const c = o.cutoff * (1 + sweep * Math.sin(TAU * sweepRate * t));
@@ -557,8 +564,8 @@ export const INSTRUMENTS = Object.freeze({
         env: { attack: 0.002, release: 0.35 }, len: (m) => clamp(3.2 - (m - 50) * 0.04, 1.6, 3),
         *render(out, sr, f, rnd, m) {
             const t60 = clamp(2.6 - (m - 52) * 0.05, 0.9, 3.2);
-            yield* ksString(out, sr, f, { t60, stretch: 0.42, shape: 'noise', bright: 0.55, pick: 0.14, detune: -1.5, gain: 0.7 }, rnd);
-            yield* ksString(out, sr, f, { t60, stretch: 0.45, shape: 'noise', bright: 0.5, pick: 0.12, detune: 1.5, gain: 0.6 }, rnd);
+            yield* ksString(out, sr, f, { t60, t60hi: 0.55, shape: 'noise', bright: 0.55, pick: 0.14, detune: -1.5, gain: 0.7 }, rnd);
+            yield* ksString(out, sr, f, { t60, t60hi: 0.5, shape: 'noise', bright: 0.5, pick: 0.12, detune: 1.5, gain: 0.6 }, rnd);
             yield* body(out, sr, [[115, 2.5, 0.5], [270, 3, 0.35], [520, 2.5, 0.2]], 5200);
         },
     },
@@ -567,7 +574,7 @@ export const INSTRUMENTS = Object.freeze({
         env: { attack: 0.002, release: 0.8 }, len: (m) => clamp(4.2 - (m - 48) * 0.05, 1.8, 4.2),
         *render(out, sr, f, rnd, m) {
             const t60 = clamp(4.5 * Math.pow(2, -(m - 60) / 26), 1.2, 6);
-            yield* ksString(out, sr, f, { t60, stretch: 0.47, shape: 'soft', bright: 0.32, pick: 0.5, gain: 1 }, rnd);
+            yield* ksString(out, sr, f, { t60, t60hi: clamp(1.3 - (m - 48) * 0.015, 0.6, 1.3), shape: m < 60 ? 'soft' : 'noise', bright: m < 60 ? 0.6 : 0.42, pick: 0.23, gain: 1 }, rnd);
             yield* body(out, sr, [[180, 1.5, 0.25], [420, 2, 0.12]], 6500);
         },
     },
@@ -577,7 +584,7 @@ export const INSTRUMENTS = Object.freeze({
         *render(out, sr, f, rnd, m) {
             const t60 = clamp(3.2 - (m - 60) * 0.04, 1.4, 3.4);
             for (const d of [-3.5, 0, 3]) {
-                yield* ksString(out, sr, f, { t60, stretch: 0.3, shape: 'hammer', hammer: 0.12, bright: 0.85, pick: 0.2, detune: d, gain: 0.45 }, rnd);
+                yield* ksString(out, sr, f, { t60, t60hi: 1.0, shape: 'hammer', hammer: 0.12, bright: 0.85, pick: 0.2, detune: d, gain: 0.45 }, rnd);
             }
             yield* body(out, sr, [[300, 2, 0.25], [900, 2, 0.15]], 9000);
         },
@@ -609,7 +616,7 @@ export const INSTRUMENTS = Object.freeze({
         kind: 'pitched', family: 'pad', roots: [42, 54, 66, 78], range: [33, 90], gain: 0.9,
         env: { attack: 0.35, release: 0.9 }, len: () => 3.2, loop: [1.0, 3.2],
         *render(out, sr, f, rnd) {
-            yield* sawEnsemble(out, sr, f, { voices: 7, spread: 11, cutoff: Math.min(4200, 700 + f * 3.2), q: 0.75, drift: 3, bow: 0.012, rise: 0.025, highpass: 55 }, rnd);
+            yield* sawEnsemble(out, sr, f, { voices: 10, players: true, spread: 12, vib: 0.0038, cutoff: Math.min(5200, 900 + f * 3.6), q: 0.7, drift: 5, bow: 0.03, rise: 0.02, highpass: 55 }, rnd);
         },
     },
     choir: {
@@ -666,7 +673,7 @@ export const INSTRUMENTS = Object.freeze({
         kind: 'pitched', family: 'mallet', roots: [72, 84, 96], range: [60, 108], gain: 0.8,
         env: { attack: 0.001, release: 0.9 }, len: () => 2.4,
         *render(out, sr, f, rnd) {
-            yield* modal(out, sr, f, [[1, 1, 2.1], [2, 0.18, 0.9], [3, 0.06, 0.5], [4.16, 0.08, 0.25]], { mallet: 0.12, malletLp: 6000, malletDecay: 0.002 }, rnd);
+            yield* modal(out, sr, f, [[1, 1, 2.1], [2, 0.22, 1.0], [3.01, 0.16, 0.6], [4.16, 0.22, 0.35], [5.43, 0.14, 0.2], [6.79, 0.1, 0.12]], { mallet: 0.45, malletLp: 7000, malletDecay: 0.003 }, rnd);
         },
     },
     marimba: {
@@ -681,7 +688,7 @@ export const INSTRUMENTS = Object.freeze({
         kind: 'pitched', family: 'mallet', roots: [64, 76, 88], range: [55, 96], gain: 0.9,
         env: { attack: 0.001, release: 0.5 }, len: () => 2.0,
         *render(out, sr, f, rnd) {
-            yield* modal(out, sr, f, [[1, 1, 1.5], [5.95, 0.22, 0.28], [13.6, 0.07, 0.07], [1.003, 0.3, 1.1]], { mallet: 0.35, malletLp: 2400, malletDecay: 0.0025 }, rnd);
+            yield* modal(out, sr, f, [[1, 1, 1.5], [2.0, 0.1, 0.9], [5.95, 0.4, 0.45], [6.27, 0.18, 0.3], [13.6, 0.14, 0.12], [1.003, 0.3, 1.1]], { mallet: 0.8, malletLp: 3800, malletDecay: 0.004 }, rnd);
         },
     },
     bell: {
@@ -796,6 +803,54 @@ export function nearestRoot(id, midi) {
     return best;
 }
 
+/** Crossfade length (s) at the end of a sustain loop. */
+const LOOP_X = 0.3;
+
+/**
+ * Loop start, within two periods after the nominal one, whose lead-in matches the end of the sample
+ * best: the crossfade then joins waves that are in phase instead of dipping. Coarse scan, then exact.
+ */
+function* bestLoopStart(out, sr, loop, f0) {
+    const n = out.length;
+    const base = Math.round(loop[0] * sr);
+    const X = Math.min(base - 1, Math.round(sr * LOOP_X));
+    const span = Math.ceil(sr / f0) * 2;
+    const match = (at, stride) => {
+        let c = 0;
+        let ea = 1e-12;
+        let eb = 1e-12;
+        for (let i = 0; i < X; i += stride) {
+            const a = out[n - X + i];
+            const b = out[at - X + i];
+            c += a * b;
+            ea += a * a;
+            eb += b * b;
+        }
+        return c / Math.sqrt(ea * eb);
+    };
+    let at = base;
+    let best = -2;
+    for (let d = 0; d < span; d += 2) {
+        const c = match(base + d, 7);
+        if (c > best) {
+            best = c;
+            at = base + d;
+        }
+        if ((d & 63) === 0) yield;
+    }
+    best = -2;
+    let start = at;
+    for (let s = Math.max(base, at - 2); s <= at + 2; s++) {
+        const c = match(s, 1);
+        if (c > best) {
+            best = c;
+            start = s;
+        }
+    }
+    yield;
+    return { start, X, match: Math.max(0, best) };
+}
+
 /**
  * Renders one sample: a generator that yields while working and returns
  * { id, root, rr, sr, data: Float32Array, loopStart, loopEnd (samples, or 0), loud (RMS of the body) }.
@@ -809,15 +864,16 @@ export function* renderGen(id, root, rr = 0, sr = SYNTH_SR) {
     const out = new Float32Array(len);
     yield* def.render(out, sr, midiToFreq(root), rnd, root);
     yield;
-    yield* finish(out, sr, loop, def.kind === 'perc' && id === 'swell');
+    const seam = loop ? yield* bestLoopStart(out, sr, loop, midiToFreq(root)) : null;
+    yield* finish(out, sr, seam, def.kind === 'perc' && id === 'swell');
     let loopStart = 0;
     let loopEnd = 0;
     if (loop) {
-        loopStart = Math.round(loop[0] * sr);
+        loopStart = seam.start;
         loopEnd = len;
     }
-    // Loudness of the part a note mostly plays: the sustain loop, or the first second from the
-    // loudest sample (a quarter second for percussion).
+    // Loudness of the part a note mostly plays: the sustain loop, or the first quarter second from the
+    // loudest sample.
     let a = 0;
     if (loop) {
         a = loopStart;
@@ -829,7 +885,7 @@ export function* renderGen(id, root, rr = 0, sr = SYNTH_SR) {
         }
         a = Math.max(0, pk - Math.round(sr * 0.005));
     }
-    const b = loop ? loopEnd : Math.min(len, a + Math.round(sr * (def.kind === 'perc' ? 0.25 : 1)));
+    const b = loop ? loopEnd : Math.min(len, a + Math.round(sr * 0.25));
     let sum = 0;
     for (let i = a; i < b; i++) {
         sum += out[i] * out[i];
@@ -840,7 +896,7 @@ export function* renderGen(id, root, rr = 0, sr = SYNTH_SR) {
 }
 
 /** Clean-up pass: DC block, click-free edges, sustain-loop crossfade, peak normalise to 0.9. */
-function* finish(out, sr, loop, keepTail) {
+function* finish(out, sr, seam, keepTail) {
     const n = out.length;
     // DC blocker (~10 Hz)
     const R = 1 - (TAU * 10) / sr;
@@ -857,18 +913,20 @@ function* finish(out, sr, loop, keepTail) {
     // edges: 1.5 ms fade-in; 20 ms fade-out (non-looped) so a sample never ends on a step
     const fin = Math.min(n >> 2, Math.round(sr * 0.0015));
     for (let i = 0; i < fin; i++) out[i] *= i / fin;
-    if (!loop) {
+    if (!seam) {
         const fout = Math.min(n >> 2, Math.round(sr * (keepTail ? 0.004 : 0.02)));
         for (let i = 0; i < fout; i++) out[n - 1 - i] *= i / fout;
     } else {
-        // equal-power crossfade of the loop end into the audio just before the loop start
-        const ls = Math.round(loop[0] * sr);
-        const X = Math.min(ls - 1, Math.round(sr * 0.3));
+        // Crossfade the loop end into the audio just before the loop start. Equal power for unrelated
+        // waves, equal gain for matching ones: divided by the level the pair adds up to.
+        const { start, X, match } = seam;
         for (let i = 0; i < X; i++) {
             const k = (i + 1) / X;
             const a = n - X + i;
-            const b = ls - X + i;
-            out[a] = out[a] * Math.cos((k * Math.PI) / 2) + out[b] * Math.sin((k * Math.PI) / 2);
+            const b = start - X + i;
+            const ga = Math.cos((k * Math.PI) / 2);
+            const gb = Math.sin((k * Math.PI) / 2);
+            out[a] = (out[a] * ga + out[b] * gb) / Math.sqrt(1 + 2 * match * ga * gb);
         }
     }
     let peak = 1e-9;

@@ -109,7 +109,8 @@ const HALF_CADENCE = Object.freeze({ ionian: 4, dorian: 4, phrygian: 6, lydian: 
 /**
  * mood -> modes (by race); bpm range; meters (beats per bar, weighted by repeats); hr: bars per chord;
  * intensity [lo, hi]; density of the melody; swing (fraction of an eighth); drums: groove family;
- * bass / arp styles; form: song template family; color: preferred instruments per role.
+ * bass / arp styles; form: song template family; color: preferred instruments per role; boldLead: the
+ * tune is played by one of the scene's own instruments only (a lute cannot carry over war drums).
  */
 export const SCENES = Object.freeze({
     title: {
@@ -143,7 +144,7 @@ export const SCENES = Object.freeze({
         sevenths: 0.35, color: { lead: ['flute', 'ocarina', 'strings'], arp: ['harp', 'dulcimer', 'epiano'], pad: ['choirOo', 'strings', 'synthPad'] },
     },
     festival: {
-        mood: 'bright', bpm: [112, 126], meters: [4, 3], hr: [1], intensity: [2, 3], density: 'dense', swing: 0.1,
+        mood: 'bright', bpm: [112, 126], meters: [4, 3], hr: [1], intensity: [1, 3], density: 'dense', swing: 0.1,
         drums: 'dance', bass: ['arpBass', 'rootFifth', 'walk'], arp: ['up8', 'alberti16', 'updown8'], form: 'dance', family: 'bright',
         sevenths: 0.1, color: { lead: ['lute', 'dulcimer', 'flute', 'epiano', 'synthLead'], arp: ['dulcimer', 'lute', 'marimba', 'epiano'], counter: ['flute', 'brass', 'harp'] },
     },
@@ -153,7 +154,7 @@ export const SCENES = Object.freeze({
         timp: true, drone: true, sevenths: 0, color: { lead: ['brass', 'strings', 'flute', 'synthLead'], arp: ['strings', 'synthBass'], pad: ['strings', 'synthPad'], counter: ['brass', 'strings'] },
     },
     battle: {
-        mood: 'dark', bpm: [120, 138], meters: [4], hr: [1], intensity: [2, 3], density: 'medium', swing: 0,
+        mood: 'dark', bpm: [120, 138], meters: [4], hr: [1], intensity: [1, 3], boldLead: true, density: 'medium', swing: 0,
         drums: 'battle', bass: ['pulse8', 'gallop'], arp: ['ostinato16', 'pulse8'], form: 'drive', family: 'dark',
         timp: true, sevenths: 0, color: { lead: ['brass', 'strings', 'synthLead'], counter: ['brass', 'strings'], arp: ['strings'], pad: ['strings', 'choir'], pad2: ['choir'] },
     },
@@ -163,7 +164,7 @@ export const SCENES = Object.freeze({
         drone: true, sevenths: 0.2, color: { lead: ['flute', 'strings', 'ocarina', 'epiano'], pad: ['choir', 'strings', 'choirOo'], arp: ['harp', 'celesta'], counter: ['strings', 'flute'] },
     },
     cataclysm: {
-        mood: 'dire', bpm: [66, 76], meters: [4], hr: [2], intensity: [2, 3], density: 'sparse', swing: 0,
+        mood: 'dire', bpm: [66, 76], meters: [4], hr: [2], intensity: [2, 3], boldLead: true, density: 'sparse', swing: 0,
         drums: 'doom', bass: ['pedal', 'pulse8'], arp: ['ostinato8', 'sparse'], form: 'dread', family: 'dark',
         timp: true, drone: true, sevenths: 0, color: { lead: ['brass', 'choir', 'strings'], pad: ['choir', 'strings'], counter: ['brass'], arp: ['strings', 'synthBass'], pad2: ['choir'] },
     },
@@ -255,12 +256,12 @@ export const LAYER_MIX = Object.freeze({
     pad: { gain: 0.21, pan: 0, reverb: 0.55, wide: true },
     pad2: { gain: 0.19, pan: 0, reverb: 0.65, wide: true },
     drone: { gain: 0.19, pan: 0, reverb: 0.45, wide: true },
-    bass: { gain: 0.5, pan: 0, reverb: 0.08 },
-    arp: { gain: 0.34, pan: -0.28, reverb: 0.4 },
-    lead: { gain: 0.62, pan: 0.12, reverb: 0.32 },
-    counter: { gain: 0.38, pan: -0.22, reverb: 0.38 },
-    drums: { gain: 0.45, pan: 0, reverb: 0.14 },
-    timp: { gain: 0.46, pan: 0.05, reverb: 0.3 },
+    bass: { gain: 0.72, pan: 0, reverb: 0.08 },
+    arp: { gain: 0.3, pan: -0.28, reverb: 0.4 },
+    lead: { gain: 0.8, pan: 0.12, reverb: 0.32 },
+    counter: { gain: 0.46, pan: -0.22, reverb: 0.38 },
+    drums: { gain: 0.4, pan: 0, reverb: 0.14 },
+    timp: { gain: 0.6, pan: 0.05, reverb: 0.3 },
     fx: { gain: 0.32, pan: 0, reverb: 0.5 },
     stinger: { gain: 0.5, pan: 0, reverb: 0.42 },
 });
@@ -496,8 +497,10 @@ export function arrange(scene, era, race, rng = Math.random, prev = null) {
         const w = new Map();
         const vote = (list, base) => ok(list).forEach((i, k) => w.set(i, (w.get(i) ?? 0) + base * Math.max(0.3, 1 - k * 0.15)));
         vote(sc.color?.[role], 3);
-        vote(fl.prefer?.[role], 2.5);
-        vote(pal[role], 2.2);
+        if (!(role === 'lead' && sc.boldLead && w.size)) {
+            vote(fl.prefer?.[role], 2.5);
+            vote(pal[role], 2.2);
+        }
         if (!w.size) return fallback;
         const last = prev?.[role];
         if (last && w.size > 1 && w.has(last)) w.set(last, w.get(last) * 0.3);
@@ -609,6 +612,7 @@ export class Composer {
         this.phraseSigs = [];
         this.lastPhraseSig = '';
         this._pendingCtx = null;
+        this._pendingScene = null;
         this._prevVoicing = null;
         this._prevProg = null;
         this._newSong();
@@ -635,6 +639,32 @@ export class Composer {
         this.intensityOverride = override === null || override === undefined ? null : clamp(Math.round(override), 0, 3);
     }
 
+    /** Same song, another hour of the day: takes effect at the next section line; key, tune and form stay. */
+    setScene(scene) {
+        if (!SCENES[scene]) return;
+        this._pendingScene = scene === this.scene ? null : scene;
+    }
+
+    /** Re-orchestrates the rest of the running song for the pending scene. */
+    _redress() {
+        const rng = this.rng;
+        const song = this.song;
+        this.scene = this._pendingScene;
+        this._pendingScene = null;
+        const sc = SCENES[this.scene];
+        const [lo, hi] = sc.intensity;
+        song.arr = arrange(this.scene, this.era, this.race, rng, song.arr);
+        song.bpm = Math.round(((sc.bpm[0] + sc.bpm[1]) / 2) * RACE_FLAVORS[this.race].tempo);
+        song.swing = song.meter === 3 ? sc.swing * 0.5 : sc.swing;
+        song.homes = {};
+        for (const s of song.sections.slice(this.sectionIdx)) {
+            s.intensity = sectionIntensity(s.type, lo, hi);
+            s.hr = pick(rng, sc.hr) * (s.type === 'breakdown' ? 2 : 1);
+            s.bass = pick(rng, sc.bass);
+            s.arp = pick(rng, sc.arp);
+        }
+    }
+
     get key() {
         return this.song?.key ?? null;
     }
@@ -650,6 +680,10 @@ export class Composer {
 
     _newSong() {
         const rng = this.rng;
+        if (this._pendingScene) {
+            this.scene = this._pendingScene;
+            this._pendingScene = null;
+        }
         if (this._pendingCtx) {
             this.era = this._pendingCtx.era;
             this.race = this._pendingCtx.race;
@@ -676,7 +710,8 @@ export class Composer {
         this._prevProg = pA;
         const density = sc.density;
         const motifs = {
-            A: makeMotif(rng, meter, density),
+            // the calm scenes and the title share one tune, so the game has a theme to remember
+            A: sc.family === 'calm' || this.scene === 'title' ? themeMotif(meter) : makeMotif(rng, meter, density),
             B: makeMotif(rng, meter, density),
             C: makeMotif(rng, meter, density === 'sparse' ? 'medium' : density),
             D: makeMotif(rng, meter, density),
@@ -726,6 +761,7 @@ export class Composer {
             this._pendingCtx = null;
             this.song.arr = arrange(this.scene, this.era, this.race, this.rng, this.song.arr);
         }
+        if (this._pendingScene) this._redress();
         this.section = this.song.sections[this.sectionIdx];
         this.barInSection = 0;
         this.phrase = null;
@@ -866,7 +902,11 @@ export class Composer {
             if (e.vel > 0.01 && e.t >= 0 && e.t < meter + 1e-6) ev.push(e);
         };
         const humanVel = (v) => clamp(v * (0.92 + rng() * 0.16), 0.05, 1);
-        const intVel = [0.6, 0.72, 0.86, 1][Math.max(0, intensity)] ?? 0.5;
+        const intVel = [0.55, 0.7, 0.86, 1][Math.max(0, intensity)] ?? 0.5;
+        // the phrase swells toward its fifth and sixth bars and eases into the cadence
+        const swell = 1 + 0.15 * Math.max(0, 1 - Math.abs((this.barInPhrase + 0.5) / ph.bars - 0.65) / 0.65);
+        const leadOn = !breath && ph.melody.length && (intensity >= 2 || (intensity === 1 && (sec.type === 'A' || sec.type === 'bridge')));
+        const under = leadOn ? 0.8 : 1; // pads and arpeggios make room for the tune
 
         // ---- pads (chord onsets inside this bar; held for the chord)
         for (const c of ph.chords) {
@@ -878,9 +918,9 @@ export class Composer {
                 continue;
             }
             const padVel = intensity === 0 ? 0.62 : 0.7;
-            for (const m of c.voicing) push({ t, d: c.beats, inst: arr.pad, midi: fitRange(arr.pad, m), vel: humanVel(padVel * intVel), layer: 'pad' });
+            for (const m of c.voicing) push({ t, d: c.beats, inst: arr.pad, midi: fitRange(arr.pad, m), vel: humanVel(padVel * intVel * under), layer: 'pad' });
             if (intensity >= 3 && arr.pad2) {
-                for (const m of c.voicing.slice(-2)) push({ t, d: c.beats, inst: arr.pad2, midi: fitRange(arr.pad2, m + 12), vel: humanVel(0.55), layer: 'pad2' });
+                for (const m of c.voicing.slice(-2)) push({ t, d: c.beats, inst: arr.pad2, midi: fitRange(arr.pad2, m + 12), vel: humanVel(0.55 * under), layer: 'pad2' });
             }
             if (sc.drone && intensity >= 1 && c.start === 0) {
                 const root = degToMidi(key, 0) - 24;
@@ -913,18 +953,17 @@ export class Composer {
                 const c = chordAtBeat(ph.chords, bar0 + b);
                 const midi = arpNote(key, c, idx, arr.arpCenter);
                 const accent = b % 1 === 0 ? 1 : 0.8;
-                push({ t: b, d: pat.rate * (style === 'sparse' ? 3 : 1.6), inst: arr.arp, midi: fitRange(arr.arp, midi), vel: humanVel(0.62 * accent * intVel), layer: 'arp', pan: i % 2 === 0 ? -0.35 : 0.2 });
+                push({ t: b, d: pat.rate * (style === 'sparse' ? 3 : 1.6), inst: arr.arp, midi: fitRange(arr.arp, midi), vel: humanVel(0.62 * accent * intVel * under), layer: 'arp', pan: i % 2 === 0 ? -0.35 : 0.2 });
             }
         }
 
         // ---- melody (lead or, in a bridge, the counter instrument)
-        const leadOn = !breath && ph.melody.length && (intensity >= 2 || (intensity === 1 && (sec.type === 'A' || sec.type === 'bridge')));
         if (leadOn) {
             const inst = sec.type === 'bridge' ? arr.counter : arr.lead;
             for (const n of ph.melody) {
                 if (n.t < bar0 || n.t >= bar1) continue;
                 const strong = (n.t - bar0) % (meter === 4 ? 2 : 3) === 0;
-                push({ t: n.t - bar0, d: n.d, inst, midi: fitRange(inst, n.midi), vel: humanVel((strong ? 0.86 : 0.72) * intVel), layer: 'lead' });
+                push({ t: n.t - bar0, d: n.d, inst, midi: fitRange(inst, n.midi), vel: humanVel((strong ? 0.86 : 0.72) * intVel * swell), layer: 'lead' });
             }
         }
         // ---- countermelody
@@ -1128,6 +1167,13 @@ function arpNote(key, chord, idx, center) {
 // Melody
 // =============================================================================================
 
+/** The game's theme, two bars as [beat, length, scale step]: a rise to the sixth and home again. */
+const THEME = Object.freeze({
+    4: [[0, 1, 0], [1, 0.5, 2], [1.5, 0.5, 3], [2, 2, 4], [4, 1, 5], [5, 1, 4], [6, 2, 2]],
+    3: [[0, 1, 0], [1, 1, 2], [2, 1, 3], [3, 2, 4], [5, 1, 2]],
+});
+const themeMotif = (meter) => ({ notes: THEME[meter].map(([t, d, step]) => ({ t, d, step })), beats: 2 * meter });
+
 /** A two-bar motif: rhythm from cells and a stepwise contour (scale steps from its first note). */
 function makeMotif(rng, meter, density) {
     const cells = RHYTHM_CELLS[meter][density] ?? RHYTHM_CELLS[meter].medium;
@@ -1158,7 +1204,7 @@ function makeMotif(rng, meter, density) {
 function chooseInterval(rng, prev, step) {
     if (Math.abs(prev) >= 3 && rng() < 0.8) return -Math.sign(prev) * (rng() < 0.7 ? 1 : 2); // gap fill
     const r = rng();
-    const size = r < 0.1 ? 0 : r < 0.6 ? 1 : r < 0.84 ? 2 : r < 0.94 ? 3 : 4;
+    const size = r < 0.12 ? 0 : r < 0.78 ? 1 : r < 0.93 ? 2 : r < 0.98 ? 3 : 4; // mostly steps: singable
     let dir = rng() < 0.5 ? -1 : 1;
     if (step >= 4) dir = -1;
     else if (step <= -3) dir = 1;
@@ -1197,7 +1243,12 @@ function realizeSegment({ motif, variant, start, chords, key, meter, rng, cadenc
         const c = chordAtBeat(chords, beat);
         let deg = anchor + n.step;
         const prev = out.length ? out[out.length - 1].deg : prevDeg;
-        if (n.t % strongEvery === 0 || n.d >= 1.5) deg = nearestChordTone(deg, c, deg >= prev ? 1 : -1);
+        if (n.t % strongEvery === 0) {
+            // the chord tone nearest the previous note, so the harmony does not break the line
+            const up = nearestChordTone(deg, c, 1);
+            const down = nearestChordTone(deg, c, -1);
+            deg = Math.abs(up - prev) <= Math.abs(down - prev) ? up : down;
+        }
         out.push({ t: beat, d: n.d, deg });
     }
     if (cadence && out.length) {
@@ -1410,6 +1461,9 @@ export class SceneSelector {
         return this.scene;
     }
 }
+
+/** Hours of one day: they share a song, re-orchestrated, instead of starting a new one each time. */
+export const DAY_SCENES = new Set(['day', 'dawn', 'night']);
 
 /** Scene family: scenes of one family share the key across a switch. */
 export function sceneFamily(scene) {

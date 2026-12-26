@@ -66,7 +66,7 @@ export class Engine {
         };
         // Per-frame audio inputs, reused (no allocation in the loop)
         this._listener = { x: 0, y: 0, halfW: 1, halfH: 1, zoom: 1, tileSize: this.world.tileSize };
-        this._ambOpts = { night: 0, paused: false, bounds: null };
+        this._ambOpts = { night: 0, rain: 0, paused: false, bounds: null };
         // Music scene inputs, sampled 4x a second (musicState.js); main.js sets isTitleActive
         this._music = new MusicStateTracker();
         this._musicOpts = { elapsed: 0, nightFactor: 0, title: false, paused: false, cataclysmAt: -Infinity };
@@ -399,6 +399,8 @@ export class Engine {
             this.audio.setListener(lis);
             const amb = this._ambOpts;
             amb.night = nightFactor;
+            const sky = this.vfx.weather;
+            amb.rain = sky ? sky.precip * Math.max(0, 1 - sky.share.winter * 1.4 - sky.share.desert) : 0; // snow falls in silence
             amb.paused = this.speed === 0;
             amb.bounds = vb;
             this.audio.updateAmbience(dt, this.world, this.ai, amb);

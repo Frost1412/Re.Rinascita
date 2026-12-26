@@ -18,6 +18,7 @@
 
 import { SYNTH_SR, INSTRUMENTS, renderGen } from './musicSynth.js';
 import {
+    DAY_SCENES,
     Composer, SceneSelector, SCENES, LAYER_MIX, planStinger, STINGER_EVENTS, PULSE_EVENTS, GLOBAL_STINGERS,
     STINGER_PRIORITY, STINGER_KINDS, arrangeCandidates, sceneFamily,
 } from './musicComposer.js';
@@ -34,6 +35,8 @@ const STINGER_GAP = 45; // s between any two stingers (a stronger one may cut in
 const STINGER_SAME_GAP = 90; // s between two of one kind
 const PULSE_HALF_LIFE = 30; // s
 const ARM_WAIT_BARS = 3; // a calm scene change waits at most this many extra bars for its samples
+/** Least seconds between two re-orchestrations as the day turns (nights are short at 5x). */
+const DAY_REDRESS_MIN = 45;
 const AUDIBLE = 0.02; // music bus gain below this counts as muted
 
 /** Attack of a note: the instrument's, shortened for short notes (string ostinati, staccato). */
@@ -175,7 +178,7 @@ function* hallImpulse(buffer, seconds = 2.8) {
             }
             // decay and darkening tail (one-pole low-pass whose coefficient closes with time)
             const env = Math.pow(1 - (i - pre) / (n - pre), 2.2) * Math.exp(-t * 1.1);
-            const a = 0.75 - 0.6 * (t / seconds);
+            const a = 0.05 + 0.4 * Math.exp(-t / 0.5);
             lp += a * (Math.random() * 2 - 1 - lp);
             // a few early reflections
             const er = i - pre < sr * 0.08 && Math.random() < 0.004 ? (Math.random() - 0.5) * 3 : 0;
@@ -236,13 +239,13 @@ export class MusicDirector {
         const e = this.engine;
         const ctx = e.ctx;
         const comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -20;
-        comp.knee.value = 10;
-        comp.ratio.value = 3;
-        comp.attack.value = 0.015;
+        comp.threshold.value = -14;
+        comp.knee.value = 12;
+        comp.ratio.value = 2;
+        comp.attack.value = 0.03;
         comp.release.value = 0.3;
         const makeup = ctx.createGain();
-        makeup.gain.value = 1.35;
+        makeup.gain.value = 1; // the browser's compressor already adds its own make-up gain
         comp.connect(makeup);
         makeup.connect(e.musicBus);
 
@@ -257,7 +260,7 @@ export class MusicDirector {
         wetDuck.connect(reverbIn);
         const conv = ctx.createConvolver();
         const ret = ctx.createGain();
-        ret.gain.value = 0.55;
+        ret.gain.value = 0.85;
         reverbIn.connect(conv);
         conv.connect(ret);
         ret.connect(sfxDuck);
@@ -558,6 +561,14 @@ export class MusicDirector {
         if (this.armed) {
             // the old scene plays on (a bar at a time) until the new band is rendered, then swaps
             if (this._ready(this.armed.composer) || ++this._armWait > ARM_WAIT_BARS) this._swapTo(this.armed, t, 3);
+        } else if (want !== this.active.scene && !this.selector.forced && DAY_SCENES.has(want) && DAY_SCENES.has(this.active.scene)) {
+            // day, dawn and night: the same song goes on and the band changes at a section line
+            if (t - (this._dressedAt ?? -Infinity) >= DAY_REDRESS_MIN) {
+                this._dressedAt = t;
+                this._log(`scene ${this.active.scene} ~> ${want}`);
+                this.active.scene = want;
+                this.active.composer.setScene(want);
+            }
         } else if (want !== this.active.scene) {
             const comp = this._newComposer(want, this.active.composer.key ? { ...this.active.composer.key } : null);
             const next = { scene: want, composer: comp, deck: this.decks[this.decks[0] === this.active.deck ? 1 : 0] };
@@ -582,9 +593,9 @@ export class MusicDirector {
         this._prefetch(game.era ?? 1, game.race ?? 'wild');
         const { bias, cap } = this._intensityFromState();
         comp.setIntensity(bias, cap, this._intensityOverride);
-        const songBefore = comp.song;
+        const arrBefore = comp.song.arr;
         const bar = comp.nextBar(fillOpts ?? {});
-        if (comp.song !== songBefore) this._requestPalette(comp, 1);
+        if (comp.song.arr !== arrBefore) this._requestPalette(comp, 1);
         const beatSec = 60 / bar.bpm;
         if (!this.engine.bgmMuted) {
             this._pruneVoices(t);
@@ -637,7 +648,7 @@ export class MusicDirector {
     _pruneVoices(t) {
         let w = 0;
         const a = this.voiceEnds;
-        for (let i = 0; i < a.length; i++) if (a[i] > t) a[w++] = a[i];
+        for (let i = 0; i < a.length; i++) if (a[i].end > t) a[w++] = a[i];
         a.length = w;
     }
 
@@ -657,7 +668,11 @@ export class MusicDirector {
         }
         const layer = ev.layer;
         const low = layer === 'pad2' || layer === 'drone' || layer === 'counter' || layer === 'fx';
-        if (this.voiceEnds.length >= MAX_VOICES - (low ? 16 : 0)) return null;
+        // notes are planned a bar ahead: only those sounding together with this one count
+        const at = barT + ev.t * beatSec;
+        let busy = 0;
+        for (const v of this.voiceEnds) if (v.t0 <= at && v.end > at) busy++;
+        if (busy >= MAX_VOICES - (low ? 16 : 0)) return null;
         const ctx = this.engine.ctx;
         const mix = LAYER_MIX[layer] ?? LAYER_MIX.lead;
         const out = dest ?? deck.layers[layer] ?? deck.layers.lead;
@@ -674,7 +689,9 @@ export class MusicDirector {
         const peak = clamp(ev.vel, 0, 1) * mix.gain * def.gain * Math.min(6, LOUD_TARGET / smp.loud);
         const env = def.env;
         const durSec = Math.max(0.03, ev.d * beatSec);
-        const attack = noteAttack(env.attack, durSec);
+        // winds speak at once; a melody never fades in slower than 60 ms, or it lags the beat
+        const tune = layer === 'lead' || layer === 'counter' || layer === 'arp';
+        const attack = noteAttack(def.family === 'wind' ? 0.006 : tune ? Math.min(env.attack, 0.06) : env.attack, durSec);
         g.gain.setValueAtTime(0, t0);
         g.gain.linearRampToValueAtTime(peak, t0 + attack);
         let end;
@@ -718,7 +735,7 @@ export class MusicDirector {
                 // already gone
             }
         };
-        this.voiceEnds.push(end);
+        this.voiceEnds.push({ t0, end });
         return voice;
     }
 

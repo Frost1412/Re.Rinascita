@@ -473,12 +473,31 @@ export default function register(test) {
         const a = renderSync('lute', 64).data;
         const b = renderSync('lute', 64).data;
         assert.deepEqual(a.slice(1000, 1100), b.slice(1000, 1100));
-        // KS tuning: zero crossings of the lute match its pitch within 10 cents
-        let cross = 0;
+        // KS tuning: the harp repeats after 40 periods of its pitch, within 10 cents
         const L = renderSync('harp', 60).data;
-        for (let i = SYNTH_SR * 0.3; i < SYNTH_SR * 1.3; i++) if (L[i - 1] < 0 && L[i] >= 0) cross++;
-        const cents = 1200 * Math.log2(cross / 261.63);
-        assert.ok(Math.abs(cents) < 10, `harp C4 measured ${cross} Hz (${cents.toFixed(1)} cents)`);
+        const lag0 = (40 * SYNTH_SR) / 261.63;
+        const at = Math.round(SYNTH_SR * 0.3);
+        let best = -Infinity;
+        let lag = 0;
+        for (let k = Math.round(lag0 * 0.985); k <= lag0 * 1.015; k++) {
+            let c = 0;
+            for (let i = 0; i < 6000; i++) c += L[at + i] * L[at + i + k];
+            if (c > best) {
+                best = c;
+                lag = k;
+            }
+        }
+        const cents = 1200 * Math.log2(lag0 / lag);
+        assert.ok(Math.abs(cents) < 10, `harp C4 is off by ${cents.toFixed(1)} cents`);
+        // and it is a string, not a sine: overtones still sound a third of a second in
+        let low = 0;
+        let edge = 0;
+        for (let i = 1; i < 6000; i++) {
+            low += L[at + i] ** 2;
+            edge += (L[at + i] - L[at + i - 1]) ** 2;
+        }
+        const w0 = (2 * Math.PI * 261.63) / SYNTH_SR;
+        assert.ok(edge / low > 1.5 * w0 * w0, 'harp C4 has decayed to a bare sine');
     });
 
     test('Music state: view sampling of sea, winter, era / race, war, fights, plague and cataclysm', () => {
@@ -657,6 +676,43 @@ export default function register(test) {
         assert.equal(d.active.deck, nightDeck, 'decks alternate');
         const cut2 = d.lastBar.t;
         for (const v of nightVoices) assert.ok(v.src.stopAt <= Math.max(v.t0, cut2 + 0.1), 'every night voice is stopped by the second cut');
+        d.stop();
+    });
+
+    test('Music through the day: night falls on the same song, re-orchestrated at a section line; other scenes start their own', () => {
+        const c = new Composer({ scene: 'day', era: 3, race: 'human', rng: lcg(5) });
+        for (let i = 0; i < 3; i++) c.nextBar();
+        const song = c.song;
+        const key = { ...song.key };
+        const section = c.section;
+        c.setScene('night');
+        while (c.section === section) {
+            assert.equal(c.scene, 'day', 'not in the middle of a section');
+            c.nextBar();
+        }
+        assert.equal(c.scene, 'night');
+        assert.equal(c.song, song, 'the song goes on');
+        assert.deepEqual(c.song.key, key);
+        for (let i = 0; i < 80; i++) for (const e of c.nextBar().events) assert.ok(e.midi > 0 && Number.isFinite(e.vel), e.inst);
+        c.setScene('day');
+        c.setScene('night');
+        assert.equal(c._pendingScene, null, 'asking for the scene already playing changes nothing');
+
+        const { ctx, d } = fakeEngine();
+        d.update(0.1, { era: 3, race: 'human' });
+        d.start();
+        clearInterval(d.timer);
+        d.timer = 1;
+        renderUntil(d, () => d._ready(d.active.composer));
+        advance(ctx, d, 2);
+        const comp = d.active.composer;
+        for (let i = 0; i < 30; i++) d.update(1, { era: 3, race: 'human', night: 1 });
+        advance(ctx, d, 6);
+        assert.equal(d.active.scene, 'night');
+        assert.equal(d.active.composer, comp, 'same composer, same song');
+        for (let i = 0; i < 30; i++) d.update(1, { era: 3, race: 'human' });
+        advance(ctx, d, 6);
+        assert.equal(d.active.scene, 'night', 'no second change within 45 s, however fast the days go by');
         d.stop();
     });
 

@@ -30,8 +30,11 @@ const BGM_MUTE_KEY = 're_rinascita_bgm_muted';
 export const VOLUME_KEY = 're_rinascita_volumes';
 
 export const DEFAULT_VOLUMES = Object.freeze({ master: 0.8, sfx: 0.8, music: 0.6, ambience: 0.7 });
-/** Bus gain at 100 % of each slider (music 0.4 × default 0.6 = the old fixed 0.24). */
-const BUS_BASE = Object.freeze({ sfx: 0.85, music: 0.4, ambience: 0.6 });
+/** Bus gain at 100 % of each slider, balanced on measured loudness: the score sits under the world. */
+const BUS_BASE = Object.freeze({ sfx: 1, music: 0.36, ambience: 1.5 });
+
+/** Level into the limiter (about +5 dB). */
+const MIX_GAIN = 1.8;
 
 /** Voice priorities: chatter (hits, calls) < normal (powers, buildings) < event / UI. */
 export const PRIORITY = Object.freeze({ CHATTER: 0, NORMAL: 1, EVENT: 2 });
@@ -152,8 +155,6 @@ export class AudioEngine {
         this.ambBus = null;
         this.musicBus = null;
         this.noiseBuffer = null;
-        this.brownBuffer = null;
-        this.pinkBuffer = null;
 
         this.muted = false;
         this.bgmMuted = false;
@@ -174,7 +175,8 @@ export class AudioEngine {
         this._ambientTimer = 0;
         this._envTimer = 0;
         this._env = {};
-        this._bedTargets = { ocean: 0, wind: 0, fire: 0, birds: 0, crickets: 0 };
+        this._bedTargets = { ocean: 0, wind: 0, fire: 0, rain: 0, birds: 0, crickets: 0 };
+        this._townTimer = 1;
         this._gestureResume = null;
 
         try {
@@ -221,28 +223,32 @@ export class AudioEngine {
             this.ctx = ctx;
 
             this.limiter = ctx.createDynamicsCompressor();
-            this.limiter.threshold.value = -14;
-            this.limiter.knee.value = 8;
-            this.limiter.ratio.value = 8;
+            // A peak limiter, not a compressor: loud moments stay louder than quiet ones.
+            this.limiter.threshold.value = -3;
+            this.limiter.knee.value = 2;
+            this.limiter.ratio.value = 20;
             this.limiter.attack.value = 0.004;
             this.limiter.release.value = 0.22;
             this.masterGain = ctx.createGain();
+            this.mixGain = ctx.createGain();
+            this.mixGain.gain.value = MIX_GAIN;
+            this.mixGain.connect(this.limiter);
             this.limiter.connect(this.masterGain);
             this.masterGain.connect(ctx.destination);
 
             this.sfxBus = ctx.createGain();
             this.ambBus = ctx.createGain();
             this.musicBus = ctx.createGain();
-            this.sfxBus.connect(this.limiter);
-            this.ambBus.connect(this.limiter);
-            this.musicBus.connect(this.limiter);
+            this.sfxBus.connect(this.mixGain);
+            this.ambBus.connect(this.mixGain);
+            this.musicBus.connect(this.mixGain);
 
             this._buildBuffers();
             this.reverbSend = ctx.createGain();
             const conv = ctx.createConvolver();
             conv.buffer = this._impulse(1.9, 3.1);
             const ret = ctx.createGain();
-            ret.gain.value = 0.4;
+            ret.gain.value = 0.8;
             this.reverbSend.connect(conv);
             conv.connect(ret);
             // Route reverb return through sfxBus so Effects=0 and SFX mute silence both dry audio and tail
@@ -541,38 +547,9 @@ export class AudioEngine {
         const sr = ctx.sampleRate;
         const len = Math.floor(sr * 2);
         const white = ctx.createBuffer(1, len, sr);
-        const brown = ctx.createBuffer(1, len, sr);
-        const pink = ctx.createBuffer(1, len, sr);
         const w = white.getChannelData(0);
-        const b = brown.getChannelData(0);
-        const p = pink.getChannelData(0);
-        let last = 0;
-        let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-        for (let i = 0; i < len; i++) {
-            const r = Math.random() * 2 - 1;
-            w[i] = r;
-            last = (last + 0.02 * r) / 1.02;
-            b[i] = last * 3.5;
-            b0 = 0.99886 * b0 + r * 0.0555179;
-            b1 = 0.99332 * b1 + r * 0.0750759;
-            b2 = 0.969 * b2 + r * 0.153852;
-            b3 = 0.8665 * b3 + r * 0.3104856;
-            b4 = 0.55 * b4 + r * 0.5329522;
-            b5 = -0.7616 * b5 - r * 0.016898;
-            p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + r * 0.5362) * 0.11;
-            b6 = r * 0.115926;
-        }
-        // Crossfade the loop seam of the bed buffers so loops never click.
-        const fade = Math.floor(sr * 0.05);
-        for (const d of [b, p]) {
-            for (let i = 0; i < fade; i++) {
-                const k = i / fade;
-                d[len - fade + i] = d[len - fade + i] * (1 - k) + d[i] * k;
-            }
-        }
+        for (let i = 0; i < len; i++) w[i] = Math.random() * 2 - 1;
         this.noiseBuffer = white;
-        this.brownBuffer = brown;
-        this.pinkBuffer = pink;
     }
 
     /** Stereo decaying-noise impulse response for the convolution reverb. */
@@ -582,7 +559,12 @@ export class AudioEngine {
         const buf = ctx.createBuffer(2, len, ctx.sampleRate);
         for (let c = 0; c < 2; c++) {
             const d = buf.getChannelData(c);
-            for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+            // 12 ms before the room answers, then a tail that darkens as it dies away
+            let lp = 0;
+            for (let i = Math.round(ctx.sampleRate * 0.012); i < len; i++) {
+                lp += (0.06 + 0.5 * Math.exp(-i / ctx.sampleRate / 0.25)) * (Math.random() * 2 - 1 - lp);
+                d[i] = lp * Math.pow(1 - i / len, decay);
+            }
         }
         return buf;
     }
@@ -878,6 +860,26 @@ export class AudioEngine {
         this._sfx('construct');
     }
 
+    /** A carpenter at work somewhere in town. */
+    playHammering() {
+        this._sfx('hammering');
+    }
+
+    // =========================================================================
+    // Folk: people talking and laughing (js/social.js, _townLife)
+    // =========================================================================
+    playChatter(gender = 'm', isChild = false) {
+        this._sfx(`chatter.${isChild ? 'child' : gender === 'f' ? 'woman' : 'man'}`, 'chatter');
+    }
+
+    playLaugh(gender = 'm') {
+        this._sfx(`laugh.${gender === 'f' ? 'woman' : 'man'}`, 'laugh');
+    }
+
+    playChildLaugh() {
+        this._sfx('laugh.child', 'laugh');
+    }
+
     playCollapse() {
         this._sfx('collapse');
     }
@@ -1042,15 +1044,50 @@ export class AudioEngine {
         if (this._envTimer <= 0 && world) {
             this._envTimer = 0.5;
             sampleView(world, bounds, this._env);
-            this._bedTargets = bedTargets(this._env, { night: opts.night ?? 0, zoom: this.view?.zoom ?? 1 });
+            this._bedTargets = bedTargets(this._env, { night: opts.night ?? 0, zoom: this.view?.zoom ?? 1, rain: opts.rain ?? 0 });
         }
         this.ambience.update(dt, this._bedTargets, Boolean(opts.paused));
 
         if (opts.paused || !ai || !bounds) return;
+        this._townLife(dt, world, ai, bounds, opts.night ?? 0);
         this._ambientTimer += dt;
         if (this._ambientTimer < 1.6) return;
         this._ambientTimer = 0;
         this._creatureCall(world, ai, bounds);
+    }
+
+    /**
+     * The hum of a settlement: talk, children and hammers from the people in view, more often the
+     * more of them there are, quiet at night and from high above.
+     */
+    _townLife(dt, world, ai, bounds, night) {
+        this._townTimer -= dt;
+        if (this._townTimer > 0) return;
+        const list = ai.entities;
+        const n = list?.length ?? 0;
+        const ts = world.tileSize;
+        let seen = 0;
+        let who = null;
+        const tries = Math.min(TOWN_SAMPLES, n);
+        const first = n ? Math.floor(Math.random() * n) : 0;
+        const stride = Math.max(1, Math.floor(n / TOWN_SAMPLES));
+        for (let i = 0; i < tries; i++) {
+            const e = list[(first + i * stride) % n];
+            if (!e?.raceDef?.isCivilized || e.memory?.indoors) continue;
+            const wx = e.x * ts;
+            const wy = e.y * ts;
+            if (wx < bounds.left || wx > bounds.right || wy < bounds.top || wy > bounds.bottom) continue;
+            seen++;
+            if (Math.random() * seen < 1) who = e; // each of those in view equally likely
+        }
+        const people = seen * Math.max(1, n / TOWN_SAMPLES);
+        const awake = 1 - 0.75 * night;
+        this._townTimer = who ? (1.2 + Math.random() * 2.4) / (awake * Math.min(1, 0.25 + people / 24)) : 1.5;
+        if (!who || (this.view?.zoom ?? 1) < 0.5) return;
+        this.at(who.x * ts, who.y * ts);
+        if (who.isChild?.()) this.playChildLaugh();
+        else if (night < 0.4 && (who.state === 'build' || Math.random() < 0.3)) this.playHammering();
+        else this.playChatter(who.gender);
     }
 
     /** One call from a random creature or worker in view (positional). */
@@ -1114,6 +1151,9 @@ const CREATURE_VOICE = Object.freeze({
     golem: 'playGolemStomp',
 });
 
+/** People looked at per town-life tick. */
+const TOWN_SAMPLES = 60;
+
 const TAB_DOMAINS = new Set(['genesis', 'flora', 'fauna', 'myths', 'cataclysm', 'realms']);
 
 const UI = PRIORITY.EVENT;
@@ -1166,18 +1206,21 @@ export const SFX_ROUTE = Object.freeze({
     kraken: { gap: 1800, priority: NORM, reverb: 0.3 },
     magicChime: { gap: 1000, priority: NORM, reverb: 0.4 },
 
-    hit: { gap: 90, priority: CHAT },
-    sword: { gap: 110, priority: CHAT, reverb: 0.08 },
-    bow: { gap: 110, priority: CHAT },
+    hit: { gap: 90, priority: CHAT, reverb: 0.1 },
+    sword: { gap: 110, priority: CHAT, reverb: 0.12 },
+    bow: { gap: 110, priority: CHAT, reverb: 0.1 },
     cannon: { gap: 260, priority: NORM, reverb: 0.3 },
     plasma: { gap: 160, priority: CHAT },
     poison: { gap: 420, priority: CHAT },
     frost: { gap: 360, priority: CHAT, reverb: 0.2 },
-    chop: { gap: 420, priority: CHAT },
-    mine: { gap: 480, priority: CHAT },
+    chop: { gap: 420, priority: CHAT, reverb: 0.14 },
+    mine: { gap: 480, priority: CHAT, reverb: 0.15 },
     anvil: { gap: 380, priority: NORM, reverb: 0.15 },
     build: { gap: 300, priority: NORM, reverb: 0.15 },
-    construct: { gap: 700, priority: NORM },
+    construct: { gap: 700, priority: NORM, reverb: 0.14 },
+    hammering: { gap: 1800, priority: CHAT, reverb: 0.2 },
+    chatter: { gap: 700, priority: CHAT, reverb: 0.1 },
+    laugh: { gap: 1100, priority: CHAT, reverb: 0.14 },
     collapse: { gap: 600, priority: EVT, reverb: 0.3 },
     splash: { gap: 400, priority: NORM },
     village: { gap: 800, priority: EVT, reverb: 0.35 },

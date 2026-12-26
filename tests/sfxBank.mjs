@@ -248,6 +248,12 @@ export default function register(test) {
         for (const s of [0.5, 1, 1.2, 1.6, 2.5]) a.playExplosion(s);
         a.playRain(true);
         for (const race of ['human', 'sheep', 'golem', 'unknown']) a.playSpawn(race);
+        for (const g of ['m', 'f']) {
+            a.playChatter(g);
+            a.playLaugh(g);
+        }
+        a.playChatter('f', true);
+        assert.ok(played.has('chatter.woman') && played.has('chatter.child'), 'people speak with their own voice');
         const unreached = CUE_IDS.filter((id) => !played.has(id) && !SFX_CUES[id].lazy);
         assert.deepEqual(unreached, [], 'every warm cue is played by some method');
         assert.ok(played.has('explosion.s') && played.has('explosion.m') && played.has('explosion.l'), 'scale picks the tier');

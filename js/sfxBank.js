@@ -25,22 +25,22 @@ export const SFX_SR = 32000;
  * Per category:
  * - loud: the buffer's loudness target, dB of the loudest 100 ms after K-weighting (audioDsp.loudness);
  *   peaks stay at or below -1 dBFS. Buffers are kept hot so WAV previews and the lab are audible.
- * - mix: playback gain in dB the engine applies on top. loud + mix is the level heard in game; it was
- *   set from the old oscillator cues measured through the same voice chain, so the SFX bus sits where
- *   the music and ambience mix expects it (within about +2 dB per category).
+ * - mix: playback gain in dB the engine applies on top. loud + mix is the level heard in game, set
+ *   against measured music and ambience so that work, combat and UI stand clear of the score.
  * - pitchVar: playback-rate spread (± fraction) for micro-variation; 0 for UI and fanfares.
  */
 export const CATEGORIES = Object.freeze({
-    ui: { loud: -25, mix: -12, pitchVar: 0 },
-    tool: { loud: -24, mix: -10, pitchVar: 0.04 },
-    combat: { loud: -21, mix: -15, pitchVar: 0.04 },
-    work: { loud: -23, mix: -13, pitchVar: 0.05 },
-    creature: { loud: -22, mix: -13, pitchVar: 0.04 },
-    ambient: { loud: -29, mix: -14, pitchVar: 0.06 },
-    power: { loud: -17, mix: -12, pitchVar: 0.03 },
+    ui: { loud: -25, mix: -5, pitchVar: 0 },
+    tool: { loud: -24, mix: -4, pitchVar: 0.04 },
+    combat: { loud: -21, mix: -6, pitchVar: 0.04 },
+    work: { loud: -23, mix: -5, pitchVar: 0.05 },
+    creature: { loud: -22, mix: -7, pitchVar: 0.04 },
+    ambient: { loud: -29, mix: -4, pitchVar: 0.06 },
+    power: { loud: -17, mix: -9, pitchVar: 0.03 },
     impact: { loud: -14, mix: -5, pitchVar: 0.03 },
-    civ: { loud: -19, mix: -15, pitchVar: 0.01 },
-    event: { loud: -16, mix: -14, pitchVar: 0 },
+    civ: { loud: -19, mix: -10, pitchVar: 0.01 },
+    folk: { loud: -23, mix: -9, pitchVar: 0.05 },
+    event: { loud: -16, mix: -11, pitchVar: 0 },
 });
 
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
@@ -548,7 +548,10 @@ cue('hit', 'combat', 6, 0.2, (R) => {
     thump(R, 0, { f0: rr(rng, 220, 280), f1: rr(rng, 110, 130), sweep: 0.03, t60: rr(rng, 0.04, 0.06), gain: 0.55, click: 0.12 });
     noiseHit(R, 0, { dur: 0.08, color: 'pink', type: 'bandpass', f: rr(rng, 700, 1100), q: 0.7, t60: 0.045, gain: 0.9 });
     noiseHit(R, 0.002, { dur: 0.03, type: 'bandpass', f: rr(rng, 1800, 2800), q: 1.2, t60: 0.015, gain: 0.6 });
-    strike(R, 0, { kind: 'wood', f: rr(rng, 380, 520), t60: 0.03, bright: 0.5, gain: 0.35 });
+    noiseHit(R, 0, { dur: 0.012, type: 'highpass', f: rr(rng, 2600, 3800), t60: 0.006, gain: rr(rng, 0.35, 0.7) }); // the crack
+    if (R.v % 3 === 0) strike(R, rr(rng, 0.004, 0.018), { kind: 'plate', f: rr(rng, 700, 1100), t60: 0.09, bright: 0.7, extra: 3, gain: 0.3 }); // a buckle or a shield rim
+    else strike(R, rr(rng, 0, 0.012), { kind: 'wood', f: rr(rng, 300, 560), t60: rr(rng, 0.03, 0.06), bright: 0.5, gain: 0.45 });
+    if (R.v % 2) noiseHit(R, rr(rng, 0.05, 0.075), { dur: 0.06, color: 'pink', type: 'bandpass', f: rr(rng, 500, 900), q: 0.8, a: 0.008, t60: 0.05, gain: 0.3 }); // cloth and leather
 }, { limit: true });
 
 cue('sword', 'combat', 6, 0.8, (R) => {
@@ -621,7 +624,10 @@ cue('chop', 'work', 6, 0.35, (R) => {
     strike(R, 0, { kind: 'wood', f: rr(rng, 170, 240), t60: rr(rng, 0.06, 0.1), bright: 0.55, damping: 0.6, gain: 1 });
     noiseHit(R, 0, { dur: 0.05, color: 'pink', type: 'bandpass', f: rr(rng, 900, 1300), q: 1, t60: 0.03, gain: 0.7 });
     strike(R, 0, { kind: 'bar', f: rr(rng, 2400, 3000), t60: 0.04, bright: 0.9, gain: 0.12 });
-    debris(R, 0.03, { count: ri(rng, 1, 3), spread: 0.12, mat: 'wood', fLo: 1200, fHi: 2500, gain: 0.3 });
+    noiseHit(R, 0, { dur: 0.014, type: 'highpass', f: rr(rng, 2200, 3400), t60: 0.007, gain: 0.55 }); // the edge bites
+    thump(R, 0.001, { f0: rr(rng, 130, 170), f1: rr(rng, 70, 90), sweep: 0.03, t60: rr(rng, 0.07, 0.11), gain: 0.4 }); // the trunk
+    if (R.v % 3 === 2) creak(R, rr(rng, 0.09, 0.13), { dur: 0.14, f: rr(rng, 320, 460), gain: 0.14 });
+    debris(R, 0.03, { count: ri(rng, 1, 4), spread: 0.14, mat: 'wood', fLo: 1200, fHi: 2500, gain: 0.3 });
 }, { limit: true });
 
 cue('mine', 'work', 6, 0.45, (R) => {
@@ -644,12 +650,15 @@ cue('anvil', 'work', 4, 1.5, (R) => {
     if (R.v % 2) hit(rr(rng, 0.28, 0.34), 0.5);
 }, { limit: true, loud: -21 });
 
-cue('build', 'work', 3, 1.1, (R) => {
-    hammer(R, 0, 0.8);
-    hammer(R, 0.16, 1);
-    const k = pick(R.rng, [0, 2, 4]);
-    glock(R, 0.32, mtof(79 + k), 0.6, 0.7);
-    glock(R, 0.4, mtof(84 + k), 0.5, 0.8);
+cue('build', 'work', 4, 1.1, (R) => {
+    const { rng } = R; // the last blows, then the beam settles into place
+    const nail = rr(rng, 2300, 3000);
+    hammer(R, 0, 0.7, nail);
+    hammer(R, rr(rng, 0.15, 0.19), 0.85, nail * 1.04);
+    hammer(R, rr(rng, 0.33, 0.39), 1, nail * 1.09);
+    strike(R, 0.52, { kind: 'wood', f: rr(rng, 120, 170), t60: 0.16, bright: 0.45, damping: 0.6, gain: 0.8 });
+    thump(R, 0.52, { f0: 120, f1: 65, sweep: 0.05, t60: 0.14, gain: 0.5 });
+    debris(R, 0.56, { count: ri(rng, 3, 6), spread: 0.25, mat: 'wood', fLo: 900, fHi: 2400, gain: 0.25 });
 }, { loud: -21 });
 
 cue('construct', 'work', 4, 1.0, (R) => {
@@ -1048,18 +1057,24 @@ cue('birds', 'ambient', 6, 0.9, (R) => {
     }
 }, { hp: 300 });
 
-cue('cricket', 'ambient', 6, 0.3, (R) => {
+cue('cricket', 'ambient', 6, 0.75, (R) => {
     const { sr, rng } = R;
-    const f = rr(rng, 4200, 4800);
-    const pulses = ri(rng, 3, 4);
-    for (let p = 0; p < pulses; p++) {
-        const d = rr(rng, 0.016, 0.022);
-        const n = ns(sr, d);
-        const y = sine(n, sr, f);
-        const am = sine(n, sr, rr(rng, 250, 320));
-        for (let i = 0; i < n; i++) y[i] *= 0.55 + 0.45 * am[i];
-        mul(y, curve(n, sr, [[0, 0], [0.003, 1], [d - 0.004, 0.8], [d, 0]], 'cos'));
-        put(R, p * rr(rng, 0.045, 0.055), y, 1);
+    const insects = ri(rng, 2, 3); // one near, the others answering further off
+    for (let c = 0; c < insects; c++) {
+        const f = rr(rng, 3900, 5000);
+        const at = c === 0 ? 0 : rr(rng, 0.14, 0.42);
+        const gap = rr(rng, 0.044, 0.056);
+        const level = c === 0 ? 1 : rr(rng, 0.2, 0.5);
+        const pulses = ri(rng, 3, 5);
+        for (let p = 0; p < pulses; p++) {
+            const d = rr(rng, 0.016, 0.022);
+            const n = ns(sr, d);
+            const y = sine(n, sr, f);
+            const am = sine(n, sr, rr(rng, 250, 320));
+            for (let i = 0; i < n; i++) y[i] *= 0.55 + 0.45 * am[i];
+            mul(y, curve(n, sr, [[0, 0], [0.003, 1], [d - 0.004, 0.8], [d, 0]], 'cos'));
+            put(R, at + p * gap, y, level);
+        }
     }
 }, { hp: 1500 });
 
@@ -1327,6 +1342,72 @@ cue('season', 'event', 2, 2.6, (R) => {
         strike(R, t, { kind: 'bar', f, t60: rr(rng, 1.0, 1.6), damping: 0.4, bright: 0.6, detune: 0.004, gain: rr(rng, 0.25, 0.6) });
     });
 }, { loud: -20 });
+
+// ------------------------------------------------------------------- Folk --
+/** One spoken syllable: consonant noise, then a voiced vowel gliding to the next. */
+function syllable(R, t, { dur, f0, f1, from, to, shift, gain = 1, cons = 0.25 }) {
+    const { rng } = R;
+    if (cons > 0) noiseHit(R, t, { dur: rr(rng, 0.018, 0.04), type: 'bandpass', f: rr(rng, 1800, 5200), q: 1.1, a: 0.003, t60: 0.03, gain: gain * cons });
+    voice(R, t + 0.012, {
+        dur, f0: [[0, f0], [dur * 0.4, f0 * 1.06], [dur, f1]], vowels: [[0, from], [dur * 0.45, to], [dur, to]], shift,
+        src: { jitter: 0.015, shimmer: 0.08, breath: 0.08, tilt: 0.42 }, a: 0.018, r: 0.05, gain,
+    });
+}
+
+/**
+ * A sentence of nobody's language: 4-7 syllables that fall in pitch, or rise at the end of a question.
+ * who: 'man' | 'woman' | 'child'.
+ */
+function sentence(R, who) {
+    const { rng } = R;
+    const base = who === 'woman' ? rr(rng, 185, 225) : who === 'child' ? rr(rng, 270, 320) : rr(rng, 100, 135);
+    const shift = who === 'woman' ? 1.16 : who === 'child' ? 1.32 : rr(rng, 0.94, 1.04);
+    const vowels = ['a', 'e', 'i', 'o', 'u', 'ae', 'er', 'aw'];
+    const n = ri(rng, 4, 7);
+    const question = rng() < 0.35;
+    let t = 0.01;
+    for (let k = 0; k < n && t < 1.35; k++) {
+        const u = k / (n - 1);
+        const last = k === n - 1;
+        const f = base * (1.12 - 0.22 * u + (question && last ? 0.3 : 0)) * rr(rng, 0.95, 1.07);
+        const dur = rr(rng, 0.09, 0.17) * (last ? 1.5 : 1);
+        syllable(R, t, {
+            dur, f0: f, f1: f * (question && last ? 1.18 : 0.94), from: pick(rng, vowels), to: pick(rng, vowels), shift,
+            gain: (rng() < 0.3 ? 1 : 0.7) * (1 - 0.25 * u), cons: rng() < 0.75 ? rr(rng, 0.12, 0.3) : 0,
+        });
+        t += dur + rr(rng, 0.015, 0.06) + (rng() < 0.12 ? 0.12 : 0);
+    }
+}
+
+/** A few "ha"s, each lower, softer and a little later than the last. */
+function laughter(R, who) {
+    const { rng } = R;
+    const base = who === 'woman' ? rr(rng, 270, 340) : who === 'child' ? rr(rng, 400, 500) : rr(rng, 150, 190);
+    const shift = who === 'woman' ? 1.17 : who === 'child' ? 1.34 : 1;
+    const vowel = pick(rng, who === 'child' ? ['e', 'i', 'ae'] : ['a', 'ae', 'e', 'o']);
+    const n = who === 'child' ? ri(rng, 5, 8) : ri(rng, 4, 7);
+    const pace = who === 'child' ? 0.8 : 1;
+    let t = 0.01;
+    for (let k = 0; k < n && t < 1.25; k++) {
+        const f = base * Math.pow(0.95, k) * (k === 0 ? 1.12 : 1) * rr(rng, 0.97, 1.03);
+        const dur = rr(rng, 0.075, 0.11) * pace;
+        const g = Math.pow(0.88, k);
+        noiseHit(R, t, { dur: 0.06, color: 'pink', type: 'bandpass', f: 1500 * shift, q: 0.7, a: 0.015, t60: 0.05, gain: 0.3 * g }); // the h
+        voice(R, t + 0.03, { dur, f0: [[0, f * 1.08], [dur, f * 0.86]], vowels: [[0, vowel], [dur, 'er']], shift, src: { jitter: 0.02, breath: 0.22, tilt: 0.5 }, a: 0.012, r: 0.045, gain: g });
+        t += rr(rng, 0.165, 0.205) * pace * (1 + 0.04 * k);
+    }
+}
+
+for (const [who, variants] of [['man', 5], ['woman', 5], ['child', 4]]) {
+    cue(`chatter.${who}`, 'folk', variants, 1.7, (R) => sentence(R, who), { hp: 110 });
+    cue(`laugh.${who}`, 'folk', who === 'child' ? 4 : 3, 1.5, (R) => laughter(R, who), { hp: 130 });
+}
+
+cue('hammering', 'work', 5, 1.6, (R) => {
+    const { rng } = R; // a carpenter somewhere in town: 3-6 uneven blows, one nail
+    const n = ri(rng, 3, 6), nail = rr(rng, 2300, 3100), beat = rr(rng, 0.2, 0.27);
+    for (let k = 0; k < n; k++) hammer(R, 0.005 + k * beat * rr(rng, 0.95, 1.05), rr(rng, 0.65, 1), nail * (1 + 0.03 * k));
+}, { limit: true });
 
 // Cues whose content sits well below 12 kHz render at 24 kHz: a quarter less memory and CPU, no
 // audible loss (rumbles, roars, horns, big low bells, wind and surf).
