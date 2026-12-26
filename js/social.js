@@ -36,7 +36,7 @@ const CHAT_MEET_SECONDS = 6;
 const AFFINITY_CHAT = 2;
 const AFFINITY_EVENING = 2;
 /** Seconds before the same person feels like chatting again. */
-const SOCIAL_REST = 9;
+const SOCIAL_REST = 14;
 const PLAY_REACH = 8;
 const PLAY_SECONDS = 11;
 const PLAY_RADIUS = 5;
@@ -458,16 +458,19 @@ export const SocialMethods = {
     // ---- choosing ----------------------------------------------------------------------------
 
     /**
-     * Something sociable to do now that the citizen is free: join the evening crowd, or stop for a
-     * chat. Returns true when an act was started.
+     * Joins the evening crowd once the day's work is over. Returns true when an act was started.
      */
     _lifeChoose(ai, village) {
-        const m = this.memory;
         if (!village || !atPeace(village) || !this._isSociable()) return false;
-        if (isEvening(ai.world) && !village.isAtWar() && simRandom() < 0.7 && this._startEvening(ai, village)) return true;
-        if ((m.socialRest ?? 0) > 0) return false;
+        return isEvening(ai.world) && !village.isAtWar() && simRandom() < 0.7 && this._startEvening(ai, village);
+    },
+
+    /** A chat in place of a stroll: company is taken out of people's leisure, not out of their work. */
+    _chatChoose(ai, village) {
+        const m = this.memory;
+        if ((m.socialRest ?? 0) > 0 || !atPeace(village) || !this._isSociable()) return false;
         const p = this.personality;
-        const chatty = p === 'charismatic' || p === 'kind' ? 0.5 : p === 'coward' || p === 'mystic' ? 0.22 : 0.34;
+        const chatty = p === 'charismatic' || p === 'kind' ? 0.7 : p === 'coward' || p === 'mystic' ? 0.35 : 0.5;
         return simRandom() < chatty && this._startChat(ai, village);
     },
 

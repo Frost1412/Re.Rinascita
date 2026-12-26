@@ -435,7 +435,7 @@ export function chooseDefensiveDoctrine(village, attackers, defenders, ai) {
     }
     // Trade-first cultures (humans) lean on their alliances before anything else.
     const allyCall = village.race === RaceId.HUMAN ? 0.85 : 0.55;
-    if (hasAllies && ratio < 0.85 && simRandom() < allyCall) {
+    if (hasAllies && ratio < 0.85 && (village.activeDefense === 'allied_reinforcement' || simRandom() < allyCall)) { // once called, the allies are counted on
         return DEFENSIVE_DOCTRINES.allied_reinforcement;
     }
     if (village.race === RaceId.ORC && ratio >= 0.7) {

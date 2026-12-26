@@ -60,6 +60,8 @@ const EXHAUSTED = 86;
 const SLEEP_MAX_SECONDS = 26;
 /** A walk still under way when its timer runs out is finished if the end is this close (seconds). */
 const TRIP_GRACE = 7;
+/** Ticks a scout stays and works in town between two rounds (45 s). */
+const SCOUT_REST_TICKS = 900;
 /** Strolls look for a spot this near first (tiles). */
 const STROLL_REACH = 9;
 /** Buildings without an inside: people rest beside them. */
@@ -2283,11 +2285,13 @@ export class Entity {
 
         // v23.0 Personal Free-Will Autonomy (~35% leisure chance when not in crisis/war so citizens roam freely!)
         if (!goalKinds && village.activeDecree !== 'crisis_defense' && !village.isAtWar() && simRandom() < 0.35) {
-            if (this._chooseFreeWillActivity(ai, village)) return;
+            if (this._chatChoose(ai, village) || this._chooseFreeWillActivity(ai, village)) return;
         }
 
         // -0.5. Village Task Board Dispatch: ONLY for non-campaign civilian/peacetime duty (NEVER hijack active war soldiers!)
-        if (!onWarDuty && typeof village.claimJob === 'function') {
+        // A scout works like anyone else between two rounds (see _updateScout), never during one.
+        const scouting = this.role === 'scout' && (this.scoutPhase !== 'depart' || (this.memory.scoutRest ?? 0) <= ai.world.tickCount);
+        if (!onWarDuty && !scouting && typeof village.claimJob === 'function') {
             const prefMap = PROFESSION_JOB_KINDS;
             // revo_v29: the current macro-intent steers the claim (forage stays inside the urban ring).
             const intentKinds = goalKinds ?? INTENT_JOB_KINDS[rlAction] ?? null;
@@ -2400,7 +2404,7 @@ export class Entity {
         }
 
         // 0. Scouts explore fog/unmapped sectors, record rare ores/land/threats, and return to report to the King!
-        if (this.role === 'scout') {
+        if (scouting) {
             this._updateScout(dt, ai, village);
             return;
         }
@@ -2874,6 +2878,7 @@ export class Entity {
             this.scoutMemory = [];
             this.scoutGoal = null;
             this.scoutPhase = 'depart';
+            this.memory.scoutRest = w.tickCount + SCOUT_REST_TICKS;
             this.stateTimer = 2.0;
             return;
         }

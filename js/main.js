@@ -17,6 +17,9 @@ import { rlBadgeFor, rlTelemetry } from './rlBrain.js';
 import { councilFavours, CTX_WAR } from './council.js';
 import { TICKS_PER_YEAR } from './world.js?v=33.0';
 
+/** A stock as shown in the inspector: whole units (tribute and plunder move fractions). */
+const whole = (n) => Math.floor((n || 0) + 1e-6);
+
 const TAB_CATEGORIES = Object.freeze({
     genesis: ['genesis'],
     flora: ['flora'],
@@ -678,10 +681,10 @@ function init() {
                     <div class="insp-row"><span>${t('insp.era')}</span><button type="button" class="era-btn-link" id="btnOpenTechTree">${eraLabel}${techProgress}</button></div>
                     <div class="era-track">${trackHtml}</div>
                     <div class="insp-row"><span>${t('insp.pop')}</span><strong>${village.population} / ${village.maxPop}</strong></div>
-                    <div class="insp-row"><span>${t('insp.resources')}</span><strong>${village.resources.wood} / ${village.resources.stone}</strong></div>
-                    <div class="insp-row"><span>${t('insp.rare')}</span><strong>${village.resources.iron}/${village.resources.gold}/${village.resources.crystal}</strong></div>
-                    <div class="insp-row"><span>${t('insp.food')}</span><strong>${village.resources.food}</strong></div>
-                    <div class="insp-row"><span>${t('insp.meat')}</span><strong>${village.resources.meat ?? 0}</strong></div>
+                    <div class="insp-row"><span>${t('insp.resources')}</span><strong>${whole(village.resources.wood)} / ${whole(village.resources.stone)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.rare')}</span><strong>${whole(village.resources.iron)}/${whole(village.resources.gold)}/${whole(village.resources.crystal)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.food')}</span><strong>${whole(village.resources.food)}</strong></div>
+                    <div class="insp-row"><span>${t('insp.meat')}</span><strong>${whole(village.resources.meat)}</strong></div>
                     <div class="insp-row"><span>${t('insp.status')}</span><strong>${status}</strong></div>
                     <div class="insp-row"><span>${t('insp.ruler')}</span><strong>${village.leaderName || '--'} · ${village.dynastyName || ''} (${t(`ruler.${village.rulerStatus || 'stable'}`)})</strong></div>
                     <div class="insp-row"><span>${t('insp.government')}</span><strong>${t(`gov.${village.government || 'tribal_chiefdom'}`)}</strong></div>

@@ -1131,6 +1131,7 @@ export class AISystem {
                     e.dead = false;
                     e.hasReborn = true;
                     e.hp = Math.round(e.maxHp * 0.85);
+                    if (e.age >= e.maxAge) e.age = 0; // young again, or old age takes it a second time at once
                     this.vfx?.spawnBurst(e.x * this.world.tileSize, e.y * this.world.tileSize, 12, { color: '#ff9f1c', minSpeed: 15, maxSpeed: 45, size: 2.5, life: 0.7, gravity: -20 });
                     this.vfx?.spawnPillar?.(e.x * this.world.tileSize, e.y * this.world.tileSize, '#ff9f1c', 16, 0.9);
                     this.vfx?.spawnRing?.(e.x * this.world.tileSize, e.y * this.world.tileSize, 28, '#ffd166', 0.55);
@@ -1249,7 +1250,7 @@ export class AISystem {
                     const conquerors = [];
                     let captor = null;
                     this._forEntitiesInRadius(v.centerX + 0.5, v.centerY + 0.5, 14, (e) => {
-                        if (e.isAlive() && e.villageId !== null && v.isAtWarWith(e.villageId)) {
+                        if (e.isAlive() && e.villageId !== null && e.role !== 'leader' && v.isAtWarWith(e.villageId)) { // a king is no garrison
                             conquerors.push(e);
                             if (!captor) captor = this.villageMap.get(e.villageId);
                         }
@@ -1257,7 +1258,7 @@ export class AISystem {
                     if (captor && conquerors.length > 0) {
                         const oldHall = v.buildings.find((b) => b.type === BuildingType.TOWN_HALL);
                         if (oldHall && !oldHall.ruined) oldHall.takeDamage(oldHall.maxHp + 10);
-                        const garrison = conquerors.slice(0, Math.min(4, Math.max(2, Math.floor(conquerors.length * 0.35))));
+                        const garrison = conquerors.filter((e) => this.villageMap.get(e.villageId)?.kingdomId === captor.kingdomId).slice(0, Math.min(4, Math.max(2, Math.floor(conquerors.length * 0.35))));
                         for (const g of garrison) {
                             g.occupierKingdomId = captor.kingdomId; // the captor's men, told apart from locals by origin
                             g.villageId = v.id;
@@ -1926,8 +1927,8 @@ export class AISystem {
      * from its own stock (no sale when either side cannot spare it); trade builds trust. True on a sale.
      */
     _tryHarborTrade(v) {
-        const partner = this.villages.find((o) => o.kingdomId !== v.kingdomId && !v.isAtWarWith(o.id) && o.countActive(BuildingType.HARBOR) > 0);
-        if (partner && v.resources.food >= HARBOR_TRADE_FOOD + HARBOR_TRADE_FOOD_RESERVE && (partner.resources.gold || 0) >= HARBOR_TRADE_GOLD) {
+        const partner = this.villages.find((o) => o.kingdomId !== v.kingdomId && !v.isAtWarWith(o.id) && (o.resources.gold || 0) >= HARBOR_TRADE_GOLD && o.countActive(BuildingType.HARBOR) > 0);
+        if (partner && v.resources.food >= HARBOR_TRADE_FOOD + HARBOR_TRADE_FOOD_RESERVE) {
             v.resources.food -= HARBOR_TRADE_FOOD;
             partner.resources.food += HARBOR_TRADE_FOOD;
             partner.resources.gold -= HARBOR_TRADE_GOLD;
@@ -1991,7 +1992,7 @@ export class AISystem {
                     }
                     if (t.type === TileType.LAVA || t.type === TileType.MOUNTAIN) break;
                     const blockedByCore = this.villages.some((v) => v.centerX === tx && v.centerY === ty);
-                    if (blockedByCore) break;
+                    if (blockedByCore || t.buildingId != null) break;
                     strip.push(t);
                 }
             }
@@ -2545,7 +2546,9 @@ export class AISystem {
                         c._navigateTo?.(this, s.homeX, s.homeY, 84);
                     }
                 }
-                const warshipReady = s.kind === 'warship' && (s.readyToSail() || (s.timer >= 6.5 && s.passengers.length >= 3));
+                // A warship waits for its whole company, or for as many as it holds, before the stragglers' time is up.
+                const company = s.kind === 'warship' ? this.getCampaign(s.campaignId)?.memberIds.length ?? 0 : 0;
+                const warshipReady = s.kind === 'warship' && (s.passengers.length >= Math.min(s.capacity, Math.max(s.minCrew, company)) || (s.timer >= 10 && s.passengers.length >= 3));
                 if (warshipReady || (s.kind !== 'warship' && s.readyToSail())) {
                     s.state = 'outbound';
                     s.timer = 0;
@@ -2699,6 +2702,8 @@ export class AISystem {
             if (e.spouseId !== null && !entityById.has(e.spouseId)) {
                 e.spouseId = null;
                 e.spouseName = null;
+            } else if (e.spouseId !== null && e.id < e.spouseId) {
+                this._reuniteCouple(e, entityById.get(e.spouseId));
             }
         }
 
@@ -2744,7 +2749,7 @@ export class AISystem {
                     });
                     this.world.logEvent('village', 'event.marriage', `${a.name} ♥ ${b.name} (${v.name})`);
                     for (const s of [a, b]) if (s._isSociable?.()) s._pose('react', 'cheer', 2.6, 'heart');
-                    this.crowdReact(a.x, a.y, 5, 'cheer', { villageId: v.id, emote: 'heart' });
+                    this.crowdReact(a.x, a.y, 4, 'cheer', { villageId: v.id, emote: 'heart', chance: 0.5 });
                 }
             }
 
@@ -2757,11 +2762,12 @@ export class AISystem {
                 });
                 if (coupleA) {
                     const coupleB = entityById.get(coupleA.spouseId);
-                    const cx = Math.max(0.5, Math.min(this.world.width - 0.5, (coupleA.x + coupleB.x) * 0.5));
-                    const cy = Math.max(0.5, Math.min(this.world.height - 0.5, (coupleA.y + coupleB.y) * 0.5));
                     // A child is of its parents' people (the mother's, else the father's), not of the
                     // village's: a province that changed hands keeps bearing children of its own race.
                     const mother = coupleA.gender === 'f' ? coupleA : coupleB.gender === 'f' ? coupleB : coupleA;
+                    // Born at the mother's door, or the town hall's: not halfway to a father at sea or at war.
+                    const nest = v.buildings.find((b) => b.id === mother.homeBuildingId && b.constructed) || v.getTownHall?.() || null;
+                    const { x: cx, y: cy } = nest ? buildingDoorPoint(nest) : { x: v.centerX + 0.5, y: v.centerY + 1.5 };
                     const child = this._registerEntity(new Entity(mother.race, cx, cy, v.id));
                     if (!child) continue;
                     v.resources.food = Math.max(0, v.resources.food - 4);
@@ -2800,7 +2806,7 @@ export class AISystem {
                         gravity: -18,
                     });
                     this.world.logEvent('village', 'event.birth', `${child.name} (${coupleA.name} & ${coupleB.name})`);
-                    this.crowdReact(cx, cy, 3.5, 'cheer', { villageId: v.id, emote: 'heart', chance: 0.7 });
+                    this.crowdReact(cx, cy, 3, 'cheer', { villageId: v.id, emote: 'heart', chance: 0.35 });
                 }
             }
         }
@@ -2957,7 +2963,7 @@ export class AISystem {
                 if (!canSail || v.population < 12) continue;
                 // civ-intel T6: the would-be founder first, then the least loyal and most restless.
                 const colonists = topBy(this.entities
-                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null), colonistScore, 10);
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null && e.campaignId == null), colonistScore, 10);
                 if (colonists.length < 10) continue;
                 v.resources.wood = Math.max(0, v.resources.wood - 10);
                 v.resources.food = Math.max(0, v.resources.food - 12);
@@ -2973,7 +2979,7 @@ export class AISystem {
             } else if (!crossesSea) {
                 // Overland Pioneer Convoy (4-5 citizens march overland to settle empty forests/plains!)
                 const pioneers = topBy(this.entities
-                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null), colonistScore, 5);
+                    .filter((e) => e.isAlive() && e.villageId === v.id && e.role !== 'leader' && !e.isChild?.() && e.onVesselId == null && e.campaignId == null), colonistScore, 5);
                 if (pioneers.length < 4) continue;
                 const colony = this._settleExpedition({ passengers: pioneers.map((c) => c.id), targetLand: target }, v);
                 // Convoy supplies are only spent once the colony actually exists
@@ -3165,6 +3171,7 @@ export class AISystem {
             if (!e || !e.isAlive()) continue;
             e.onVesselId = null;
             e.villageId = colony.id;
+            e.campaignId = null;
             // Colonists leave their old house (and job) behind in the home village.
             e.homeBuildingId = null;
             e.workBuildingId = null;
@@ -3412,7 +3419,7 @@ export class AISystem {
                 payer.treasury = (payer.treasury || 0) - fromTreasury;
                 fromStock -= fromTreasury;
             }
-            payer.resources[k] -= fromStock;
+            payer.resources[k] = Math.max(0, payer.resources[k] - fromStock);
             payee.resources[k] = (payee.resources[k] || 0) + n;
         }
     }
@@ -3877,6 +3884,38 @@ export class AISystem {
             }
         }
         return best;
+    }
+
+    /**
+     * A couple split between two towns (a colony, a garrison, an emigrant) lives together again: one of
+     * them moves to the smaller town, when both are of one kingdom, near enough to walk and it has
+     * room. Where that cannot be, the marriage ends and both may marry again.
+     */
+    _reuniteCouple(a, b) {
+        if (a.villageId === b.villageId || a.villageId === null || b.villageId === null) return;
+        if (a.campaignId != null || b.campaignId != null || a.onVesselId != null || b.onVesselId != null) return; // wait for them to come home
+        const va = this.villageMap.get(a.villageId);
+        const vb = this.villageMap.get(b.villageId);
+        if (!va || !vb) return;
+        const movers = va.population >= vb.population ? [a, b] : [b, a];
+        const mover = movers.find((e) => {
+            const to = e === a ? vb : va;
+            return e.role !== 'leader' && to.population < to.maxPop;
+        });
+        if (mover && va.kingdomId === vb.kingdomId && this._bordersTouchOrNear(va, vb, 40)) {
+            mover.villageId = (mover === a ? vb : va).id;
+            mover.homeBuildingId = null;
+            mover.workBuildingId = null;
+            mover.corralId = null;
+            mover.state = 'idle';
+            mover.target = null;
+            mover.path = [];
+            return;
+        }
+        for (const e of [a, b]) {
+            e.spouseId = null;
+            e.spouseName = null;
+        }
     }
 
     /** Returns true if villages A and B share adjacent borders or sit within `maxDist` tiles on the same landmass. */

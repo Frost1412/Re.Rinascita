@@ -849,6 +849,9 @@ export class Village {
             (this.race === 'human' || this.race === 'dwarf') ? (this.population >= 22 ? 2 : (this.population >= 6 ? 1 : 0)) :
             (this.population >= 10 ? 1 : 0); // Elf forest sanctuary corral
         const hunterPosts = this.countBuildings(BuildingType.HUNTER_POST);
+        if (!desired && this.activeDecree === 'maritime_venture' && harbors < 1 && this._hasCoastTile(world) && canBuildNow(BuildingType.HARBOR)) {
+            desired = BuildingType.HARBOR; // the ruler has decreed a turn to the sea
+        }
         if (!desired) {
             if (this.techLevel === 1 && campfires < 1 && canBuildNow(BuildingType.CAMPFIRE)) {
                 desired = BuildingType.CAMPFIRE;
@@ -1705,10 +1708,11 @@ export class Village {
         }
         // Known Scout ore nodes (throttled when iron & gold are already abundant so workers don't hoard 3000 iron!)
         if (this.resources.iron < 110 || this.resources.gold < 70 || this.resources.crystal < 25) {
-            for (const n of this.knownNodes.slice(0, 4)) {
-                if (n.kind === 'gold' || n.kind === 'iron' || n.kind === 'crystal') {
-                    addJob('mine_ore', n.x + 0.5, n.y + 0.5, d === 'prepare_war' && n.kind === 'iron' ? 85 : 64, null, null, { resourceType: n.kind });
-                }
+            let nodes = 0;
+            for (const n of this.knownNodes) {
+                if (!ORE_KINDS.includes(n.kind) || world.getTile(n.x, n.y)?.resource !== n.kind) continue; // a threat, a shoal, or dug out
+                addJob('mine_ore', n.x + 0.5, n.y + 0.5, d === 'prepare_war' && n.kind === 'iron' ? 85 : 64, null, null, { resourceType: n.kind });
+                if (++nodes >= 4) break;
             }
         }
         // 5. Knowledge / Research sites
@@ -1740,6 +1744,15 @@ export class Village {
             addJob('heal', hd.x, hd.y, d === 'crisis_defense' ? 88 : 44, healBld.id);
         }
 
+        // A job somebody is still working at stays theirs when the board is rebuilt.
+        if (sim) {
+            const held = new Map();
+            for (const j of this.taskBoard || []) {
+                const w = j.assigneeId != null ? sim.getEntity(j.assigneeId) : null;
+                if (w?.isAlive() && w.villageId === this.id && w.target && Math.hypot(w.target.x - j.x, w.target.y - j.y) < 1.5) held.set(`${j.kind}:${j.x},${j.y}`, w.id);
+            }
+            for (const j of jobs) j.assigneeId = held.get(`${j.kind}:${j.x},${j.y}`) ?? j.assigneeId ?? null;
+        }
         jobs.sort((a, b) => b.priority - a.priority);
         this.taskBoard = jobs.length > 24 ? jobs.slice(0, 24) : jobs;
     }
