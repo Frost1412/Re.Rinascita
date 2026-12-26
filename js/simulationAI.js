@@ -1150,6 +1150,7 @@ export class AISystem {
                     const ts = this.world.tileSize;
                     const wx = e.x * ts;
                     const wy = e.y * ts;
+                    this.vfx.spawnDeath?.(wx, wy, e.race, e.role === 'leader', !!e.raceDef?.isCivilized, !!this.world.laws.bloodEffects);
                     if (this.world.laws.bloodEffects) {
                         const bc =
                             e.race === RaceId.ORC ? '#7a1c24' :
@@ -1567,7 +1568,12 @@ export class AISystem {
                 });
 
                 // Mandatory Town Hall demolition: city cannot be captured while its Town Hall still stands!
-                const canCapture = attackersInCore > 0 && hallDown;
+                let canCapture = attackersInCore > 0 && hallDown;
+                // A people's last town capitulates instead of falling (diplomacy.js _capitulate).
+                if (canCapture && leadCaptor && leadCaptor.id !== v.id && this._lastOfRace(v)) {
+                    this._capitulate(v, leadCaptor);
+                    canCapture = false;
+                }
 
                 if (canCapture && leadCaptor && leadCaptor.id !== v.id) {
                     v.capturingKingdomId = leadCaptor.kingdomId;

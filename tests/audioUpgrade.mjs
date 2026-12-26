@@ -1,21 +1,16 @@
 // Audio upgrade (js/audio.js, js/audioMusic.js, js/audioAmbience.js): positional mix, voice budget,
-// world-event cues, music mood / sequencer, ambience beds, bus levels and the headless no-op contract.
-// Registered from runTests.mjs.
+// world-event cues, ambience beds, bus levels and the headless no-op contract (the score has its own
+// suite: musicComposer.mjs). Registered from runTests.mjs.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { AudioEngine, spatialMix, VoiceBudget, PRIORITY, EVENT_CUES, DEFAULT_VOLUMES } from '../js/audio.js';
-import { MOODS, MOOD_HOLD, pickMood, planStep, stepDuration } from '../js/audioMusic.js';
+import {
+    AudioEngine, spatialMix, VoiceBudget, PRIORITY, EVENT_CUES, DEFAULT_VOLUMES, SFX_ROUTE, FANFARE_SFX, TUNE_WINDOW_MS, TUNE_TAKEOVER_MS,
+} from '../js/audio.js';
 import { sampleView, bedTargets } from '../js/audioAmbience.js';
 import { World } from '../js/world.js';
 import { TileType } from '../js/config.js';
 
 const VIEW = { x: 500, y: 300, halfW: 400, halfH: 225, zoom: 1.1, tileSize: 16 };
-
-/** Deterministic [0, 1) generator for the sequencer. */
-function lcg(seed = 7) {
-    let s = seed >>> 0;
-    return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
-}
 
 export default function register(test) {
     test('Audio spatialMix: centred is loud, edges pan, far off-screen fades out, floor holds', () => {
@@ -89,6 +84,75 @@ export default function register(test) {
         assert.equal(new AudioEngine().onWorldEvent({ textKey: 'event.age', x: 3, y: 3 }), true);
     });
 
+    test('Audio tune arbiter: a fixed-key fanfare SFX and a music stinger never share a moment', () => {
+        // minimal Web Audio stand-in for _sfx (the SFX bank is stubbed)
+        const sources = [];
+        const param = (v) => ({ value: v, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {} });
+        const node = (x = {}) => ({ connect: (n) => n, disconnect() {}, ...x });
+        const ctx = {
+            state: 'running', currentTime: 0, sampleRate: 48000,
+            createGain: () => node({ gain: param(1) }),
+            createStereoPanner: () => node({ pan: param(0) }),
+            createBuffer: (ch, length, sr) => ({ length, sampleRate: sr, duration: length / sr }),
+            createBufferSource: () => {
+                const s = node({ playbackRate: param(1), stopped: false, start() {}, stop() { this.stopped = true; } });
+                sources.push(s);
+                return s;
+            },
+        };
+        const a = new AudioEngine();
+        Object.assign(a, { ctx, muted: false });
+        for (const k of ['masterGain', 'sfxBus', 'ambBus', 'musicBus', 'reverbSend']) a[k] = ctx.createGain();
+        a.sfx.ready = () => true;
+        a.sfx.pick = () => ctx.createBuffer(1, 32, 32000);
+        const reset = () => {
+            a._tune = { at: -Infinity, by: null, src: null, voice: null };
+            a._lastPlay.clear();
+        };
+        for (const id of FANFARE_SFX) assert.ok(SFX_ROUTE[id], `${id} is an SFX route`);
+        assert.ok(TUNE_TAKEOVER_MS < TUNE_WINDOW_MS && TUNE_WINDOW_MS <= 300);
+
+        // stinger first: a fanfare in the window is dropped, plain SFX are not
+        reset();
+        assert.equal(a.claimTuneForStinger(), true);
+        assert.equal(a._sfx('peace'), false);
+        assert.equal(a._sfx('coins'), true);
+        // the same through onWorldEvent: the score's stinger for a new tech tier, then the tech fanfare cue
+        reset();
+        a.setListener(VIEW);
+        a.music.onWorldEvent = () => a.claimTuneForStinger();
+        const n = sources.length;
+        assert.equal(a.onWorldEvent({ textKey: 'event.tech', x: 30, y: 18 }), true, 'the cue is attempted');
+        assert.equal(sources.length, n, 'and yields to the stinger');
+        a.music.onWorldEvent = () => false; // no stinger (far away, rate-limited): the fanfare plays
+        reset();
+        a.onWorldEvent({ textKey: 'event.tech', x: 30, y: 18 });
+        assert.equal(sources.length, n + 1);
+
+        // fanfare first in the same breath (sim: play, then log): the stinger takes over, the fanfare stops
+        reset();
+        assert.equal(a._sfx('village'), true);
+        const fan = sources[sources.length - 1];
+        assert.equal(a.claimTuneForStinger(), true);
+        assert.ok(fan.stopped);
+        // fanfare already heard: the stinger is refused, the fanfare plays on
+        reset();
+        a._sfx('funeral');
+        const heard = sources[sources.length - 1];
+        a._tune.at -= TUNE_TAKEOVER_MS + 50;
+        assert.equal(a.claimTuneForStinger(), false);
+        assert.ok(!heard.stopped);
+        // after the window, either may play again
+        a._tune.at -= TUNE_WINDOW_MS;
+        assert.equal(a.claimTuneForStinger(), true);
+        // a fanfare nobody hears (SFX slider at zero) does not take the moment
+        reset();
+        a.setVolume('sfx', 0);
+        a._sfx('peace');
+        assert.equal(a._tune.by, null);
+        a.setVolume('sfx', DEFAULT_VOLUMES.sfx);
+    });
+
     test('Audio World.logEvent feeds onEvent and survives a throwing hook', () => {
         const w = new World(16, 16, 16);
         const seen = [];
@@ -100,63 +164,6 @@ export default function register(test) {
         assert.doesNotThrow(() => w.logEvent('war', 'event.war', 'y'));
         assert.deepEqual(seen, ['event.tech']);
         assert.equal(w.majorEvents.length, 2, 'both events logged');
-    });
-
-    test('Audio pickMood: war enters fast, leaves slowly; night/calm hold before switching', () => {
-        assert.equal(pickMood({ war: false, night: false }, 'calm', 0), 'calm');
-        assert.equal(pickMood({ war: true }, 'calm', MOOD_HOLD.toWar - 0.1), 'calm');
-        assert.equal(pickMood({ war: true }, 'calm', MOOD_HOLD.toWar), 'war');
-        assert.equal(pickMood({ war: false }, 'war', MOOD_HOLD.fromWar - 0.1), 'war', 'war lingers');
-        assert.equal(pickMood({ war: false }, 'war', MOOD_HOLD.fromWar), 'calm');
-        assert.equal(pickMood({ night: true }, 'calm', MOOD_HOLD.other - 0.1), 'calm');
-        assert.equal(pickMood({ night: true }, 'calm', MOOD_HOLD.other), 'night');
-        assert.equal(pickMood({ war: true, night: true }, 'night', 99), 'war', 'war outranks night');
-        assert.ok(MOOD_HOLD.toWar < MOOD_HOLD.other && MOOD_HOLD.other < MOOD_HOLD.fromWar);
-    });
-
-    test('Audio planStep: 32-step loop of 4 chords, bass/chord on bars, melody stays on the scale', () => {
-        for (const mood of Object.keys(MOODS)) {
-            const m = MOODS[mood];
-            const rnd = lcg(3);
-            const mel = { idx: 2, hold: 0 };
-            let chords = 0;
-            let leads = 0;
-            for (let step = 0; step < 64; step++) {
-                const out = planStep(mood, step, rnd, mel);
-                for (const v of out) {
-                    if (v.kind === 'chord') {
-                        chords++;
-                        assert.equal(step % 8, 0, `${mood}: chords on bar lines`);
-                        assert.deepEqual(v.notes, m.chords[(step % 32) / 8].notes);
-                    }
-                    if (v.kind === 'lead') {
-                        leads++;
-                        assert.ok(m.scale.includes(v.f), `${mood}: lead on the scale`);
-                        assert.ok((step % 32) < 30, `${mood}: phrase end rests`);
-                    }
-                    if (v.kind === 'bass' || v.kind === 'tom') assert.ok(v.f > 20 && v.f < 400, `${mood} low voice ${v.f}`);
-                }
-                assert.ok(mel.idx >= 0 && mel.idx < m.scale.length);
-            }
-            assert.equal(chords, 8, `${mood}: one chord per bar over 8 bars`);
-            assert.ok(leads > 0, `${mood}: the melody plays`);
-            assert.ok(planStep(mood, 0, lcg(1)).some((v) => v.kind === 'kick'), `${mood}: downbeat kick`);
-        }
-        // war adds brass on the bar and a tom fill at the end of the loop
-        assert.ok(planStep('war', 0, lcg(1)).some((v) => v.kind === 'brass'));
-        assert.ok(planStep('war', 29, lcg(1)).some((v) => v.kind === 'tom'));
-        assert.ok(!planStep('calm', 29, lcg(1)).some((v) => v.kind === 'tom'));
-    });
-
-    test('Audio stepDuration: swing lengthens even eighths, a pair is two straight eighths', () => {
-        for (const mood of Object.keys(MOODS)) {
-            const eighth = 30 / MOODS[mood].bpm;
-            const pair = stepDuration(mood, 0) + stepDuration(mood, 1);
-            assert.ok(Math.abs(pair - 2 * eighth) < 1e-9, `${mood} pair`);
-            if (MOODS[mood].swing > 0) assert.ok(stepDuration(mood, 0) > stepDuration(mood, 1), `${mood} swings`);
-            else assert.equal(stepDuration(mood, 0), stepDuration(mood, 1));
-        }
-        assert.ok(stepDuration('war', 0) < stepDuration('night', 0), 'war is faster than night');
     });
 
     test('Audio ambience: view sample and bed levels follow terrain, night and zoom', () => {

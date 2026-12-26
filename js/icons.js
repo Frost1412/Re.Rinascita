@@ -402,6 +402,7 @@ export const EVENT_ICON_GROUPS = Object.freeze({
     'event.peaceTribute': 'event_peace',
     'event.peaceTributeYearly': 'event_peace',
     'event.peaceCession': 'map_realms',
+    'event.capitulation': 'event_peace',
     'event.feudEnded': 'event_diplomacy',
     'event.crisisPact': 'event_diplomacy',
     'event.confederation': 'event_diplomacy',

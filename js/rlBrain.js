@@ -68,6 +68,29 @@ export function encodeState({ hp, hunger, threat, urgency, decreeFit }) {
     return (((hp * 3 + hunger) * 4 + threat) * 3 + urgency) * 2 + decreeFit;
 }
 
+/** Inverse of encodeState: 0..215 → { hp, hunger, threat, urgency, decreeFit }. */
+export function decodeState(s) {
+    let r = Math.max(0, Math.min(N_STATES - 1, s | 0));
+    const decreeFit = r % 2;
+    r = (r - decreeFit) / 2;
+    const urgency = r % 3;
+    r = (r - urgency) / 3;
+    const threat = r % 4;
+    r = (r - threat) / 4;
+    const hunger = r % 3;
+    return { hp: (r - hunger) / 3, hunger, threat, urgency, decreeFit };
+}
+
+/**
+ * A state in which nothing visible was wrong when the citizen chose: no threat in sight, not badly
+ * hurt, not starving. A death after such a choice is not the choice's fault (an arrow from beyond
+ * sight, a plague, a raid on a quiet field), so it teaches no blood lesson.
+ */
+export function isQuietState(s) {
+    const d = decodeState(s);
+    return d.threat === 0 && d.hp < 2 && d.hunger < 2;
+}
+
 /** Era from which a citizen may refuse a decree that clashes with its personality (spec §4, T5–T6). */
 export const RL_FREE_WILL_ERA = 5;
 /**
@@ -163,7 +186,16 @@ export function getActionMask(c, out) {
     return out;
 }
 
-/** Instinct: the priors a body has before any learning (hunger → eat, overwhelming foe → run). */
+/**
+ * Hunger from which a meal is worth the trip: one portion takes 55 hunger off, so eating earlier
+ * throws part of it away (and the walk to the table with it).
+ */
+export const MEAL_HUNGER = 50;
+
+/**
+ * Instinct: the priors a body has before any learning (hunger → eat, overwhelming foe → run). With
+ * nothing to eat at hand or in the pantry (`c.noFood`), hunger drives foraging instead of a meal.
+ */
 export function computeBiologicalBias(c, a) {
     const threat = c.threat | 0;
     let b = 0;
@@ -172,13 +204,13 @@ export function computeBiologicalBias(c, a) {
             b = 0.2 + (c.urgency === 1 ? 0.2 : 0);
             break;
         case MacroAction.FORAGE_SAFE:
-            b = c.urgency === 1 ? 0.2 : 0.1;
+            b = (c.urgency === 1 ? 0.2 : 0.1) + (c.noFood && c.hunger > 35 ? (c.hunger > 75 ? 1.1 : 0.5) : 0);
             break;
         case MacroAction.BUILD_INFRA:
             b = 0.1;
             break;
         case MacroAction.REST_RECOVER:
-            b = (c.hunger > 75 ? 1.0 : c.hunger > 35 ? 0.3 : 0) + (c.hpRatio < 0.3 ? 0.8 : 0);
+            b = (c.noFood ? 0 : c.hunger > 75 ? 1.0 : c.hunger >= MEAL_HUNGER ? 0.3 : 0) + (c.hpRatio < 0.3 ? 0.8 : 0);
             break;
         case MacroAction.FLEE_TO_SHELTER:
             b = threat === 3 ? 1.0 : threat === 2 && c.hpRatio < 0.5 ? 0.6 : 0;
@@ -356,9 +388,16 @@ export function inheritVillageCulture(target, source, era) {
     target.avgMastery = visited / N_CELLS;
 }
 
-/** Death at era >= 2 after a decision: the village learns to fear that (state, action). */
+/**
+ * Death at era >= 2 after a decision taken in a telling state (a threat in sight, badly hurt or
+ * starving; see isQuietState): the village learns to fear that (state, action). A death after a
+ * choice made in a quiet state teaches nothing: before this filter such deaths wrote −4.5 into the
+ * busiest cells (follow the decree / forage with nothing in sight), and villages learned to shun
+ * their everyday work.
+ */
 export function applyBloodLesson(culture, s, a, era) {
     if (!culture || era < 2 || !(s >= 0 && s < N_STATES) || !(a >= 0 && a < N_ACTIONS)) return false;
+    if (isQuietState(s)) return false;
     const k = s * N_ACTIONS + a;
     const before = culture.qTable[k];
     const after = clamp(before + RL_BLOOD_LESSON, -CULTURE_CLAMP, CULTURE_CLAMP);

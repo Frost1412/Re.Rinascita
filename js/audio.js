@@ -6,10 +6,13 @@
  *           music ─┤
  *    reverb return ┘   (convolver fed by per-voice sends; impulse generated, no asset)
  *
+ * - SFX are sound-designed samples: js/sfxBank.js renders every cue (layered modal / formant /
+ *   physical-model synthesis, 2-6 variants each) with js/audioDsp.js; js/sfxCache.js warms them into
+ *   AudioBuffers in a Worker once the context exists. Each play picks a fresh variant at a slightly
+ *   random playback rate, so repeats never sound mechanical.
  * - Spatial SFX: `audio.at(wx, wy).playHit()` pans and attenuates a sound by its place relative to the
  *   camera (setListener), and culls it when far off-screen. Sounds without a position stay centred.
- * - Voice budget with priorities, per-voice pitch jitter, click-free envelopes, all sequences scheduled
- *   on the audio clock (no setTimeout chains).
+ * - Voice budget with priorities (SFX_ROUTE: rate limit, priority and reverb send per cue).
  * - Event director: World.logEvent → onWorldEvent → a cue for big moments (new age, tech tier,
  *   coronation, rebellion…), only for events that have no direct sound call.
  * - Adaptive music (audioMusic.js) and living ambience beds (audioAmbience.js).
@@ -17,8 +20,10 @@
  * - The context is suspended while the tab is hidden.
  */
 
-import { MusicDirector } from './audioMusic.js?v=1.1';
+import { MusicDirector } from './audioMusic.js?v=2.0';
 import { AmbienceBeds, sampleView, bedTargets } from './audioAmbience.js?v=1.1';
+import { SFX_CUES } from './sfxBank.js';
+import { SfxCache } from './sfxCache.js';
 
 const SFX_MUTE_KEY = 're_rinascita_muted';
 const BGM_MUTE_KEY = 're_rinascita_bgm_muted';
@@ -79,6 +84,22 @@ export class VoiceBudget {
  * every logEvent site), so nothing plays twice. global: heard everywhere, unpanned; floor: minimum
  * gain when off-screen.
  */
+/**
+ * SFX that are tunes in a fixed key (SFX_ROUTE keys). One of these and a music stinger (a phrase in the
+ * score's key) at the same moment would clash, so the AudioEngine tune arbiter lets only one play:
+ * - a stinger first: a fanfare within TUNE_WINDOW_MS is skipped;
+ * - a fanfare first, a stinger within TUNE_TAKEOVER_MS (the same call stack: the sim plays the
+ *   fanfare and logs the event in one go, before the fanfare has made a sound): the fanfare is
+ *   stopped and the stinger plays, since it is in key with the music and ducks it;
+ * - a fanfare first, a stinger later in the window: the fanfare is already heard, the stinger is
+ *   skipped (cutting a sound the player has started to hear would be worse than either).
+ * A fanfare or stinger that cannot be heard (its bus at zero) never takes the moment.
+ */
+export const FANFARE_SFX = new Set(['era', 'techUp', 'coronation', 'peace', 'funeral', 'village', 'warhorn']);
+export const TUNE_WINDOW_MS = 300;
+export const TUNE_TAKEOVER_MS = 40;
+const AUDIBLE_BUS = 0.02;
+
 export const EVENT_CUES = Object.freeze({
     'event.age': { cue: 'playEraAscension', global: true },
     'event.seasonCycle': { cue: 'playSeasonShift', global: true },
@@ -140,10 +161,12 @@ export class AudioEngine {
 
         this.view = null; // listener: { x, y, halfW, halfH, zoom, tileSize }
         this.budget = new VoiceBudget(28);
+        this.sfx = new SfxCache(); // rendered SFX samples (warmed in a Worker once unlocked)
         this.music = new MusicDirector(this);
         this.ambience = new AmbienceBeds(this);
 
         this._lastPlay = new Map();
+        this._tune = { at: -Infinity, by: null, src: null, voice: null }; // last tune (FANFARE_SFX)
         this._pos = null;
         this._posBuf = { x: 0, y: 0, opts: null, t: 0 };
         this._voice = null;
@@ -226,6 +249,7 @@ export class AudioEngine {
             ret.connect(this.sfxBus);
 
             this._applyGains(true);
+            this.sfx.start(ctx);
 
             if (typeof document !== 'undefined') {
                 document.addEventListener('visibilitychange', () => this._onVisibility());
@@ -385,8 +409,10 @@ export class AudioEngine {
 
     /** Plays the cue of a world event (World.logEvent hook). Returns true when a cue was attempted. */
     onWorldEvent(entry) {
+        this.music.onWorldEvent(entry, this.view); // score: scene pulses + stingers (music bus)
         const c = entry ? EVENT_CUES[entry.textKey] : null;
         if (!c || typeof this[c.cue] !== 'function') return false;
+        // a fanfare cue right after a stinger for this moment is dropped by the tune arbiter (_sfx)
         if (!c.global && Number.isFinite(entry.x) && Number.isFinite(entry.y)) {
             this.atTile(entry.x, entry.y, c.floor ? { floor: c.floor } : null);
         } else if (!c.global) {
@@ -401,9 +427,10 @@ export class AudioEngine {
     // =========================================================================
     /**
      * Gate for every SFX: mute, unlocked context, per-key rate limit, spatial cull, voice budget.
-     * On success sets up this._voice (gain + pan + reverb send) that _tone / _noise connect to.
+     * On success sets up this._voice (gain + pan + reverb send) that the sample source connects to.
+     * dur: how long the voice holds a budget slot (seconds; default opts.dur or 0.5).
      */
-    _canPlay(key, minGapMs = 60, opts = {}) {
+    _canPlay(key, minGapMs = 60, opts = {}, dur = 0) {
         const pos = this._pos;
         this._pos = null;
         const isAmb = opts.bus === 'ambience';
@@ -421,7 +448,7 @@ export class AudioEngine {
             if (mix.gain < 0.03) return false; // far off-screen: don't spend a voice (nor the rate slot)
         }
         const priority = opts.priority ?? PRIORITY.NORMAL;
-        if (!this.budget.admit(this.ctx.currentTime, opts.dur ?? 0.5, priority)) return false;
+        if (!this.budget.admit(this.ctx.currentTime, dur || opts.dur || 0.5, priority)) return false;
         this._lastPlay.set(key, now);
 
         const ctx = this.ctx;
@@ -444,6 +471,68 @@ export class AudioEngine {
         this._voice = g;
         this._voiceBus = bus;
         this._jitter = opts.ui ? 1 : 0.96 + Math.random() * 0.08;
+        return true;
+    }
+
+    /**
+     * Plays a cue of the SFX bank (js/sfxBank.js) through the voice chain: a random rendered variant
+     * (never the last one twice), a small random playback-rate offset per category, spatial gain and
+     * pan, reverb send and voice budget. route: a SFX_ROUTE key (rate limit, priority, send); gain
+     * scales the voice. Returns true when it plays.
+     */
+    _sfx(id, route = id, gain = 1) {
+        const r = SFX_ROUTE[route];
+        if (!r || !this.ctx || this.muted || this.ctx.state !== 'running') {
+            this._pos = null;
+            return false;
+        }
+        if (!this.sfx.ready(id)) {
+            // not rendered yet (first seconds after unlock): ask the worker for it, skip this one
+            this._pos = null;
+            this.sfx.want(id);
+            return false;
+        }
+        const info = SFX_CUES[id];
+        const fanfare = FANFARE_SFX.has(route);
+        if (fanfare && this._tune.by === 'stinger' && nowMs() - this._tune.at < TUNE_WINDOW_MS) {
+            this._pos = null; // the score's stinger carries this moment
+            return false;
+        }
+        if (!this._canPlay(route, r.gap, r, info.dur)) return false;
+        const buf = this.sfx.pick(id);
+        if (!buf) {
+            this._voice.disconnect();
+            return false;
+        }
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        const pv = r.ui ? 0 : info.pitchVar;
+        if (pv > 0) src.playbackRate.value = 1 + (Math.random() * 2 - 1) * pv;
+        this._voice.gain.value *= info.mix * gain; // buffers are normalised hot; mix sets the in-game level
+        src.connect(this._voice);
+        src.start(this.ctx.currentTime);
+        if (fanfare && this.busGains().sfx >= AUDIBLE_BUS) this._tune = { at: nowMs(), by: 'sfx', src, voice: this._voice };
+        return true;
+    }
+
+    /**
+     * Tune arbiter (see FANFARE_SFX), asked by the music director right before a stinger plays.
+     * Returns false when a fanfare already heard owns this moment; stops a fanfare started in the
+     * same breath (not audible yet) and returns true otherwise, recording the stinger.
+     */
+    claimTuneForStinger() {
+        const t = nowMs();
+        const last = this._tune;
+        if (last.by === 'sfx' && t - last.at < TUNE_WINDOW_MS) {
+            if (t - last.at > TUNE_TAKEOVER_MS) return false;
+            try {
+                last.src.stop();
+                last.voice.disconnect();
+            } catch {
+                // already ended
+            }
+        }
+        this._tune = { at: t, by: 'stinger', src: null, voice: null };
         return true;
     }
 
@@ -498,7 +587,10 @@ export class AudioEngine {
         return buf;
     }
 
-    /** Oscillator voice with a click-free envelope, `delay` seconds from now, into the current voice. */
+    /**
+     * Oscillator voice with a click-free envelope into the current voice. The SFX themselves are
+     * rendered samples now; this and _noise / _sweep stay for modules that build sounds live.
+     */
     _tone(f0, f1, dur, type = 'triangle', vol = 0.2, delay = 0) {
         const ctx = this.ctx;
         const dest = this._voice;
@@ -566,79 +658,45 @@ export class AudioEngine {
         src.stop(t + dur + 0.02);
     }
 
-    /** Arpeggio of pitched notes, `gap` seconds apart. */
-    _arp(notes, gap, dur, type, vol) {
-        notes.forEach((n, i) => this._tone(n, n * 1.003, dur, type, vol, i * gap));
-    }
-
-    // Back-compat names used by older code paths.
-    _playTone(f0, f1, dur, type, vol) {
-        this._tone(f0, f1, dur, type, vol);
-    }
-
-    _playNoise(dur, freq, type, vol) {
-        this._noise(dur, freq, type, vol);
-    }
-
     // =========================================================================
     // UI
     // =========================================================================
     playClick() {
-        if (!this._canPlay('click', 35, { priority: PRIORITY.EVENT, ui: true, dur: 0.07 })) return;
-        this._tone(620, 820, 0.05, 'square', 0.07);
-        this._tone(1240, 1240, 0.025, 'sine', 0.03);
+        this._sfx('click');
     }
 
     playTabChime(domain = 'realms') {
-        if (!this._canPlay('tab', 80, { priority: PRIORITY.EVENT, ui: true, dur: 0.15 })) return;
-        const base =
-            domain === 'genesis' ? 523.25 :
-            domain === 'flora' ? 587.33 :
-            domain === 'fauna' ? 493.88 :
-            domain === 'myths' ? 392.0 :
-            domain === 'cataclysm' ? 220.0 : 659.25;
-        this._tone(base, base * 1.25, 0.11, domain === 'cataclysm' ? 'sawtooth' : 'triangle', 0.05);
-        this._tone(base * 2, base * 2, 0.08, 'sine', 0.02, 0.03);
+        this._sfx(TAB_DOMAINS.has(domain) ? `tab.${domain}` : 'tab.realms', 'tab');
     }
 
     playRerollDice() {
-        if (!this._canPlay('dice', 180, { priority: PRIORITY.EVENT, ui: true, dur: 0.25 })) return;
-        for (let i = 0; i < 4; i++) this._noise(0.025, 1600 + Math.random() * 900, 'bandpass', 0.07, i * 0.042, 3);
+        this._sfx('dice');
     }
 
     playPresetSelect() {
-        if (!this._canPlay('preset', 120, { priority: PRIORITY.EVENT, ui: true, dur: 0.2 })) return;
-        this._tone(196, 294, 0.16, 'triangle', 0.06);
-        this._tone(392, 392, 0.12, 'sine', 0.025, 0.05);
+        this._sfx('preset');
     }
 
     playSaveChime() {
-        if (!this._canPlay('save', 200, { priority: PRIORITY.EVENT, ui: true, dur: 0.35, reverb: 0.2 })) return;
-        this._tone(523.25, 783.99, 0.18, 'sine', 0.06);
-        this._tone(783.99, 1046.5, 0.2, 'sine', 0.05, 0.085);
+        this._sfx('save');
     }
 
     playLoadWhoosh() {
-        if (!this._canPlay('load', 200, { priority: PRIORITY.EVENT, ui: true, dur: 0.3, reverb: 0.2 })) return;
-        this._sweep(0.3, 300, 1800, 'bandpass', 0.08);
-        this._tone(220, 523.25, 0.24, 'triangle', 0.05);
+        this._sfx('load');
     }
 
     // =========================================================================
     // Tools & god powers
     // =========================================================================
     playPaint() {
-        if (!this._canPlay('paint', 75, { dur: 0.08 })) return;
-        this._tone(210 + Math.random() * 50, 125, 0.07, 'triangle', 0.14);
-        this._noise(0.05, 700, 'lowpass', 0.05);
+        this._sfx('paint');
     }
 
     /** Creature voice for a spawned race (delegates; each call carries its own rate limit). */
     playSpawn(raceId) {
         const voice = CREATURE_VOICE[raceId];
         if (voice) return this[voice]();
-        if (!this._canPlay('spawn', 70, { dur: 0.1 })) return;
-        this._tone(360 + Math.random() * 90, 680, 0.095, 'sine', 0.18);
+        this._sfx('spawn');
     }
 
     playRain(isAcid = false) {
@@ -646,9 +704,7 @@ export class AudioEngine {
         const px = p?.x;
         const py = p?.y;
         const popts = p?.opts ?? null;
-        if (!this._canPlay('rain', 110, { dur: 0.3 })) return;
-        this._noise(0.28, isAcid ? 1800 : 1300, 'bandpass', 0.16, 0, 0.7);
-        this._noise(0.2, 5200, 'highpass', 0.05, 0.04);
+        if (!this._sfx('rain')) return;
         if (isAcid) {
             if (p) this.at(px, py, popts); // the sizzle comes from the same place as the rain
             this.playAcidSizzle();
@@ -656,326 +712,205 @@ export class AudioEngine {
     }
 
     playFire() {
-        if (!this._canPlay('fire', 95, { dur: 0.2 })) return;
-        this._noise(0.18, 950, 'bandpass', 0.2, 0, 0.8);
-        this._noise(0.03, 3800, 'highpass', 0.08, 0.05);
+        this._sfx('fire');
     }
 
     playLightning() {
-        if (!this._canPlay('lightning', 140, { dur: 1.2, reverb: 0.45, priority: PRIORITY.EVENT })) return;
-        this._noise(0.09, 4200, 'highpass', 0.4); // crack
-        this._noise(0.5, 2200, 'highpass', 0.22, 0.02);
-        this._tone(165, 38, 0.42, 'sawtooth', 0.18);
-        this._noise(1.1, 140, 'lowpass', 0.32, 0.08); // rolling thunder
+        this._sfx('lightning');
     }
 
+    /** scale ~0.5..2: picks the small / medium / large render, then fine-tunes the level. */
     playExplosion(scale = 1.0) {
-        if (!this._canPlay('explosion', 120, { dur: 1.2, reverb: 0.35, priority: PRIORITY.EVENT })) return;
-        const dur = Math.min(1.1, 0.55 * scale);
-        this._noise(0.06, 3000, 'highpass', Math.min(0.3, 0.2 * scale)); // transient
-        this._noise(dur, 480, 'lowpass', Math.min(0.5, 0.36 * scale));
-        this._tone(120, 28, dur, 'sine', Math.min(0.5, 0.38 * scale));
-        this._noise(dur * 1.4, 160, 'lowpass', Math.min(0.3, 0.18 * scale), 0.08); // debris rumble
+        const s = Number.isFinite(scale) ? scale : 1;
+        const tier = s < 1 ? 's' : s < 1.45 ? 'm' : 'l';
+        const nominal = tier === 's' ? 0.8 : tier === 'm' ? 1.2 : 1.7;
+        this._sfx(`explosion.${tier}`, 'explosion', clamp(s / nominal, 0.6, 1.15));
     }
 
     playEarthquake() {
-        if (!this._canPlay('quake', 220, { dur: 1, reverb: 0.2 })) return;
-        this._noise(0.9, 150, 'lowpass', 0.42);
-        this._tone(58, 30, 0.85, 'triangle', 0.32);
-        for (let i = 0; i < 4; i++) this._noise(0.08, 600 + Math.random() * 500, 'bandpass', 0.07, 0.1 + i * 0.17, 2); // rocks
+        this._sfx('quake');
     }
 
     playHeal() {
-        if (!this._canPlay('heal', 140, { dur: 0.6, reverb: 0.4 })) return;
-        this._tone(523.25, 659.25, 0.2, 'sine', 0.16);
-        this._tone(783.99, 1046.5, 0.28, 'sine', 0.13, 0.06);
-        this._tone(1567.98, 1567.98, 0.3, 'sine', 0.04, 0.12);
+        this._sfx('heal');
     }
 
     playPlague() {
-        if (!this._canPlay('plague', 140, { dur: 0.4 })) return;
-        this._tone(280, 120, 0.3, 'sawtooth', 0.12);
-        this._tone(292, 128, 0.3, 'sawtooth', 0.08);
-        this._noise(0.25, 900, 'bandpass', 0.05, 0.05, 3);
+        this._sfx('plague');
     }
 
     playMeteorFall() {
-        if (!this._canPlay('meteor_fall', 500, { dur: 0.9, priority: PRIORITY.EVENT })) return;
-        this._tone(1120, 190, 0.8, 'sawtooth', 0.04);
-        this._sweep(0.85, 3000, 300, 'bandpass', 0.14);
+        this._sfx('meteor');
     }
 
     playAcidSizzle() {
-        if (!this._canPlay('acid', 220, { dur: 0.3 })) return;
-        this._noise(0.26, 3100, 'highpass', 0.06);
-        this._noise(0.18, 1500, 'bandpass', 0.04, 0.06, 6);
+        this._sfx('acid');
     }
 
     playSolarNova() {
-        if (!this._canPlay('nova', 1000, { dur: 2.2, reverb: 0.6, priority: PRIORITY.EVENT })) return;
-        this._tone(120, 860, 0.35, 'sine', 0.08);
-        this._sweep(0.4, 400, 6000, 'bandpass', 0.1);
-        this._noise(0.1, 3000, 'highpass', 0.3, 0.33);
-        this._tone(120, 24, 1.2, 'triangle', 0.22, 0.33);
-        this._noise(1.4, 320, 'lowpass', 0.3, 0.33);
-        this._noise(1.6, 110, 'lowpass', 0.2, 0.6);
+        this._sfx('nova');
     }
 
     playUfoHum() {
-        if (!this._canPlay('ufo', 1100, { dur: 0.8, reverb: 0.3 })) return;
-        this._tone(260, 380, 0.45, 'sine', 0.06);
-        this._tone(263, 383, 0.45, 'sine', 0.04);
-        this._tone(380, 240, 0.42, 'sine', 0.05, 0.22);
+        this._sfx('ufo');
     }
 
     playCrabzillaRoar() {
-        if (!this._canPlay('crabzilla', 1400, { dur: 0.9, reverb: 0.4, priority: PRIORITY.EVENT })) return;
-        this._tone(104, 42, 0.62, 'sawtooth', 0.12);
-        this._tone(156, 60, 0.55, 'square', 0.04);
-        this._noise(0.6, 360, 'lowpass', 0.14);
+        this._sfx('crabzilla');
     }
 
     playGolemStomp() {
-        if (!this._canPlay('golem', 500, { dur: 0.3 })) return;
-        this._tone(76, 30, 0.24, 'triangle', 0.12);
-        this._noise(0.15, 300, 'lowpass', 0.1);
+        this._sfx('golem');
     }
 
     playPhoenixRebirth() {
-        if (!this._canPlay('phoenix_rebirth', 1400, { dur: 0.9, reverb: 0.5, priority: PRIORITY.EVENT })) return;
-        this._sweep(0.6, 300, 2400, 'bandpass', 0.1);
-        this._tone(523.25, 1567.98, 0.6, 'triangle', 0.07);
-        this._arp([1046.5, 1318.5, 1567.98], 0.07, 0.3, 'sine', 0.035);
+        this._sfx('phoenixRebirth');
     }
 
     // =========================================================================
     // Creatures
     // =========================================================================
     playSheep() {
-        if (!this._canPlay('sheep', 650, { priority: PRIORITY.CHATTER, dur: 0.35 })) return;
-        // bleat: vibrato through quick pitch steps
-        this._tone(390, 440, 0.12, 'triangle', 0.1);
-        this._tone(430, 360, 0.2, 'triangle', 0.08, 0.1);
-        this._noise(0.25, 1200, 'bandpass', 0.02, 0, 4);
+        this._sfx('sheep');
     }
 
     playWolf() {
-        if (!this._canPlay('wolf', 900, { priority: PRIORITY.CHATTER, dur: 0.9, reverb: 0.35 })) return;
-        this._tone(320, 520, 0.35, 'sine', 0.07);
-        this._tone(520, 470, 0.5, 'sine', 0.06, 0.33);
+        this._sfx('wolf');
     }
 
     playDemon() {
-        if (!this._canPlay('demon', 800, { priority: PRIORITY.CHATTER, dur: 0.4, reverb: 0.3 })) return;
-        this._tone(120, 72, 0.28, 'sawtooth', 0.12);
-        this._tone(127, 70, 0.28, 'sawtooth', 0.06);
-        this._noise(0.18, 600, 'lowpass', 0.1);
+        this._sfx('demon');
     }
 
     playChicken() {
-        if (!this._canPlay('chicken', 850, { priority: PRIORITY.CHATTER, dur: 0.2 })) return;
-        this._tone(720, 980, 0.055, 'triangle', 0.05);
-        this._tone(680, 560, 0.06, 'triangle', 0.045, 0.085);
+        this._sfx('chicken');
     }
 
     playBear() {
-        if (!this._canPlay('bear', 1100, { priority: PRIORITY.CHATTER, dur: 0.4 })) return;
-        this._tone(105, 62, 0.34, 'sawtooth', 0.075);
-        this._noise(0.28, 320, 'lowpass', 0.08);
+        this._sfx('bear');
     }
 
     playDeer() {
-        if (!this._canPlay('deer', 1100, { priority: PRIORITY.CHATTER, dur: 0.2 })) return;
-        this._tone(540, 420, 0.18, 'sine', 0.055);
+        this._sfx('deer');
     }
 
     playBoar() {
-        if (!this._canPlay('boar', 950, { priority: PRIORITY.CHATTER, dur: 0.2 })) return;
-        this._tone(150, 95, 0.14, 'sawtooth', 0.065);
-        this._noise(0.11, 480, 'lowpass', 0.06);
+        this._sfx('boar');
     }
 
     playFox() {
-        if (!this._canPlay('fox', 1000, { priority: PRIORITY.CHATTER, dur: 0.1 })) return;
-        this._tone(880, 1280, 0.09, 'triangle', 0.055);
+        this._sfx('fox');
     }
 
     playPenguin() {
-        if (!this._canPlay('penguin', 950, { priority: PRIORITY.CHATTER, dur: 0.12 })) return;
-        this._tone(480, 620, 0.11, 'square', 0.035);
+        this._sfx('penguin');
     }
 
     playSlime() {
-        if (!this._canPlay('slime', 700, { priority: PRIORITY.CHATTER, dur: 0.12 })) return;
-        this._tone(220, 520, 0.11, 'sine', 0.07);
+        this._sfx('slime');
     }
 
     playDragon() {
-        if (!this._canPlay('dragon', 1400, { dur: 0.7, reverb: 0.4 })) return;
-        this._tone(110, 48, 0.55, 'sawtooth', 0.11);
-        this._tone(165, 70, 0.5, 'square', 0.03);
-        this._noise(0.52, 560, 'lowpass', 0.14);
+        this._sfx('dragon');
     }
 
     playPhoenix() {
-        if (!this._canPlay('phoenix', 1400, { dur: 0.4, reverb: 0.3 })) return;
-        this._tone(880, 1760, 0.28, 'sine', 0.065);
-        this._tone(1318, 1975, 0.34, 'triangle', 0.045);
+        this._sfx('phoenix');
     }
 
     playKraken() {
-        if (!this._canPlay('kraken', 1800, { dur: 0.8, reverb: 0.3 })) return;
-        this._tone(72, 34, 0.72, 'sawtooth', 0.1);
-        this._noise(0.65, 280, 'lowpass', 0.12);
+        this._sfx('kraken');
     }
 
     playMagicChime() {
-        if (!this._canPlay('chime', 1000, { dur: 0.4, reverb: 0.4 })) return;
-        this._tone(987.77, 1318.5, 0.18, 'sine', 0.05);
-        this._tone(1318.5, 1975.5, 0.24, 'sine', 0.04, 0.09);
+        this._sfx('magicChime');
     }
 
     // =========================================================================
     // Work, combat & civilisation
     // =========================================================================
     playHit() {
-        if (!this._canPlay('hit', 90, { priority: PRIORITY.CHATTER, dur: 0.08 })) return;
-        this._tone(160 + Math.random() * 40, 75, 0.06, 'square', 0.06);
-        this._noise(0.04, 900, 'lowpass', 0.07);
+        this._sfx('hit');
     }
 
     playSwordClash() {
-        if (!this._canPlay('sword', 110, { priority: PRIORITY.CHATTER, dur: 0.2 })) return;
-        const f = 1900 + Math.random() * 700;
-        this._tone(f, f * 0.97, 0.16, 'triangle', 0.035); // ring
-        this._tone(f * 1.48, f * 1.45, 0.1, 'sine', 0.02);
-        this._noise(0.04, 3200, 'highpass', 0.07);
-        this._noise(0.05, 700, 'lowpass', 0.04);
+        this._sfx('sword');
     }
 
+    /** Bow release, arrow flight and impact (callers place it at the target). */
     playBow() {
-        if (!this._canPlay('bow', 110, { priority: PRIORITY.CHATTER, dur: 0.2 })) return;
-        this._tone(190, 150, 0.08, 'triangle', 0.05); // string
-        this._sweep(0.16, 2600, 900, 'bandpass', 0.05, 0.02, 2); // arrow whoosh
+        this._sfx('bow');
     }
 
     playCannonFire() {
-        if (!this._canPlay('cannon', 260, { dur: 0.5, reverb: 0.3 })) return;
-        this._noise(0.05, 2600, 'highpass', 0.12);
-        this._tone(115, 34, 0.34, 'triangle', 0.12);
-        this._noise(0.38, 420, 'lowpass', 0.14);
+        this._sfx('cannon');
     }
 
     playPlasmaZap() {
-        if (!this._canPlay('plasma', 160, { priority: PRIORITY.CHATTER, dur: 0.16 })) return;
-        this._tone(1480, 260, 0.14, 'sawtooth', 0.04);
-        this._tone(2960, 520, 0.1, 'sine', 0.02);
+        this._sfx('plasma');
     }
 
     playPoisonHiss() {
-        if (!this._canPlay('poison', 420, { priority: PRIORITY.CHATTER, dur: 0.3 })) return;
-        this._noise(0.28, 2800, 'bandpass', 0.06);
-        this._tone(190, 140, 0.22, 'sawtooth', 0.03);
+        this._sfx('poison');
     }
 
     playFrostShatter() {
-        if (!this._canPlay('frost', 360, { priority: PRIORITY.CHATTER, dur: 0.25, reverb: 0.2 })) return;
-        for (let i = 0; i < 3; i++) this._tone(1760 + Math.random() * 900, 1500, 0.12, 'sine', 0.03, i * 0.03);
-        this._noise(0.14, 4200, 'highpass', 0.05);
+        this._sfx('frost');
     }
 
     playChop() {
-        if (!this._canPlay('chop', 420, { priority: PRIORITY.CHATTER, dur: 0.1 })) return;
-        this._tone(185, 95, 0.06, 'triangle', 0.06);
-        this._noise(0.05, 900, 'bandpass', 0.05, 0, 2);
+        this._sfx('chop');
     }
 
     playMine() {
-        if (!this._canPlay('mine', 480, { priority: PRIORITY.CHATTER, dur: 0.12 })) return;
-        this._tone(1420 + Math.random() * 240, 980, 0.07, 'sine', 0.04);
-        this._noise(0.03, 2400, 'highpass', 0.04);
+        this._sfx('mine');
     }
 
     playAnvilStrike() {
-        if (!this._canPlay('anvil', 380, { dur: 0.3 })) return;
-        const f = 1180 + Math.random() * 180;
-        this._tone(f, f * 0.98, 0.22, 'triangle', 0.05);
-        this._tone(f * 2.4, f * 2.38, 0.14, 'sine', 0.02);
-        this._noise(0.04, 2800, 'highpass', 0.05);
+        this._sfx('anvil');
     }
 
     playBuildingDone() {
-        if (!this._canPlay('build', 300, { dur: 0.35 })) return;
-        this._noise(0.05, 500, 'lowpass', 0.06); // last hammer knock
-        this._tone(330, 440, 0.11, 'triangle', 0.12, 0.04);
-        this._tone(440, 587, 0.16, 'sine', 0.1, 0.11);
+        this._sfx('build');
     }
 
     playConstruct() {
-        if (!this._canPlay('construct', 700, { dur: 0.5 })) return;
-        for (let i = 0; i < 3; i++) this._noise(0.05, 500 + i * 80, 'lowpass', 0.08, i * 0.14);
-        this._tone(330, 495, 0.2, 'triangle', 0.06, 0.42);
+        this._sfx('construct');
     }
 
     playCollapse() {
-        if (!this._canPlay('collapse', 600, { dur: 1, reverb: 0.3, priority: PRIORITY.EVENT })) return;
-        this._noise(0.9, 260, 'lowpass', 0.3);
-        for (let i = 0; i < 5; i++) this._noise(0.07, 500 + Math.random() * 900, 'bandpass', 0.06, 0.05 + i * 0.12, 2);
-        this._tone(90, 40, 0.7, 'triangle', 0.14);
+        this._sfx('collapse');
     }
 
     playSplash() {
-        if (!this._canPlay('splash', 400, { dur: 0.5 })) return;
-        this._sweep(0.4, 1800, 400, 'bandpass', 0.12);
-        this._noise(0.3, 600, 'lowpass', 0.08, 0.05);
+        this._sfx('splash');
     }
 
     playVillageFounded() {
-        if (!this._canPlay('village', 800, { dur: 0.9, reverb: 0.35, priority: PRIORITY.EVENT })) return;
-        this._tone(392, 392, 0.18, 'triangle', 0.15);
-        this._tone(523.25, 523.25, 0.26, 'triangle', 0.13, 0.12);
-        this._tone(659.25, 659.25, 0.42, 'sine', 0.12, 0.24);
-        this._tone(196, 196, 0.6, 'sine', 0.06, 0.24);
+        this._sfx('village');
     }
 
     // =========================================================================
     // Ambience one-shots (routed through ambBus)
     // =========================================================================
     playAmbientWaves() {
-        if (!this._canPlay('waves', 3200, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 1.1 })) return;
-        this._sweep(1.05, 300, 700, 'lowpass', 0.06);
+        this._sfx('waves');
     }
 
     playBirds(level = 1) {
-        if (!this._canPlay('birds', 900, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 0.3 })) return;
-        this._voice.gain.value *= 0.5 + 0.5 * level;
-        this._panRandom(0.8);
-        const base = 1650 + Math.random() * 900;
-        const n = 2 + Math.floor(Math.random() * 3);
-        for (let i = 0; i < n; i++) {
-            const f = base + (Math.random() - 0.3) * 500;
-            this._tone(f, f + 300 + Math.random() * 400, 0.06 + Math.random() * 0.04, 'sine', 0.035, i * (0.08 + Math.random() * 0.05));
-        }
+        if (this._sfx('birds', 'birds', 0.5 + 0.5 * level)) this._panRandom(0.8);
     }
 
     playCricket(level = 1) {
-        if (!this._canPlay('cricket', 250, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 0.3 })) return;
-        this._voice.gain.value *= 0.4 + 0.6 * level;
-        this._panRandom(0.9);
-        const f = 4300 + Math.random() * 500;
-        for (let i = 0; i < 3; i++) this._tone(f, f, 0.035, 'sine', 0.018, i * 0.055);
+        if (this._sfx('cricket', 'cricket', 0.4 + 0.6 * level)) this._panRandom(0.9);
     }
 
     playCrackle(level = 1) {
-        if (!this._canPlay('crackle', 40, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 0.05 })) return;
-        this._voice.gain.value *= 0.4 + 0.6 * level;
-        this._panRandom(0.6);
-        this._noise(0.012 + Math.random() * 0.02, 2500 + Math.random() * 3000, 'highpass', 0.09);
+        if (this._sfx('crackle', 'crackle', 0.4 + 0.6 * level)) this._panRandom(0.6);
     }
 
     playWind() {
-        if (!this._canPlay('wind', 3800, { bus: 'ambience', priority: PRIORITY.CHATTER, dur: 1.2 })) return;
-        this._sweep(1.1, 500, 900 + Math.random() * 220, 'bandpass', 0.05);
+        this._sfx('wind');
     }
 
     /** Re-routes the current voice through a random stereo position (scattered ambience). */
@@ -994,154 +929,95 @@ export class AudioEngine {
     // Politics, war & world moments
     // =========================================================================
     playCoronation() {
-        if (!this._canPlay('coronation', 900, { dur: 1.2, reverb: 0.45, priority: PRIORITY.EVENT })) return;
-        this._arp([392.0, 493.88, 587.33, 783.99], 0.095, 0.5, 'triangle', 0.07);
-        this._tone(196, 196, 0.9, 'sawtooth', 0.025, 0.3);
-        this._tone(293.66, 293.66, 0.9, 'sawtooth', 0.02, 0.3);
+        this._sfx('coronation');
     }
 
     playProclaim() {
-        if (!this._canPlay('proclaim', 900, { dur: 0.6, reverb: 0.3 })) return;
-        this._arp([392.0, 587.33], 0.12, 0.35, 'triangle', 0.06);
+        this._sfx('proclaim');
     }
 
     playRoyalFuneral() {
-        if (!this._canPlay('funeral', 1200, { dur: 1.6, reverb: 0.5, priority: PRIORITY.EVENT })) return;
-        [0, 0.32, 0.64].forEach((d, i) => this._tone(196 - i * 14, 130 - i * 10, 0.6, 'sine', 0.075, d));
-        this._tone(98, 98, 1.4, 'triangle', 0.04);
+        this._sfx('funeral');
     }
 
     playWarHorn() {
-        if (!this._canPlay('warhorn', 1400, { dur: 1.1, reverb: 0.45, priority: PRIORITY.EVENT })) return;
-        this._tone(146.83, 138.59, 0.8, 'sawtooth', 0.07);
-        this._tone(220.0, 207.65, 0.75, 'triangle', 0.06);
-        this._tone(73.42, 73.42, 0.9, 'sawtooth', 0.03);
-        this._noise(0.45, 320, 'lowpass', 0.05);
+        this._sfx('warhorn');
     }
 
     playWarDrums() {
-        if (!this._canPlay('wardrums', 1200, { dur: 0.9, reverb: 0.3 })) return;
-        [0, 0.18, 0.36, 0.45, 0.63].forEach((d, i) => {
-            this._tone(i === 3 ? 140 : 110, 50, 0.18, 'sine', 0.13, d);
-            this._noise(0.06, 500, 'lowpass', 0.05, d);
-        });
+        this._sfx('wardrums');
     }
 
     playPeaceTreaty() {
-        if (!this._canPlay('peace', 1000, { dur: 1, reverb: 0.45, priority: PRIORITY.EVENT })) return;
-        this._arp([523.25, 659.25, 783.99, 1046.5], 0.075, 0.4, 'sine', 0.055);
-        this._tone(261.63, 261.63, 0.8, 'triangle', 0.03, 0.1);
+        this._sfx('peace');
     }
 
     playCoupAlarm() {
-        if (!this._canPlay('coup', 1200, { dur: 0.6, reverb: 0.25, priority: PRIORITY.EVENT })) return;
-        for (let i = 0; i < 3; i++) this._tone(293.66, 207.65, 0.16, 'sawtooth', 0.06, i * 0.11);
+        this._sfx('coup');
     }
 
     playRebellion() {
-        if (!this._canPlay('rebellion', 1200, { dur: 0.9, reverb: 0.3, priority: PRIORITY.EVENT })) return;
-        this._noise(0.7, 800, 'bandpass', 0.06, 0, 0.6); // crowd roar
-        for (let i = 0; i < 3; i++) this._tone(311.13, 220, 0.14, 'sawtooth', 0.05, 0.1 + i * 0.13);
+        this._sfx('rebellion');
     }
 
     playBetrayal() {
-        if (!this._canPlay('betrayal', 1200, { dur: 1, reverb: 0.45, priority: PRIORITY.EVENT })) return;
-        this._tone(233.08, 233.08, 0.7, 'sawtooth', 0.04);
-        this._tone(329.63, 329.63, 0.7, 'sawtooth', 0.035); // tritone sting
-        this._tone(116.54, 58, 0.9, 'triangle', 0.08, 0.05);
+        this._sfx('betrayal');
     }
 
     playRefused() {
-        if (!this._canPlay('refused', 900, { dur: 0.4 })) return;
-        this._tone(329.63, 329.63, 0.14, 'triangle', 0.05);
-        this._tone(261.63, 246.94, 0.24, 'triangle', 0.05, 0.13);
+        this._sfx('refused');
     }
 
     playDecline() {
-        if (!this._canPlay('decline', 1000, { dur: 0.7, reverb: 0.3 })) return;
-        this._arp([392, 349.23, 293.66], 0.14, 0.4, 'sine', 0.045);
+        this._sfx('decline');
     }
 
     playCoins() {
-        if (!this._canPlay('coins', 700, { dur: 0.35 })) return;
-        for (let i = 0; i < 3; i++) this._tone(2400 + Math.random() * 800, 2300, 0.08, 'sine', 0.025, i * 0.06);
-        this._noise(0.05, 5000, 'highpass', 0.03);
+        this._sfx('coins');
     }
 
     playTradeBell() {
-        if (!this._canPlay('trade', 900, { dur: 0.5, reverb: 0.3 })) return;
-        this._tone(1318.5, 1318.5, 0.26, 'sine', 0.05);
-        this._tone(1318.5 * 2.76, 1318.5 * 2.76, 0.08, 'sine', 0.012);
-        this._tone(1567.98, 1567.98, 0.28, 'sine', 0.045, 0.095);
+        this._sfx('tradeBell');
     }
 
     playShipBell() {
-        if (!this._canPlay('shipbell', 1200, { dur: 0.8, reverb: 0.4 })) return;
-        for (let i = 0; i < 2; i++) {
-            this._tone(880, 880, 0.6, 'sine', 0.04, i * 0.3);
-            this._tone(880 * 2.76, 880 * 2.76, 0.15, 'sine', 0.012, i * 0.3);
-        }
+        this._sfx('shipBell');
     }
 
     playFestival() {
-        if (!this._canPlay('festival', 1500, { dur: 0.8, reverb: 0.3 })) return;
-        this._arp([659.25, 783.99, 880, 783.99, 1046.5], 0.08, 0.14, 'triangle', 0.04);
-        this._noise(0.05, 4000, 'highpass', 0.04, 0.16);
-        this._noise(0.05, 4000, 'highpass', 0.04, 0.32);
+        this._sfx('festival');
     }
 
     playWedding() {
-        if (!this._canPlay('wedding', 1500, { dur: 1, reverb: 0.45 })) return;
-        [0, 0.18, 0.36].forEach((d, i) => {
-            const f = [1046.5, 1318.5, 1567.98][i];
-            this._tone(f, f, 0.6, 'sine', 0.04, d);
-            this._tone(f * 2.76, f * 2.76, 0.12, 'sine', 0.01, d);
-        });
+        this._sfx('wedding');
     }
 
     playBirth() {
-        if (!this._canPlay('birth', 1500, { priority: PRIORITY.CHATTER, dur: 0.4, reverb: 0.3 })) return;
-        this._arp([783.99, 1046.5], 0.09, 0.25, 'sine', 0.03);
+        this._sfx('birth');
     }
 
     playCrowd() {
-        if (!this._canPlay('crowd', 1500, { dur: 0.9 })) return;
-        this._noise(0.8, 650, 'bandpass', 0.06, 0, 0.5);
-        this._noise(0.6, 1200, 'bandpass', 0.03, 0.15, 0.8);
+        this._sfx('crowd');
     }
 
     playRelic() {
-        if (!this._canPlay('relic', 1200, { dur: 0.9, reverb: 0.5, priority: PRIORITY.EVENT })) return;
-        this._noise(0.05, 2800, 'highpass', 0.05);
-        this._tone(1180, 1160, 0.3, 'triangle', 0.05);
-        this._arp([987.77, 1318.5, 1975.5], 0.08, 0.35, 'sine', 0.04);
+        this._sfx('relic');
     }
 
     playScoutReport() {
-        if (!this._canPlay('scout', 600, { dur: 0.4 })) return;
-        this._noise(0.08, 1800, 'bandpass', 0.04);
-        this._tone(659.25, 987.77, 0.18, 'triangle', 0.055);
-        this._tone(987.77, 1318.5, 0.22, 'sine', 0.045, 0.08);
+        this._sfx('scout');
     }
 
     playTechUp() {
-        if (!this._canPlay('techup', 900, { dur: 0.9, reverb: 0.45, priority: PRIORITY.EVENT })) return;
-        this._arp([523.25, 659.25, 783.99, 1046.5], 0.06, 0.45, 'triangle', 0.06);
-        this._tone(1046.5, 2093, 0.4, 'sine', 0.02, 0.24);
+        this._sfx('techUp');
     }
 
     playEraAscension() {
-        if (!this._canPlay('era', 1200, { dur: 2, reverb: 0.6, priority: PRIORITY.EVENT })) return;
-        this._arp([261.63, 329.63, 392.0, 523.25, 659.25, 783.99], 0.07, 0.6, 'triangle', 0.065);
-        this._tone(130.81, 130.81, 1.6, 'sawtooth', 0.025, 0.1);
-        this._tone(196, 196, 1.6, 'sawtooth', 0.02, 0.1);
-        this._sweep(1.2, 600, 5000, 'bandpass', 0.04, 0.1);
+        this._sfx('era');
     }
 
     playSeasonShift() {
-        if (!this._canPlay('season', 1500, { dur: 1, reverb: 0.5, priority: PRIORITY.EVENT })) return;
-        this._arp([440, 554.37, 659.25], 0.11, 0.55, 'sine', 0.04);
-        this._sweep(0.9, 400, 1400, 'bandpass', 0.025);
+        this._sfx('season');
     }
 
     // =========================================================================
@@ -1202,9 +1078,14 @@ export class AudioEngine {
         }
     }
 
-    /** Music mood from the game state (night, wars in or near the view). */
+    /** Music scene from the game state (see MusicStateTracker in musicState.js). */
     updateMusic(dt, state) {
         this.music.update(dt, state);
+    }
+
+    /** A short composed phrase on the music bus for a big moment (rate-limited by the director). */
+    musicStinger(kind) {
+        return this.music.stinger(kind);
     }
 }
 
@@ -1231,6 +1112,105 @@ const CREATURE_VOICE = Object.freeze({
     unicorn: 'playMagicChime',
     wisp: 'playMagicChime',
     golem: 'playGolemStomp',
+});
+
+const TAB_DOMAINS = new Set(['genesis', 'flora', 'fauna', 'myths', 'cataclysm', 'realms']);
+
+const UI = PRIORITY.EVENT;
+const CHAT = PRIORITY.CHATTER;
+const NORM = PRIORITY.NORMAL;
+const EVT = PRIORITY.EVENT;
+
+/**
+ * Playback routing per SFX: gap = per-key rate limit (ms), priority in the voice budget, reverb
+ * send level, ui = never placed / never pitch-shifted. Keys are SFX bank cue ids, except the shared
+ * 'tab' (six domain chimes) and 'explosion' (three size tiers).
+ */
+export const SFX_ROUTE = Object.freeze({
+    click: { gap: 35, priority: UI, ui: true },
+    tab: { gap: 80, priority: UI, ui: true },
+    dice: { gap: 180, priority: UI, ui: true },
+    preset: { gap: 120, priority: UI, ui: true },
+    save: { gap: 200, priority: UI, ui: true, reverb: 0.2 },
+    load: { gap: 200, priority: UI, ui: true, reverb: 0.2 },
+
+    paint: { gap: 75, priority: NORM },
+    spawn: { gap: 70, priority: NORM },
+    rain: { gap: 110, priority: NORM },
+    fire: { gap: 95, priority: NORM },
+    lightning: { gap: 140, priority: EVT, reverb: 0.45 },
+    explosion: { gap: 120, priority: EVT, reverb: 0.35 },
+    quake: { gap: 600, priority: NORM, reverb: 0.2 },
+    heal: { gap: 250, priority: NORM, reverb: 0.4 },
+    plague: { gap: 250, priority: NORM, reverb: 0.15 },
+    meteor: { gap: 500, priority: EVT },
+    acid: { gap: 220, priority: NORM },
+    nova: { gap: 1000, priority: EVT, reverb: 0.6 },
+    ufo: { gap: 1100, priority: NORM, reverb: 0.3 },
+    crabzilla: { gap: 1400, priority: EVT, reverb: 0.4 },
+    golem: { gap: 500, priority: NORM, reverb: 0.15 },
+    phoenixRebirth: { gap: 1400, priority: EVT, reverb: 0.5 },
+
+    sheep: { gap: 650, priority: CHAT },
+    wolf: { gap: 900, priority: CHAT, reverb: 0.35 },
+    demon: { gap: 800, priority: CHAT, reverb: 0.3 },
+    chicken: { gap: 850, priority: CHAT },
+    bear: { gap: 1100, priority: CHAT, reverb: 0.15 },
+    deer: { gap: 1100, priority: CHAT },
+    boar: { gap: 950, priority: CHAT },
+    fox: { gap: 1000, priority: CHAT },
+    penguin: { gap: 950, priority: CHAT },
+    slime: { gap: 700, priority: CHAT },
+    dragon: { gap: 1400, priority: NORM, reverb: 0.4 },
+    phoenix: { gap: 1400, priority: NORM, reverb: 0.3 },
+    kraken: { gap: 1800, priority: NORM, reverb: 0.3 },
+    magicChime: { gap: 1000, priority: NORM, reverb: 0.4 },
+
+    hit: { gap: 90, priority: CHAT },
+    sword: { gap: 110, priority: CHAT, reverb: 0.08 },
+    bow: { gap: 110, priority: CHAT },
+    cannon: { gap: 260, priority: NORM, reverb: 0.3 },
+    plasma: { gap: 160, priority: CHAT },
+    poison: { gap: 420, priority: CHAT },
+    frost: { gap: 360, priority: CHAT, reverb: 0.2 },
+    chop: { gap: 420, priority: CHAT },
+    mine: { gap: 480, priority: CHAT },
+    anvil: { gap: 380, priority: NORM, reverb: 0.15 },
+    build: { gap: 300, priority: NORM, reverb: 0.15 },
+    construct: { gap: 700, priority: NORM },
+    collapse: { gap: 600, priority: EVT, reverb: 0.3 },
+    splash: { gap: 400, priority: NORM },
+    village: { gap: 800, priority: EVT, reverb: 0.35 },
+
+    waves: { gap: 3200, priority: CHAT, bus: 'ambience' },
+    birds: { gap: 900, priority: CHAT, bus: 'ambience' },
+    cricket: { gap: 250, priority: CHAT, bus: 'ambience' },
+    crackle: { gap: 40, priority: CHAT, bus: 'ambience' },
+    wind: { gap: 3800, priority: CHAT, bus: 'ambience' },
+
+    coronation: { gap: 900, priority: EVT, reverb: 0.45 },
+    proclaim: { gap: 900, priority: NORM, reverb: 0.3 },
+    funeral: { gap: 1200, priority: EVT, reverb: 0.5 },
+    warhorn: { gap: 1400, priority: EVT, reverb: 0.45 },
+    wardrums: { gap: 1200, priority: NORM, reverb: 0.3 },
+    peace: { gap: 1000, priority: EVT, reverb: 0.45 },
+    coup: { gap: 1200, priority: EVT, reverb: 0.25 },
+    rebellion: { gap: 1200, priority: EVT, reverb: 0.3 },
+    betrayal: { gap: 1200, priority: EVT, reverb: 0.45 },
+    refused: { gap: 900, priority: NORM, reverb: 0.15 },
+    decline: { gap: 1000, priority: NORM, reverb: 0.3 },
+    coins: { gap: 700, priority: NORM },
+    tradeBell: { gap: 900, priority: NORM, reverb: 0.3 },
+    shipBell: { gap: 1200, priority: NORM, reverb: 0.4 },
+    festival: { gap: 1500, priority: NORM, reverb: 0.3 },
+    wedding: { gap: 1500, priority: NORM, reverb: 0.45 },
+    birth: { gap: 1500, priority: CHAT, reverb: 0.3 },
+    crowd: { gap: 1500, priority: NORM },
+    relic: { gap: 1200, priority: EVT, reverb: 0.5 },
+    scout: { gap: 600, priority: NORM },
+    techUp: { gap: 900, priority: EVT, reverb: 0.45 },
+    era: { gap: 1200, priority: EVT, reverb: 0.6 },
+    season: { gap: 1500, priority: EVT, reverb: 0.5 },
 });
 
 function nowMs() {

@@ -6,10 +6,13 @@
  *   - resource gain (food + wood + stone) per citizen-year,
  *   - RL cost: ms per tick spent inside the citizens' decision clock (_rlTick) and whole-sim ms/tick.
  *
- *   node tools/rlSoak.mjs [--eras=1,2,3,4,5,6] [--seeds=4] [--years=50] [--preset=continents] [--beasts=0] [--json]
+ *   node tools/rlSoak.mjs [--eras=1,2,3,4,5,6] [--seeds=4] [--seedBase=4100] [--years=50] [--preset=continents] [--beasts=0] [--mlp=none|weights.js] [--json]
  *
  * --beasts=N also sends N wolves/bears at every village each 5 years, on top of the era beast
  * pressure (js/beastPressure.js: direwolf packs prowl T1 villages every dusk, T2 some nights).
+ *
+ * --mlp=none runs without the MLP prior, --mlp=<file> with a weights module written by
+ * tools/trainRlMlp.mjs --out (default: the shipped js/rlMlpWeights.js).
  *
  * Acceptance (spec §8): T1 mortality 1.5–2.5× that of T4–T6; RL < 0.08 ms/tick.
  */
@@ -18,16 +21,17 @@ import { pathToFileURL } from 'node:url';
 import { World } from '../js/world.js';
 import { AISystem } from '../js/simulationAI.js';
 import { Entity } from '../js/entity.js';
+import { setMlpWeightsOverride } from '../js/rlMlp.js';
 
 const TICKS_PER_YEAR = 120;
 const TICK_DT = 1 / 20;
 
 function parseArgs(argv) {
-    const a = { eras: [1, 2, 3, 4, 5, 6], seeds: 4, years: 50, preset: 'continents', json: false, seedBase: 4100, beasts: 0 };
+    const a = { eras: [1, 2, 3, 4, 5, 6], seeds: 4, years: 50, preset: 'continents', json: false, seedBase: 4100, beasts: 0, mlp: null };
     for (const arg of argv) {
         const [k, v] = arg.replace(/^--/, '').split('=');
         if (k === 'eras') a.eras = v.split(',').map(Number);
-        else if (k === 'preset') a.preset = v;
+        else if (k === 'preset' || k === 'mlp') a[k] = v;
         else if (k === 'json') a.json = true;
         else if (k in a) a[k] = Number(v);
         else throw new Error(`unknown option --${k}`);
@@ -128,8 +132,10 @@ export function soakRun(era, seed, years, preset = 'continents', beasts = 0) {
     };
 }
 
-function main() {
+async function main() {
     const opt = parseArgs(process.argv.slice(2));
+    if (opt.mlp === 'none') setMlpWeightsOverride({});
+    else if (opt.mlp) setMlpWeightsOverride((await import(pathToFileURL(resolve(opt.mlp)).href)).RL_MLP_WEIGHTS);
     const rows = [];
     for (const era of opt.eras) {
         const agg = { era, deaths: 0, civilianDeaths: 0, war: 0, beast: 0, hunger: 0, other: 0, citizenYears: 0, harvested: 0, ticks: 0, simMs: 0, rlMs: 0, extinctRaces: 0, startRaces: 0 };
@@ -169,4 +175,4 @@ function main() {
     }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

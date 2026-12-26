@@ -339,6 +339,7 @@ export default function register(test) {
             gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {}, setTargetAtTime() {} },
             frequency: { value: 440, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
             Q: { value: 1 },
+            playbackRate: { value: 1 },
             pan: { value: 0 },
             threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 },
             connections: [],

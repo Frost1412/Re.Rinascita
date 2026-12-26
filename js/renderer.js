@@ -117,6 +117,9 @@ export class Renderer {
         this.roads = new RoadLayer(world); // village roads as paved tiles, cached per village
         this.KIND_VESSEL = this.pass.register('vessel', (ctx, s) => this._drawVessel(ctx, s));
         this.KIND_ENTITY = this.pass.register('entity', (ctx, rec) => this._drawEntityBody(ctx, rec));
+        // fire flames from the VFX layer, y-sorted with what stands in front of / behind the fire
+        this._flameVfx = null;
+        this.KIND_FLAME = this.pass.register('vfxFlame', (ctx, ref, x, y, a) => this._flameVfx?.drawFlame(ctx, x, y, a));
         this.creatures = new CreatureSprites(this.atlas);
     }
 
@@ -606,16 +609,21 @@ export class Renderer {
         // 1. Rich offscreen terrain base
         this._drawTerrainChunks(ctx);
 
-        // 2. Animated water waves, lava glow & fire flames
+        // 2. Animated water waves, lava glow & fire flames (flames come from the VFX layer when it can draw
+        //    its flame sprites: they are then y-sorted in the world pass; otherwise the legacy fire blocks)
+        this._vfxFlames = !!(vfx && vfx.collectFlames && vfx.canDrawFlames);
+        this._flameVfx = this._vfxFlames ? vfx : null;
         this._drawAnimatedOverlays(ctx, elapsedTime);
 
-        // 3. Ground layer: village borders, roads (under everything that stands up)
+        // 3. Ground layer: village borders, roads (under everything that stands up), then VFX ground
+        //    decals (scorch marks, craters, cracks, splats, footprints, magic circles)
         if (ai) {
             if (this.showZones) {
                 this._drawVillageBorders(ctx, ai);
             }
             this.roads.draw(ctx, ai.villages, cam.getVisibleBounds(), ts);
         }
+        if (vfx && vfx.renderGround) vfx.renderGround(ctx);
 
         // 4. World pass: trees/props, buildings, vessels & entities, y-sorted by bottom edge
         const pass = this.pass;
@@ -630,8 +638,10 @@ export class Renderer {
         } else {
             this._entCount = 0;
         }
+        if (this._vfxFlames) vfx.collectFlames(pass, this.KIND_FLAME);
         pass.flush(ctx);
-        if (ai) {
+        const layered = !!(vfx && vfx.renderLight);
+        if (ai && !layered) {
             this._drawCaptureRings(ctx, ai);
             this._drawEntityOverlays(ctx);
             if (this.showZones) this._drawVillageLabels(ctx, ai);
@@ -640,18 +650,31 @@ export class Renderer {
             this._labelRects = null;
         }
 
-        // 5. Drifting cloud shadows & tiny ambient gliding birds
-        this._drawCloudShadows(ctx, elapsedTime);
-        this._drawBirds(ctx, elapsedTime);
-
-        // 6. Glowing night fireflies / sunlit pollen motes
-        this._drawMotes(ctx, elapsedTime, nightFactor);
-
-        // 7. VFX particles, lightning bolts, meteors & shockwaves (base pass; additive light comes after the tint)
+        // 5. VFX base pass: flames, particles, lightning, meteors, shockwaves, weather (rain, snow, leaves)
         if (vfx) {
             vfx.avoidRects = this._labelRects || null;
             vfx.render(ctx, nightFactor, true);
         }
+
+        // 6. Drifting cloud shadows (weather-aware from the VFX layer) & tiny ambient gliding birds
+        if (vfx && vfx.renderClouds) vfx.renderClouds(ctx);
+        else this._drawCloudShadows(ctx, elapsedTime);
+        this._drawBirds(ctx, elapsedTime);
+
+        // 7. Night light map (multiplied over the scene: dark blue night, lit windows, fires, magic), then
+        //    the additive VFX glow; UI-like overlays and fireflies come after so the night does not dim them
+        let litByVfx = false;
+        if (layered) {
+            litByVfx = vfx.renderLight(ctx, nightFactor) === true;
+            vfx.renderGlow?.(ctx, nightFactor);
+            if (ai) {
+                this._drawCaptureRings(ctx, ai);
+                this._drawEntityOverlays(ctx);
+                if (this.showZones) this._drawVillageLabels(ctx, ai);
+            }
+        }
+        this._drawMotes(ctx, elapsedTime, nightFactor);
+        if (layered) vfx.renderOverlay?.(ctx);
 
         // 8. Optional coordinate grid
         if (this.showGrid && cam.zoom >= 0.65) {
@@ -671,15 +694,15 @@ export class Renderer {
             ctx.fillStyle = ageTint;
             ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
         }
-        if (nightFactor > 0.02) {
+        if (nightFactor > 0.02 && !litByVfx) {
             ctx.fillStyle = `rgba(12, 24, 52, ${(nightFactor * 0.24).toFixed(3)})`;
             ctx.fillRect(0, 0, cam.viewWidth, cam.viewHeight);
         }
 
         // 11. Additive VFX light over the tint (fire, magic, lightning glow brighter at night), then the
-        //     full-screen flash (lightning, meteor impact, nuke)
+        //     screen pass: colour grade, night vignette, full-screen flash (lightning, meteor impact, nuke)
         if (vfx) {
-            if (vfx.renderGlow) {
+            if (vfx.renderGlow && !layered) {
                 ctx.save();
                 ctx.translate(cam.viewWidth * 0.5 + sx, cam.viewHeight * 0.5 + sy);
                 ctx.scale(cam.zoom, cam.zoom);
@@ -996,7 +1019,7 @@ export class Renderer {
             ctx.globalAlpha = 1;
         }
 
-        if (world.burningTiles.size > 0) {
+        if (world.burningTiles.size > 0 && !this._vfxFlames) {
             const flicker = Math.floor(elapsedTime * 12);
             for (const tile of world.burningTiles) {
                 if (tile.x < startX || tile.x > endX || tile.y < startY || tile.y > endY) continue;

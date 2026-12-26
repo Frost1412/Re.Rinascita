@@ -7,11 +7,15 @@ import { CONFIG, TileType } from './config.js';
 import { World } from './world.js?v=33.0';
 import { Camera } from './camera.js';
 import { Input } from './input.js';
-import { Renderer } from './renderer.js?v=34.0';
-import { AISystem } from './simulationAI.js?v=33.0';
-import { ParticleSystem } from './vfx.js?v=27.0';
-import { GodPowers } from './godPowers.js?v=27.0';
-import { AudioEngine } from './audio.js?v=27.0';
+import { Renderer } from './renderer.js?v=35.0';
+import { AISystem } from './simulationAI.js?v=34.0';
+import { ParticleSystem } from './vfx.js?v=28.0';
+import { GodPowers } from './godPowers.js?v=28.0';
+import { AudioEngine } from './audio.js?v=28.0';
+import { MusicStateTracker } from './musicState.js';
+
+/** God powers that put the score into its cataclysm scene. */
+const CATACLYSM_TOOLS = new Set(['meteor', 'nuke', 'earthquake', 'crabzilla', 'ufo', 'tnt']);
 
 export class Engine {
     /**
@@ -46,14 +50,28 @@ export class Engine {
         this.vfx = new ParticleSystem();
         this.ai.vfx = this.vfx;
         this.godPowers = new GodPowers(this.world, this.ai, this.vfx, this.audio);
-        // World chronicle → event sound cues (positional when the entry has a place)
-        this.world.onEvent = (entry) => this.audio.onWorldEvent(entry);
-        this._warCheckTimer = 0;
-        this._warNearView = false;
+        // World chronicle → event sound cues (positional when the entry has a place) and civ-event visuals
+        // (each consumer on its own: a failing sound cue must not cost the visual, nor the other way round)
+        this.world.onEvent = (entry) => {
+            try {
+                this.audio.onWorldEvent(entry);
+            } catch (err) {
+                console.warn('[RE.Rinascita] audio world event failed:', err);
+            }
+            try {
+                this.vfx.onWorldEvent?.(entry, this.world.tileSize);
+            } catch (err) {
+                console.warn('[RE.Rinascita] VFX world event failed:', err);
+            }
+        };
         // Per-frame audio inputs, reused (no allocation in the loop)
         this._listener = { x: 0, y: 0, halfW: 1, halfH: 1, zoom: 1, tileSize: this.world.tileSize };
         this._ambOpts = { night: 0, paused: false, bounds: null };
-        this._musicState = { war: false, night: false };
+        // Music scene inputs, sampled 4x a second (musicState.js); main.js sets isTitleActive
+        this._music = new MusicStateTracker();
+        this._musicOpts = { elapsed: 0, nightFactor: 0, title: false, paused: false, cataclysmAt: -Infinity };
+        this._musicTimer = 0;
+        this.isTitleActive = null;
         this.camera = new Camera(this.world.pixelWidth, this.world.pixelHeight, this.world.tileSize);
         this.renderer = new Renderer(this.canvas, this.world, this.camera);
 
@@ -166,7 +184,7 @@ export class Engine {
         this.accumulator = 0;
         this._warCheckTimer = 0;
         this._warNearView = false;
-        this.vfx?.reset?.();
+        this.vfx?.resetWorld?.();
         this.inspectedTile = null;
         this.inspectedEntity = null;
         this.hoveredEntity = null;
@@ -313,7 +331,8 @@ export class Engine {
         }
 
         if (this.godPowers.handles(this.activeTool)) {
-            this.godPowers.apply(this.activeTool, tileX, tileY, this.brushSize);
+            const used = this.godPowers.apply(this.activeTool, tileX, tileY, this.brushSize);
+            if (used && CATACLYSM_TOOLS.has(this.activeTool)) this._musicOpts.cataclysmAt = this.elapsedTime;
             return;
         }
 
@@ -325,27 +344,6 @@ export class Engine {
                 this.audio.playPaint();
             }
         }
-    }
-
-    /**
-     * Music war mood: a realm at war has its town in or near the view, or more than 30% of realms are at war.
-     * @param {{left:number, top:number, right:number, bottom:number}} vb visible world-pixel bounds
-     */
-    _isWarNearView(vb) {
-        const villages = this.ai.villages;
-        if (!villages || villages.length === 0) return false;
-        const ts = this.world.tileSize;
-        const padX = (vb.right - vb.left) * 0.5;
-        const padY = (vb.bottom - vb.top) * 0.5;
-        let atWar = 0;
-        for (const v of villages) {
-            if (!v.isAtWar?.()) continue;
-            atWar++;
-            const wx = (v.centerX + 0.5) * ts;
-            const wy = (v.centerY + 0.5) * ts;
-            if (wx >= vb.left - padX && wx <= vb.right + padX && wy >= vb.top - padY && wy <= vb.bottom + padY) return true;
-        }
-        return atWar / villages.length > 0.3;
     }
 
     _loop(timestamp) {
@@ -387,7 +385,7 @@ export class Engine {
             this.vfx.syncUfos?.(this.ai.ufos);
             this.vfx.update(dt);
             const nightFactor = this.renderer.getNightFactor(this.elapsedTime);
-            this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor);
+            this.vfx.updateAmbient(dt, this.world, this.ai, nightFactor, this.elapsedTime);
 
             // Audio listener follows the camera; ambience beds and the music mood follow the view
             const lis = this._listener;
@@ -403,15 +401,17 @@ export class Engine {
             amb.paused = this.speed === 0;
             amb.bounds = vb;
             this.audio.updateAmbience(dt, this.world, this.ai, amb);
-            this._warCheckTimer -= dt;
-            if (this._warCheckTimer <= 0) {
-                this._warCheckTimer = 1;
-                this._warNearView = this._isWarNearView(vb);
+            this._musicTimer -= dt;
+            if (this._musicTimer <= 0) {
+                this._musicTimer = 0.25;
+                const mo = this._musicOpts;
+                mo.elapsed = this.elapsedTime;
+                mo.nightFactor = nightFactor;
+                mo.title = Boolean(this.isTitleActive?.());
+                mo.paused = this.speed === 0;
+                this._music.update(this.world, this.ai, vb, mo);
             }
-            const ms = this._musicState;
-            ms.war = this._warNearView;
-            ms.night = nightFactor > 0.45;
-            this.audio.updateMusic(dt, ms);
+            this.audio.updateMusic(dt, this._music.state);
 
             // Detect hovered entity under cursor for crisp pixel outline highlight
             if (this.input.isPointerInside && !this.input.isPanning) {
