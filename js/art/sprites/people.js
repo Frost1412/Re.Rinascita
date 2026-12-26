@@ -746,7 +746,8 @@ function lifePose(P, anim, f, weapon) {
             P.armsUp = true;
             P.eyes = 'closed';
             P.lean = f === 1 ? -1 : 0;
-            P.mouth = true; // a yawn
+            P.breath = f === 1 ? 1 : 0;
+            P.mouth = f === 0; // a yawn
             break;
         case 'eat':
             P.armR = f === 0 ? 'mouth' : 'out';

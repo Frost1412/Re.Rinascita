@@ -1,7 +1,8 @@
 /**
  * Era beast pressure: after dusk, wolf packs come to prowl around primitive villages and hunt the
- * citizens they find outside, one pack after another until the night is over; the day is safe. The pressure belongs to the early eras: T1 villages get a pack every
- * night, T2 villages some nights, and from T3 on (walls, weapons, lit streets) the wild keeps away.
+ * citizens they find outside, one pack after another until the night is over; the day is safe. The
+ * pressure belongs to the early eras: T1 villages get every pack, T2 villages some of them, and from
+ * T3 on (walls, weapons, lit streets) the wild keeps away.
  *
  * A prowling wolf (entity.prowlVillageId) is hostile to that village's citizens whatever their
  * race, and they to it (AISystem._isHostilePair), and it counts as a monster threat for the

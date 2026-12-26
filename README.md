@@ -84,6 +84,12 @@ Từ ngọn lửa trại hồng hoang đến những siêu đô thị tinh quang
   - **Ước nguyện riêng** — người trưởng thành tự đặt một mục tiêu đời mình, mở dần theo thời đại: *nuôi gia đình, báo thù cho người thân* (`T1`), *thám hiểm* (`T2`), *thành bậc thầy tay nghề, rèn thánh vật, dẫn đoàn đi lập thuộc địa* (`T3`), *leo lên hàng quý tộc, mưu đoạt ngai vàng* (`T5`). Lúc rảnh, họ **theo đuổi ước nguyện** thay vì đi dạo vô định.
   - **Ký ức xã hội** — mỗi người nhớ `4` gương mặt thân thiết nhất (cùng làm, cùng chiến đấu, cùng huyết thống); hôn nhân chọn người **hợp nhau nhất** chứ không phải người đầu tiên gặp, và cha mẹ **che chở con thơ** chạy trú ẩn.
   - **Kẻ nổi loạn có lý do** — người theo phe nổi dậy, kẻ cướp ngôi, đoàn khai hoang đều được chọn theo **lòng trung thành thấp và tham vọng cao**; chỉ người trung thành dưới `45` mới theo **khởi nghĩa**, nên một tỉnh bị chiếm mà dân vẫn trung thành sẽ không khởi nghĩa. Từ `T5`, bậc hiền triết bất mãn có thể **dâng sớ phản đối** chiếu chỉ trái với nhu cầu của dân `📜`.
+- **Đời Sống Thường Nhật (`social.js`, `dayClock.js`)**: cư dân không còn đứng ngây ra giữa hai việc.
+  - **Bầu bạn** — bạn bè dừng lại trò chuyện (quay mặt vào nhau, thay phiên nói và nghe, bong bóng cảm xúc theo đề tài), trẻ con chơi đuổi bắt, vợ chồng dạo phố; tình thân lớn dần qua từng cuộc gặp.
+  - **Hoàng hôn bên lửa trại** — chiều xuống, dân làng tụ quanh lửa trại hay tửu quán, người ngồi ăn uống, người nhảy múa, rồi về nhà ngủ; đêm xuống phố có đuốc của người gác.
+  - **Chung vui, chung buồn** — cả phố reo mừng đám cưới và nhà mới, nhảy múa ngày hội, cúi đầu trước tang lễ.
+  - **Một đồng hồ duy nhất** — ánh sáng, giờ ngủ, sói đêm, tiếng dế và nhạc bình minh cùng theo một ngày `108 giây`. Dân ngủ *trong nhà*, vào *ban đêm*.
+  - **Bước đi liền mạch** — tốc độ đều, bước chân khớp quãng đường, đi đường thẳng và đi cho tới nơi. *Số lần quay đầu giữa đường: từ 26 xuống 12 mỗi phút.* Chi tiết: [`docs/living-npcs.md`](./docs/living-npcs.md).
 
 ---
 
@@ -144,12 +150,13 @@ Toàn bộ âm thanh và hình ảnh đều **sinh bằng mã** (không một t�
 
 **Âm thanh (`audioDsp.js`, `sfxBank.js`)**
 - **Xưởng tổng hợp từng mẫu âm**: dây gảy *Karplus-Strong*, cộng hưởng *modal* cho kim loại · gỗ · đá · chuông, bộ lọc *formant* cho tiếng muông thú và đám đông, tiếng vụn hạt (*granular*) cho mưa, lửa và gạch đá.
-- **86 âm hiệu, 304 biến thể**: mỗi tiếng ghép nhiều lớp (*đòn đánh → thân âm → dư vang*) và luân phiên biến thể nên trăm nhát rìu không nhát nào giống nhát nào — gươm chạm gươm ngân tiếng thép, dây cung bật rồi mũi tên rít, đại bác nổ kèm tiếng vọng, sói hú trườn giọng, chuông đền ngân nhiều bồi âm.
+- **93 âm hiệu, 334 biến thể** (có cả giọng trò chuyện, tiếng cười và tiếng búa của dân làng): mỗi tiếng ghép nhiều lớp (*đòn đánh → thân âm → dư vang*) và luân phiên biến thể nên trăm nhát rìu không nhát nào giống nhát nào — gươm chạm gươm ngân tiếng thép, dây cung bật rồi mũi tên rít, đại bác nổ kèm tiếng vọng, sói hú trườn giọng, chuông đền ngân nhiều bồi âm.
 - **Không giật khung hình**: toàn bộ bộ âm được dựng trong một *Web Worker* sau cú chạm đầu tiên; luồng chính chỉ mất ~12 ms tổng cộng.
-- Giữ nguyên nền móng cũ: âm thanh theo vị trí ống kính, bộ giới hạn âm lượng, hồi âm không gian, ngân sách giọng, bốn thanh âm lượng trong *Menu*.
+- Giữ nguyên nền móng cũ: âm thanh theo vị trí ống kính, bộ giới hạn âm lượng, hồi âm không gian, ngân sách giọng, bốn thanh âm lượng trong *Menu*. Tiếng của thế giới nổi rõ trên nền nhạc; nền gió, biển, lửa và **mưa** là âm nổi, lặp không lộ mối nối.
 
 **Nhạc nền (`musicSynth.js`, `musicComposer.js`, `musicState.js`, `audioMusic.js`)**
 - **32 nhạc cụ tự tổng hợp**: đàn lute, đàn hạc, sáo, dàn dây, hợp xướng, kèn đồng, chuông celesta, marimba, trống taiko, định âm, trống khung…
+- **Một bài xuyên suốt ngày đêm**: bình minh, ban ngày và đêm chung một bản nhạc, chỉ thay dàn nhạc ở chỗ chuyển đoạn; các cảnh êm và cổng đón chung một chủ đề giai điệu để nhớ.
 - **11 cảnh nhạc**: cổng đón, bình minh, ban ngày, đêm, mùa đông, biển khơi, lễ hội, căng thẳng, giao tranh, tang thương, đại họa — chọn theo những gì ống kính đang thấy (đêm, mùa, biển, chiến tranh, trận đánh, dịch bệnh, quyền năng hủy diệt).
 - **Nhạc theo thời đại & chủng tộc**: bộ nhạc cụ đổi từ trống bộ lạc (`T1`) tới âm sắc tinh tú (`T6`); mỗi chủng tộc một điệu thức và nhạc cụ dẫn riêng.
 - **Tự soạn không lặp**: tiến trình hợp âm, giai điệu theo mô-típ (*AABA · ABAC*), bè đối, bass, nhịp trống có đoạn chuyển, các phần *mở đầu · A · B · cầu nối · lắng*, đổi giọng, lớp cường độ `0 → 3`; hai câu nhạc liền nhau không bao giờ giống hệt.
@@ -224,7 +231,7 @@ python -m http.server 8080
 
 Sau đó mở trình duyệt tại `http://localhost:8080`.
 
-Khởi chạy **462 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia — cùng hành vi NPC (23 ca hồi quy), thành trì cuối cùng đầu hàng, ngân hàng SFX 86 tín hiệu, bộ soạn nhạc 11 cảnh, âm thanh theo vị trí, nhạc thích ứng, âm nền và hiệu ứng ánh sáng):
+Khởi chạy **487 bài kiểm nghiệm tự động** (Địa hình, Vật lý, 90 công trình & diện tích nhiều ô, Save/Load v8, Atlas nhân vật, Hải quân, Gia đình, Đô thị, Chiến thuật công thủ, năm chương trí tuệ `A1 → A5`, bộ não học `revo_v29` và bảy chương trí tuệ văn minh — ngoại giao đúng đắn, nhận thức của bộ não học, chiến tranh & hòa ước, bộ máy nhà nước, hiệp ước, tâm trí cư dân, hội đồng quốc gia — cùng hành vi NPC (23 ca hồi quy), đời sống thường nhật & đồng hồ ngày đêm (16 ca), thành trì cuối cùng đầu hàng, ngân hàng SFX 93 tín hiệu, bộ soạn nhạc 11 cảnh, âm thanh theo vị trí, nhạc thích ứng, âm nền và hiệu ứng ánh sáng):
 
 ```bash
 npm test

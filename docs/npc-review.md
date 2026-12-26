@@ -627,4 +627,4 @@ worlds both are within the swing of a few wars and were not chased further.
 - **Decision-source telemetry:** `sourceOf` calls a choice "culture" whenever |Q_culture| is the
   largest learned term, however tiny (mean |Q| < 0.001); 57 % "culture" at T2 mostly means "instinct
   with a trace of culture". Reporting only, behaviour unaffected.
-- **Sleep** rarely starts (fatigue seldom passes 48 by night): by design, left as is.
+- **Sleep**: superseded on 2026-12-26, people now sleep every night, indoors (`docs/living-npcs.md`).

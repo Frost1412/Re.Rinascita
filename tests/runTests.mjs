@@ -3294,6 +3294,7 @@ test('Entity look: role / age / era / kingdom colour from the live entity', () =
 (await import('./rlMlp.mjs')).default(test);
 (await import('./rlSoak.mjs')).default(test);
 (await import('./beastPressure.mjs')).default(test);
+(await import('./dailyLife.mjs')).default(test);
 (await import('./civIntelT1.mjs')).default(test);
 (await import('./civSaveV8.mjs')).default(test);
 (await import('./civIntelT2.mjs')).default(test);

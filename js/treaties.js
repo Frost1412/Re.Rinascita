@@ -17,7 +17,7 @@
 import { governmentOf, successionScore } from './statecraft.js';
 import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
-import { TICKS_PER_YEAR } from './world.js?v=33.0';
+import { TICKS_PER_YEAR } from './world.js?v=34.0';
 
 /** Treaty types a realm can propose, and the era (of both sides; the overlord's for a vassalage) they need. */
 export const TREATY_ERA = Object.freeze({ nap: 2, alliance: 3, marriage: 4, vassal: 5 });

@@ -19,7 +19,7 @@ import { treatyKey, treatyKingdoms } from './village.js';
 import { simRandom } from './simContext.js';
 import { STAB_WAR_DEATH } from './statecraft.js';
 import { BETRAYAL_ODDS, TREATY_ERA } from './treaties.js';
-import { TICKS_PER_YEAR } from './world.js?v=33.0';
+import { TICKS_PER_YEAR } from './world.js?v=34.0';
 
 export { TICKS_PER_YEAR }; // one year of AI ticks (world.js), re-exported for the diplomacy tests
 

@@ -122,7 +122,7 @@ export const SocialMethods = {
     _isSociable() {
         const m = this.memory;
         return Boolean(m) && this.state === ST_IDLE && this.isAlive() && !m.act && !m.session && this.onVesselId == null &&
-            this.campaignId == null && !this.infected && this.role !== 'scout' && m.escortChildId == null && m.holdFromId == null &&
+            this.campaignId == null && !this.infected && (this.role !== 'scout' || this.scoutPhase === 'depart') && m.escortChildId == null && m.holdFromId == null &&
             m.intent !== 'flee_fire' && m.intent !== 'emigrate' && (this.hunger ?? 0) < 68;
     },
 

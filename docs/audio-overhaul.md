@@ -12,7 +12,7 @@ Still no audio assets: every sample is computed from code at runtime.
 | File | Role |
 |---|---|
 | `js/audioDsp.js` | Pure DSP library, no Web Audio, runs in Node and workers. Envelopes and breakpoint curves, polyBLEP oscillators, FM, white/pink/brown noise, RBJ biquads (time-varying cutoff), one-pole, comb/allpass, Freeverb-style reverb, echo, Karplus-Strong string, modal resonator banks (bar, marimba, membrane, timpani, church and hand bells, plate, disc, wood, stone), glottal source plus formant filter bank with vowel morphing, waveshaping, granular scatter, DC blocker, fades, K-weighted loudness, normalisation, resampling, WAV encoder, FFT and spectrum metrics. Randomness only through an injected seeded RNG (`mulberry32`). |
-| `js/sfxBank.js` | Recipes: 86 cues, 2 to 6 variants each (304 buffers, 296 of them warmed at start). Each cue is layered (transient + body + tail). `renderCue(id, variant, { sr, seed })` is deterministic. Exports `CUE_IDS`, `SFX_CUES` (category, variants, length, rate, loudness, mix gain, pitch spread), `CATEGORIES`, `WARM_ORDER`, `previewWet`. |
+| `js/sfxBank.js` | Recipes: 93 cues, 2 to 8 variants each (334 buffers, 326 of them warmed at start). Each cue is layered (transient + body + tail). `renderCue(id, variant, { sr, seed })` is deterministic. Exports `CUE_IDS`, `SFX_CUES` (category, variants, length, rate, loudness, mix gain, pitch spread), `CATEGORIES`, `WARM_ORDER`, `previewWet`. |
 | `js/sfxWorker.js` | Module worker that renders cues off the main thread and transfers the samples. |
 | `js/sfxCache.js` | `SfxCache`: warm-up (worker; without module workers, idle-time slices sized to the gaps between frames), `AudioBuffer` store, round-robin pick that never repeats the last variant, urgent requests for cues played before they are ready, stats. |
 | `js/audio.js` | `AudioEngine` keeps every public method and signature. Each `play*` is now one line that maps to a cue and a route in `SFX_ROUTE` (rate-limit gap, priority, reverb send, UI flag). `_sfx()` checks readiness, spends a voice, picks a variant and starts an `AudioBufferSourceNode` with a small random playback-rate change. Music, ambience beds, `EVENT_CUES` and `onWorldEvent` are unchanged. |
@@ -34,10 +34,9 @@ Still no audio assets: every sample is computed from code at runtime.
 
 `CATEGORIES` in `js/sfxBank.js` sets, per category, the buffer's loudness target (`loud`, K-weighted
 loudest 100 ms, peak at most -1 dBFS), the playback gain the engine applies (`mix`), and the pitch
-spread. `loud + mix` is what the player hears. It was matched to the old oscillator cues measured
-through the same voice chain (headless Chrome, offline render), so the SFX bus sits where the music and
-ambience mix expects it: about 0 to +2 dB per category, with impacts the loudest and ambience the
-quietest. Buffers stay hot so WAV previews and the lab are easy to hear.
+spread. `loud + mix` is what the player hears. Since 2026-12-26 it is set against the measured score
+and ambience, so work, combat and interface sounds stand clear of the music (numbers in
+`docs/living-npcs.md`), with impacts the loudest and ambience the quietest. Buffers stay hot so WAV previews and the lab are easy to hear.
 
 Variation comes from three places: rendered variants (different random layers, pitch, timing and
 vowels), a round-robin pick that never plays the same variant twice in a row, and a random

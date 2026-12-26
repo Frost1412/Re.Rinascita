@@ -4,14 +4,14 @@
  */
 
 import { CONFIG, TileType } from './config.js';
-import { World } from './world.js?v=33.0';
+import { World } from './world.js?v=34.0';
 import { Camera } from './camera.js';
 import { Input } from './input.js';
-import { Renderer } from './renderer.js?v=35.0';
-import { AISystem } from './simulationAI.js?v=34.0';
-import { ParticleSystem } from './vfx.js?v=28.0';
+import { Renderer } from './renderer.js?v=36.0';
+import { AISystem } from './simulationAI.js?v=35.0';
+import { ParticleSystem } from './vfx.js?v=29.0';
 import { GodPowers } from './godPowers.js?v=28.0';
-import { AudioEngine } from './audio.js?v=28.0';
+import { AudioEngine } from './audio.js?v=29.0';
 import { MusicStateTracker } from './musicState.js';
 
 /** God powers that put the score into its cataclysm scene. */
