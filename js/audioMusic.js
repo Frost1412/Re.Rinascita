@@ -67,6 +67,12 @@ export class SampleBank {
         return Boolean(def && def.roots.some((r) => this.ready.has(`${id}:${r}:0`)));
     }
 
+    /** Every pitch zone is rendered: any note written for the instrument will sound (get() drops far ones). */
+    hasAll(id) {
+        const def = INSTRUMENTS[id];
+        return Boolean(def && def.roots.every((r) => this.ready.has(`${id}:${r}:0`)));
+    }
+
     /** Queues every root (and round-robin) of an instrument at a priority (lower = sooner). */
     request(id, prio = 2) {
         const def = INSTRUMENTS[id];
@@ -454,7 +460,7 @@ export class MusicDirector {
     /** True when a composer's core instruments (pad, bass, lead) are rendered. */
     _ready(composer) {
         const a = composer.song.arr;
-        return this.bank.has(a.pad) && this.bank.has(a.bass) && this.bank.has(a.lead);
+        return this.bank.hasAll(a.pad) && this.bank.hasAll(a.bass) && this.bank.hasAll(a.lead);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -520,7 +526,7 @@ export class MusicDirector {
         if (this.nextBarTime === 0) {
             // first bar: wait (briefly) for the pad and bass samples
             const a = this.active.composer.song.arr;
-            if (!(this.bank.has(a.pad) && this.bank.has(a.bass)) && now() < this.waitUntil) return;
+            if (!(this.bank.hasAll(a.pad) && this.bank.hasAll(a.bass)) && now() < this.waitUntil) return;
             this.nextBarTime = t + 0.1;
         }
         // woken late (tab hidden, main thread stalled): skip ahead instead of a burst
@@ -796,7 +802,7 @@ export class MusicDirector {
         // its tune must be ready: else the score would duck for a phrase with no melody in it
         for (const ev of plan.events) this.bank.request(ev.inst, 0.5);
         this._kickIdle();
-        if (!this.bank.has(stingerLead(plan))) return false;
+        if (!this.bank.hasAll(stingerLead(plan))) return false;
         // one tune per moment: a fanfare SFX already sounding for it keeps it (AudioEngine arbiter)
         if (this.engine.claimTuneForStinger && !this.engine.claimTuneForStinger()) return false;
         // land on the next beat of the score when it is close, else right away

@@ -6,7 +6,7 @@
  */
 
 import { CONFIG, PALETTE, TOOLS, WORLD_PRESETS } from './config.js';
-import { Engine } from './engine.js?v=36.0';
+import { Engine } from './engine.js?v=36.1';
 import { SaveManager } from './saveManager.js?v=33.0';
 import { I18n } from './i18n.js?v=34.0';
 import { TRAIT_DEFS, ALL_EDITABLE_TRAITS, PERSONALITY_DEFS } from './race.js';

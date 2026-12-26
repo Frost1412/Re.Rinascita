@@ -103,7 +103,18 @@ function bars(c, n) {
     return out;
 }
 
-export default function register(test) {
+export default function register(register0) {
+    // The director composes with Math.random: seeded here, so that no run of the suite depends on luck.
+    const seed = Number(globalThis.process?.env?.MUSIC_SEED ?? 20261226);
+    const test = (name, fn) => register0(name, () => {
+        const random = Math.random;
+        Math.random = lcg(seed);
+        try {
+            return fn();
+        } finally {
+            Math.random = random;
+        }
+    });
     test('Music theory: degrees map into the key and back, triad qualities match the modes', () => {
         const key = { tonic: 2, mode: 'dorian' };
         for (let d = -10; d <= 14; d++) {
@@ -677,6 +688,29 @@ export default function register(test) {
         const cut2 = d.lastBar.t;
         for (const v of nightVoices) assert.ok(v.src.stopAt <= Math.max(v.t0, cut2 + 0.1), 'every night voice is stopped by the second cut');
         d.stop();
+    });
+
+    test('Music director: a band is ready only when every pitch of its pad, bass and lead is rendered, and then no note is lost', () => {
+        for (let k = 0; k < 24; k++) {
+            const { ctx, d } = fakeEngine();
+            const scene = ['day', 'night', 'winter', 'sea', 'mourning', 'festival'][k % 6];
+            const comp = new Composer({ scene, era: 1 + (k % 6), race: ['human', 'elf', 'dwarf', 'orc'][k % 4], rng: lcg(k + 1) });
+            const { pad, bass, lead } = comp.song.arr;
+            const zones = [...new Set([pad, bass, lead])].flatMap((id) => INSTRUMENTS[id].roots.map((root) => [id, root]));
+            const store = ([id, root]) => d.bank.ready.set(`${id}:${root}:0`, { buffer: ctx.createBuffer(1, 32000, 32000), root, loud: 0.1, loopStart: 0, loopEnd: 1 });
+            for (const z of zones.slice(1)) store(z);
+            assert.equal(d._ready(comp), false, `${scene}: ${zones[0].join(' at ')} is still missing`);
+            store(zones[0]);
+            assert.equal(d._ready(comp), true);
+            const band = comp.song.arr;
+            for (let i = 0; i < 8 && comp.song.arr === band; i++) {
+                const bar = comp.nextBar();
+                d.voiceEnds.length = 0;
+                for (const ev of bar.events) {
+                    if (['pad', 'bass', 'lead'].includes(ev.layer) && [pad, bass, lead].includes(ev.inst)) assert.ok(d.bank.get(ev.inst, ev.midi), `${scene}: ${ev.inst} ${ev.midi} sounds`);
+                }
+            }
+        }
     });
 
     test('Music through the day: night falls on the same song, re-orchestrated at a section line; other scenes start their own', () => {
