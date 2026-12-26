@@ -68,16 +68,33 @@ function run(ai, list, secs, each = null) {
     }
 }
 
+let current = null;
 function withRandom(value, fn) {
-    setSimRandomOverride(typeof value === 'function' ? value : () => value);
+    const outer = current;
+    current = typeof value === 'function' ? value : () => value;
+    setSimRandomOverride(current);
     try {
         return fn();
     } finally {
-        setSimRandomOverride(null);
+        setSimRandomOverride(outer);
+        current = outer;
     }
 }
 
-export default function register(test) {
+/** Seeded dice (mulberry32), so that no run of the suite depends on luck. */
+function dice(seed) {
+    let a = seed;
+    return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), a | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+export default function register(register0) {
+    const seed = Number(globalThis.process?.env?.DAILY_LIFE_SEED ?? 20261226);
+    const test = (name, fn) => register0(name, () => withRandom(dice(seed), fn));
     test('Day clock: one smooth cycle for the light, bedtime and dawn', () => {
         assert.ok(nightFactorAt(NOON_TICK) < 1e-9 && nightFactorAt(MIDNIGHT_TICK) > 1 - 1e-9);
         assert.equal(darknessAt(NOON_TICK), 0);
@@ -335,7 +352,7 @@ export default function register(test) {
     test('Scouts: a scout goes out, comes back with a report, and works in town before the next round', () => {
         const { w, ai } = flatWorld(70);
         const v = addVillage(ai, w, 'human', 35, 35);
-        for (let k = 0; k < 40; k++) w.getTile(18 + ((k * 7) % 35), 18 + ((k * 11) % 35)).resource = k % 2 ? 'iron' : 'gold';
+        for (let y = 5; y < 65; y += 3) for (let x = 5; x < 65; x += 3) if (Math.hypot(x - 35, y - 35) > 8) w.getTile(x, y).resource = (x + y) % 2 ? 'iron' : 'gold';
         const s = person(ai, v, 35.5, 37.5, { role: 'scout', profession: null });
         v.taskBoard = [{ kind: 'forage_food', x: 38.5, y: 36.5, priority: 60, assigneeId: null, buildingId: null }];
         const phases = new Set();
@@ -345,7 +362,7 @@ export default function register(test) {
             if (key === 'event.scoutReport') reports++;
             return orig(icon, key, ...rest);
         };
-        run(ai, [s], 60, () => {
+        run(ai, [s], 120, () => {
             w.tickCount = NOON_TICK;
             phases.add(s.scoutPhase);
             return reports === 0;
@@ -354,6 +371,42 @@ export default function register(test) {
         assert.equal(reports, 1);
         assert.ok(s.memory.scoutRest > w.tickCount, 'then it stays a while');
         assert.ok(v.knownNodes.length > 0);
+    });
+
+    test('Scouts: the report is handed in at the wall of a town hall on the shore', () => {
+        for (let k = 0; k < 6; k++) {
+            const { w, ai } = flatWorld(60);
+            const v = addVillage(ai, w, 'elf', 30, 30, 3); // its centre is a corner of the 3x3 hall, water behind
+            v.buildings.length = 0; // the hall it was founded with
+            for (let y = 24; y < 40; y++) for (let x = 20; x < 45; x++) w.getTile(x, y).buildingId = null;
+            addBuilding(w, v, BuildingType.TOWN_HALL, 28, 28);
+            for (let y = 24; y < 40; y++) for (let x = 29 + (y < 31 ? 2 : 0); x < 45; x++) w.getTile(x, y).type = TileType.DEEP_WATER;
+            const s = person(ai, v, 20.5, 26.5 + k * 2, { role: 'scout', profession: null, scoutPhase: 'return' });
+            s.scoutMemory = [{ kind: 'iron', x: 5, y: 5 }];
+            run(ai, [s], 40, () => {
+                w.tickCount = NOON_TICK;
+                return s.scoutPhase === 'return';
+            });
+            assert.notEqual(s.scoutPhase, 'return', `path ${k}: stands at ${s.x.toFixed(1)},${s.y.toFixed(1)}`);
+        }
+    });
+
+    test('Homeward: a soldier left far away by a campaign turns back in time to eat before starving', () => {
+        const { w, ai } = flatWorld(80);
+        const v = addVillage(ai, w, 'human', 12, 12);
+        const near = person(ai, v, 14.5, 16.5, { role: 'soldier', hunger: 45 });
+        const far = person(ai, v, 52.5, 52.5, { role: 'soldier', hunger: 45 });
+        let worst = 0;
+        run(ai, [near, far], 1, () => { w.tickCount = NOON_TICK; });
+        assert.notEqual(near.memory.restReason, 'eat', 'at home there is no hurry');
+        assert.equal(far.memory.restReason, 'eat');
+        run(ai, [far], 60, () => {
+            w.tickCount = NOON_TICK;
+            worst = Math.max(worst, far.hunger);
+            return far.hunger > 20;
+        });
+        assert.ok(far.hunger <= 45, `it ate (${far.hunger})`);
+        assert.ok(worst < 99, `and never starved on the way (${worst})`);
     });
 
     test('Families: born at the mother\'s door; a couple split between towns reunites or parts', () => {

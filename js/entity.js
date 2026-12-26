@@ -62,6 +62,10 @@ const SLEEP_MAX_SECONDS = 26;
 const TRIP_GRACE = 7;
 /** Ticks a scout stays and works in town between two rounds (45 s). */
 const SCOUT_REST_TICKS = 900;
+/** Hunger at which citizens go and eat, the lowest it gets for one far from home, and what a tile of the walk back costs. */
+const HOMEWARD_HUNGER = 70;
+const HOMEWARD_HUNGER_AFAR = 35;
+const HUNGER_PER_TILE = 0.85;
 /** Strolls look for a spot this near first (tiles). */
 const STROLL_REACH = 9;
 /** Buildings without an inside: people rest beside them. */
@@ -1636,9 +1640,12 @@ export class Entity {
             (starving && !this._inImmediateCombat(ai));
         // revo_v29: civilians go home to heal at their era's threshold (a T1 worker toils on to 22%).
         const healRatio = isCombatant ? 0.42 : Math.min(0.42, cog.fleeHp);
-        if (mayLeaveDefend && ((this.hunger > 70 && canEatAtHome) || (this.hp < this.maxHp * healRatio && !inActiveAssault && village))) {
+        // Far from home (an army whose campaign is over) they turn back in time to arrive before they starve.
+        const mealAt = !village || camp ? HOMEWARD_HUNGER : Math.max(HOMEWARD_HUNGER_AFAR, Math.min(HOMEWARD_HUNGER,
+            90 - HUNGER_PER_TILE * dist(this.x, this.y, village.centerX + 0.5, village.centerY + 0.5)));
+        if (mayLeaveDefend && ((this.hunger > mealAt && canEatAtHome) || (this.hp < this.maxHp * healRatio && !inActiveAssault && village))) {
             if (this.state === EntityState.DEFEND) this.target = null;
-            this._enterRest(this.hunger > 70 && canEatAtHome ? 'eat' : 'heal');
+            this._enterRest(this.hunger > mealAt && canEatAtHome ? 'eat' : 'heal');
         } else if (mayLeaveDefend && this.hunger > 72 && !canEatAtHome && village && !isCombatant) {
             // Village pantry is empty -> immediately go forage food instead of huddling in REST!
             this.state = EntityState.GATHER;
@@ -2284,13 +2291,15 @@ export class Entity {
         }
 
         // v23.0 Personal Free-Will Autonomy (~35% leisure chance when not in crisis/war so citizens roam freely!)
-        if (!goalKinds && village.activeDecree !== 'crisis_defense' && !village.isAtWar() && simRandom() < 0.35) {
+        // A scout on its round reports first and strolls later.
+        const onRound = this.role === 'scout' && this.scoutPhase !== 'depart';
+        if (!goalKinds && !onRound && village.activeDecree !== 'crisis_defense' && !village.isAtWar() && simRandom() < 0.35) {
             if (this._chatChoose(ai, village) || this._chooseFreeWillActivity(ai, village)) return;
         }
 
         // -0.5. Village Task Board Dispatch: ONLY for non-campaign civilian/peacetime duty (NEVER hijack active war soldiers!)
         // A scout works like anyone else between two rounds (see _updateScout), never during one.
-        const scouting = this.role === 'scout' && (this.scoutPhase !== 'depart' || (this.memory.scoutRest ?? 0) <= ai.world.tickCount);
+        const scouting = onRound || (this.role === 'scout' && (this.memory.scoutRest ?? 0) <= ai.world.tickCount);
         if (!onWarDuty && !scouting && typeof village.claimJob === 'function') {
             const prefMap = PROFESSION_JOB_KINDS;
             // revo_v29: the current macro-intent steers the claim (forage stays inside the urban ring).
@@ -2863,8 +2872,9 @@ export class Entity {
         }
 
         // 'return' phase: physically travel all the way back to Town Hall to deliver report
-        const dHome = dist(this.x, this.y, hx, hy);
-        if (dHome <= 2.6) {
+        // (its centre is out of reach from some sides once the hall has grown: the wall is close enough)
+        const hall = village.getTownHall?.();
+        if (dist(this.x, this.y, hx, hy) <= 2.6 || (hall && distToBuilding(this.x, this.y, hall) <= 1.6)) {
             const added = village.recordScoutReport(this.scoutMemory, w);
             if (added > 0) {
                 const first = this.scoutMemory[0];

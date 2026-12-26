@@ -94,6 +94,8 @@ export function bedTargets(env, opts = {}) {
 /** Bed loop length (s) and the overlap that joins its end to its start. */
 const LOOP_SEC = 9;
 const JOIN_SEC = 1.5;
+/** Noise of the beds and its sample rate: surf, wind and flames are low-passed anyway, rain needs its highs. */
+const NOISES = Object.freeze([['brown', 24000], ['pink', 24000], ['rain', 32000]]);
 /** How loud each bed is at level 1. */
 const BED_GAIN = Object.freeze({ ocean: 0.2, wind: 0.2, fire: 0.14, rain: 0.09 });
 
@@ -143,6 +145,7 @@ export class AmbienceBeds {
     constructor(engine) {
         this.engine = engine;
         this.beds = null;
+        this._noise = {}; // kind -> AudioBuffer, one channel rendered per frame until complete
         this._lvl = { ocean: -1, wind: -1, fire: -1, rain: -1 }; // last scheduled bed levels (-1: none yet)
         this.targets = { ocean: 0, wind: 0, fire: 0, rain: 0, birds: 0, crickets: 0 };
         this._birdT = 2;
@@ -150,18 +153,22 @@ export class AmbienceBeds {
         this._crackleT = 0.5;
     }
 
+    /** One more channel of noise (6 to 17 ms each); true once every bed has its sound. */
+    _prepare(ctx) {
+        for (const [kind, sr] of NOISES) {
+            const n = (this._noise[kind] ??= { buf: ctx.createBuffer(2, Math.round(sr * LOOP_SEC), sr), done: 0 });
+            if (n.done === 2) continue;
+            n.buf.getChannelData(n.done++).set(bedNoise(kind, sr));
+            return false;
+        }
+        return true;
+    }
+
     _ensure() {
         if (this.beds) return this.beds;
         const e = this.engine;
         const ctx = e.ctx;
-        const noise = (kind, sr) => {
-            const buf = ctx.createBuffer(2, Math.round(sr * LOOP_SEC), sr);
-            for (let ch = 0; ch < 2; ch++) buf.getChannelData(ch).set(bedNoise(kind, sr));
-            return buf;
-        };
-        // surf, wind and flames are low-passed anyway: half the sample rate is plenty
-        const surf = noise('brown', 24000);
-        const air = noise('pink', 24000);
+        if (!this._prepare(ctx)) return null;
         const loop = (buffer) => {
             const s = ctx.createBufferSource();
             s.buffer = buffer;
@@ -182,7 +189,7 @@ export class AmbienceBeds {
         };
 
         // Ocean: brown noise, low-passed, slow swell.
-        const ocean = loop(surf);
+        const ocean = loop(this._noise.brown.buf);
         const oceanF = ctx.createBiquadFilter();
         oceanF.type = 'lowpass';
         oceanF.frequency.value = 520;
@@ -199,7 +206,7 @@ export class AmbienceBeds {
         ocean.start(0, Math.random() * LOOP_SEC);
 
         // Wind: pink noise through a wandering band-pass.
-        const wind = loop(air);
+        const wind = loop(this._noise.pink.buf);
         const windF = ctx.createBiquadFilter();
         windF.type = 'bandpass';
         windF.frequency.value = 520;
@@ -217,7 +224,7 @@ export class AmbienceBeds {
         wind.start(0, Math.random() * LOOP_SEC);
 
         // Fire: a breathy roar bed; crackles are one-shots on top.
-        const fire = loop(air);
+        const fire = loop(this._noise.pink.buf);
         const fireF = ctx.createBiquadFilter();
         fireF.type = 'bandpass';
         fireF.frequency.value = 900;
@@ -230,7 +237,7 @@ export class AmbienceBeds {
         fire.start(0, Math.random() * LOOP_SEC);
 
         // Rain: hiss and drops, breathing a little as the gusts pass.
-        const rain = loop(noise('rain', 32000));
+        const rain = loop(this._noise.rain.buf);
         const rainF = ctx.createBiquadFilter();
         rainF.type = 'highpass';
         rainF.frequency.value = 420;
@@ -253,8 +260,9 @@ export class AmbienceBeds {
     update(dt, targets, paused) {
         const e = this.engine;
         if (!e.ctx || e.ctx.state !== 'running') return;
-        const b = this._ensure();
         this.targets = targets;
+        const b = this._ensure();
+        if (!b) return;
         // Targets change every 0.5 s at most: reschedule a glide only when a level really moves.
         const t = e.ctx.currentTime;
         this._glide(b.oceanLvl, 'ocean', targets.ocean * BED_GAIN.ocean, t, 0.8);

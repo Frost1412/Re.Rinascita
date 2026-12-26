@@ -49,8 +49,11 @@ To add a bubble: `EMOTE_PARTS` in `people.js`.
 | 12 | a phoenix that died of age was reborn at the same age and died again | 6 ticks | reborn young |
 | 13 | short paths cut through building corners and left people stuck beside doors | stuck for good | walks round |
 | 14 | canals could be dug under a standing house | possible | refused |
+| 15 | a scout had to reach the centre of the town hall, which some sides of a big hall never allow | stood at the wall for minutes | reports at the wall |
+| 16 | an army whose campaign ended 60 tiles away strolled until it was hungry, then walked home starving | T5 starving 0.73 % | 0.07 % |
 
-Rows 3, 4, 6, 8 and 9 were measured on isolated fixes; the rest on the merged code.
+Rows 3, 4, 6, 8 and 9 were measured on isolated fixes; the rest on the merged code. Rows 15 and 16 came
+to light in the 100-year soak, once scouts really scouted.
 Row 7 is a choice: one partner moves to the smaller town when both are in one realm, within reach and it
 has room. Otherwise the marriage ends and both may marry again.
 
@@ -60,17 +63,27 @@ Six worlds (seeds 11–16) × 360 s unless noted:
 
 | | before | after |
 | --- | --- | --- |
-| standing still with nothing to do, share of waking time | 1.5 % | 0.4 % |
-| about-turns per walking minute | 26.2 | 11–12 |
+| standing still with nothing to do, share of waking time | 1.5–1.6 % | 0.4 % |
+| about-turns per walking minute | 26.2 | 11.2 |
 | time in company or showing a feeling | 0 % | 22–24 % |
-| sleep in the open | 100 % | 1–2 % |
+| sleep in the open | 100 % | 1.2 % |
 | sleep in daylight | 53–56 % | 0 % |
-| starving (8 worlds × 700 s) | 0.47 % | 0.18 % |
-| mean era weighted by population (8 worlds × 700 s) | 4.15 | 4.13 |
-| deliveries per citizen-minute (seeds 11–12) | 0.39 | 0.30 |
+| deliveries per citizen-minute | 0.41 | 0.39 |
+| mean era of the towns | 2.12 | 2.35 |
+| simulation cost, nothing else running | 1.2 ms per tick | 1.8 ms per tick (a tick has 50 ms) |
 
-Deliveries stay lower: people now sleep at night and spend evenings together. Progress through the
-eras and the population cap are reached at the same pace all the same.
+`tools/npcSoak.mjs`, 12 worlds (seeds 31–34 × continents, pangaea, desert) × 100 years:
+
+| | before | after |
+| --- | --- | --- |
+| violent and hunger deaths per 100 citizen-years | 0.65 | 0.51 |
+| undecided back-and-forth per citizen-hour, T1 / T2 / T3 | 12.7 / 15.8 / 12.7 | 8.0 / 7.7 / 8.0 |
+| starving beside a full pantry, T1 / T2 / T3 | 0.38 / 0.37 / 0.13 % | 0.18 / 0.11 / 0.04 % |
+| citizens standing on one spot for a minute | 0 | 0 |
+| peoples died out | 0 | 0 |
+
+War deaths swing widely between runs. With the era frozen at T5 and T6 (`tools/rlSoak.mjs`) the new code
+had more of them on one set of seeds (381 against 225) and fewer on another (372 against 482).
 
 ## Sound
 
